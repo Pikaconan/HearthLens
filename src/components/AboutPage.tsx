@@ -126,7 +126,7 @@ export const AboutPage: React.FC = () => {
     <div className="mx-auto max-w-4xl space-y-6 pb-8">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border)] pb-3">
         <div>
-          <h1 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">关于炉境</h1>
+          <h1 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">关于炉镜</h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
             HearthLens（炉镜）版本信息、隐私承诺与开源致谢
           </p>

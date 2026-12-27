@@ -309,7 +309,7 @@ export const App: React.FC = () => {
     { id: "accounts", label: "战网账号", icon: <Users className="h-4 w-4" /> },
     { id: "plugins", label: "扩展插件", icon: <Plug className="h-4 w-4" /> },
     { id: "settings", label: "系统设置", icon: <Settings className="h-4 w-4" /> },
-    { id: "about", label: "关于炉境", icon: <Info className="h-4 w-4" /> },
+    { id: "about", label: "关于炉镜", icon: <Info className="h-4 w-4" /> },
   ];
 
   return (

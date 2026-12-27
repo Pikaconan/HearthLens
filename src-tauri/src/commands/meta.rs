@@ -1,9 +1,9 @@
 use crate::models::{
     AppSettings, MetaActionToast, MetaArchetypesResponse, MetaManifestResponse, MetaSliceResponse,
-    MulliganLookupResult,
+    MulliganLookupResult, MulliganSyncResult,
 };
 use crate::{meta_browser, AppState};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 // Mask only fixed endpoint fragments in structured data. Error masking would
 // also rewrite legitimate links, punctuation and long card descriptions.
@@ -64,6 +64,17 @@ fn public_manifest(mut response: MetaManifestResponse) -> MetaManifestResponse {
                 &mut slice.period,
                 &mut slice.path,
             ] {
+                mask_endpoint(field);
+            }
+            for field in slice.period_label.iter_mut().chain(&mut slice.etag) {
+                mask_endpoint(field);
+            }
+        }
+        manifest
+            .mulligan_slices
+            .retain(|s| !meta_browser::META_ENDPOINT.is_match(&s.key));
+        for slice in &mut manifest.mulligan_slices {
+            for field in [&mut slice.rank, &mut slice.period, &mut slice.path] {
                 mask_endpoint(field);
             }
             for field in slice.period_label.iter_mut().chain(&mut slice.etag) {
@@ -251,6 +262,10 @@ pub(crate) async fn set_mulligan_rank(
     Ok(updated)
 }
 
+fn sanitize_mulligan_cmd_result<T>(res: Result<T, String>) -> Result<T, String> {
+    res.map_err(|e| meta_browser::sanitize_meta_error_message(&e))
+}
+
 #[tauri::command]
 pub(crate) async fn lookup_mulligan_guide(
     deck_id: String,
@@ -260,15 +275,38 @@ pub(crate) async fn lookup_mulligan_guide(
     opponent_class: Option<String>,
     app: AppHandle,
 ) -> Result<MulliganLookupResult, String> {
-    meta_browser::lookup_mulligan_guide_for_deck(
-        &app,
-        &deck_id,
-        format_override,
-        rank_bracket,
-        coin_mode.as_deref().unwrap_or("all"),
-        opponent_class.as_deref().unwrap_or("ALL"),
+    sanitize_mulligan_cmd_result(
+        meta_browser::lookup_mulligan_guide_for_deck(
+            &app,
+            &deck_id,
+            format_override,
+            rank_bracket,
+            coin_mode.as_deref().unwrap_or("all"),
+            opponent_class.as_deref().unwrap_or("ALL"),
+        )
+        .await,
     )
-    .await
+}
+
+#[tauri::command]
+pub(crate) async fn sync_mulligan_for_scope(
+    format: u32,
+    rank_bracket: Option<String>,
+    force: Option<bool>,
+    app: AppHandle,
+) -> Result<MulliganSyncResult, String> {
+    let rank = rank_bracket.unwrap_or_else(|| {
+        app.state::<crate::AppState>()
+            .settings
+            .lock()
+            .unwrap()
+            .mulligan_rank
+            .clone()
+    });
+    sanitize_mulligan_cmd_result(
+        meta_browser::sync_mulligan_for_scope_command(&app, format, &rank, force.unwrap_or(false))
+            .await,
+    )
 }
 
 #[cfg(test)]
@@ -393,5 +431,59 @@ mod tests {
         assert!(!serde_json::json!([manifest, slice])
             .to_string()
             .contains("https://"));
+    }
+
+    #[test]
+    fn public_manifest_masks_and_filters_mulligan_slices() {
+        use crate::models::{MetaCloudManifest, MetaMulliganSlice};
+        let bad = "ERR_DATA.HEARTHLENS.CN";
+        let manifest = MetaManifestResponse {
+            manifest: Some(MetaCloudManifest {
+                mulligan_slices: vec![
+                    MetaMulliganSlice {
+                        key: "standard_d5l_mulligan".into(),
+                        format: 2,
+                        rank: bad.into(),
+                        period: bad.into(),
+                        period_label: Some("ERR_HeArThLeNs-DaTa_X".into()),
+                        guide_count: 3,
+                        updated_at: 1,
+                        etag: Some(bad.into()),
+                        path: format!("/v1/mulligan/{bad}.json"),
+                    },
+                    MetaMulliganSlice {
+                        key: "bad_data.hearthlens.cn_key".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let resp = public_manifest(manifest);
+        let slices = &resp.manifest.unwrap().mulligan_slices;
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].key, "standard_d5l_mulligan");
+        assert_eq!(slices[0].guide_count, 3);
+        let serialized = serde_json::json!(slices).to_string().to_ascii_lowercase();
+        for token in ["data.hearthlens.cn", "hearthlens-data", "workers.dev"] {
+            assert!(!serialized.contains(token), "leaked {token}: {serialized}");
+        }
+    }
+
+    #[test]
+    fn mulligan_command_errors_never_leak_cloud_endpoints() {
+        let leaked = "请求 https://data.hearthlens.cn/v1/mulligan/standard_d5l_mulligan.json 与 hearthlens-data.workers.dev 失败";
+        let err = sanitize_mulligan_cmd_result::<()>(Err(leaked.to_string())).unwrap_err();
+        for token in [
+            "data.hearthlens.cn",
+            "hearthlens-data",
+            "workers.dev",
+            "https://",
+            "http://",
+        ] {
+            assert!(!err.to_ascii_lowercase().contains(token), "leaked {token}: {err}");
+        }
+        assert!(sanitize_mulligan_cmd_result(Ok(42)).unwrap() == 42);
     }
 }

@@ -34,8 +34,15 @@ pub(crate) async fn sync_card_db(
     let _ = fresh.ensure_en_to_zh_name_map(true).await;
     *state.card_db.write().await = fresh;
     let _ = app.emit("card-db-updated", &status);
-    let _ = app.emit("decks-updated", ());
-    state.publish_game(&app, &*state.card_db.read().await);
+    {
+        let db = state.card_db.read().await;
+        let repaired = crate::deck_support::repair_neutral_decks(&state, &db, Some(&app));
+        if repaired == 0 {
+            let _ = app.emit("decks-updated", ());
+            state.publish_game(&app, &db);
+        }
+    }
+    crate::meta_browser::spawn_mulligan_preheat_after_card_db(app.clone());
     Ok(status)
 }
 

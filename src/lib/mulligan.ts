@@ -3,7 +3,8 @@ import {
   type MulliganCardStat,
   type MulliganGuide,
   type MulliganRankBracket,
-} from "../types/tracker";
+  type MulliganSyncResult,
+} from "../types/tracker.ts";
 
 export const MULLIGAN_RANK_OPTIONS: {
   id: MulliganRankBracket;
@@ -11,25 +12,64 @@ export const MULLIGAN_RANK_OPTIONS: {
   shortLabel: string;
 }[] = [
   { id: "top_legend", label: "传说前1000", shortLabel: "前1k" },
-  { id: "top_5k", label: "传说前5000", shortLabel: "前5k" },
-  { id: "legend", label: "全传说", shortLabel: "传说" },
-  { id: "diamond_4to1", label: "钻4–钻1", shortLabel: "钻4-1" },
-  { id: "diamond_to_legend", label: "钻石–传说", shortLabel: "钻–传" },
-  { id: "bronze_plat", label: "青铜–白金", shortLabel: "铜–白金" },
+  { id: "diamond_to_legend", label: "钻五至传说", shortLabel: "钻5-传" },
   { id: "all", label: "全分段", shortLabel: "全分段" },
 ];
 
 export function normalizeMulliganRank(raw?: string | null): MulliganRankBracket {
   const v = (raw || "").trim().toLowerCase();
-  const hit = MULLIGAN_RANK_OPTIONS.find((o) => o.id === v);
-  return hit ? hit.id : "diamond_to_legend";
+  if (v === "top_legend" || v === "top1k" || v === "top_1k") {
+    return "top_legend";
+  }
+  if (v === "all" || v === "bronze_plat") {
+    return "all";
+  }
+  return "diamond_to_legend";
 }
 
 export function getMulliganRankLabel(raw?: string | null, short = false): string {
   const id = normalizeMulliganRank(raw);
   const opt = MULLIGAN_RANK_OPTIONS.find((o) => o.id === id);
-  if (!opt) return short ? "钻–传" : "钻石–传说";
+  if (!opt) return short ? "钻5-传" : "钻五至传说";
   return short ? opt.shortLabel : opt.label;
+}
+
+export function resolveEffectiveMulliganFormat(params: {
+  gameFormat?: string | null;
+  lookupFormat?: number | null;
+  guideFormat?: number | null;
+  activeDeckFormat?: number | null;
+}): number | null {
+  const gf = (params.gameFormat || "").trim().toUpperCase();
+  if (gf === "WILD") return 1;
+  if (gf === "STANDARD") return 2;
+  if (params.lookupFormat === 1 || params.lookupFormat === 2) {
+    return params.lookupFormat;
+  }
+  if (params.guideFormat === 1 || params.guideFormat === 2) {
+    return params.guideFormat;
+  }
+  if (params.activeDeckFormat === 1 || params.activeDeckFormat === 2) {
+    return params.activeDeckFormat;
+  }
+  return null;
+}
+
+export function shouldRefreshMulliganFromEvent(
+  event: Pick<MulliganSyncResult, "format" | "rankBracket">,
+  current: {
+    active: boolean;
+    format?: number | null;
+    rankBracket?: string | null;
+  }
+): boolean {
+  if (!current.active) return false;
+  if (current.format !== 1 && current.format !== 2) return false;
+  if (event.format !== current.format) return false;
+  if (normalizeMulliganRank(event.rankBracket) !== normalizeMulliganRank(current.rankBracket)) {
+    return false;
+  }
+  return true;
 }
 
 export type MulliganVerdictTone = "mustKeep" | "keep" | "situational" | "toss" | "none";

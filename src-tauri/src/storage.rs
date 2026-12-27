@@ -208,6 +208,38 @@ impl Storage {
         Ok(changed > 0)
     }
 
+    /// Targeted self-heal update: only `hero_class` and the recomputed `deck_signature` change.
+    /// `updated_at`, `created_at`, `name`, HSGuru bindings, `cards_json` and `deck_code` are preserved.
+    pub fn update_deck_hero_class(&self, deck_id: &str, hero_class: &str) -> Result<bool, String> {
+        let Some(cur) = self.get_deck(deck_id)? else {
+            return Ok(false);
+        };
+        let new_sig = compute_deck_signature(hero_class, cur.format, &cur.cards);
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE decks SET hero_class = ?2, deck_signature = ?3 WHERE id = ?1",
+                params![deck_id, hero_class, new_sig],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(changed > 0)
+    }
+
+    #[cfg(test)]
+    pub fn deck_signature(&self, deck_id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT deck_signature FROM decks WHERE id = ?1",
+                params![deck_id],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other.to_string()),
+            })
+    }
+
     pub fn list_decks(&self) -> Result<Vec<Deck>, String> {
         let mut stmt = self
             .conn
@@ -318,6 +350,140 @@ impl Storage {
         Ok(())
     }
 
+    fn mulligan_scope_source_key(format: u32, rank: &str) -> String {
+        format!("mulligan_scope_source:{format}:{rank}")
+    }
+
+    /// Replace all cached mulligan guides for one `(format, rank_bracket)` scope inside a single
+    /// IMMEDIATE SQLite transaction. Other scopes are never touched, and any failure rolls the
+    /// whole batch back so the previous cache stays intact.
+    pub fn replace_mulligan_guides_for_scope(
+        &self,
+        format: u32,
+        rank_bracket: &str,
+        guides: &[MulliganGuide],
+    ) -> Result<(), String> {
+        self.replace_mulligan_guides_for_scope_with_source(format, rank_bracket, guides, None)
+    }
+
+    /// Replace all cached mulligan guides for one `(format, rank_bracket)` scope and atomically
+    /// stamp the owning cloud source identity in the same IMMEDIATE SQLite transaction.
+    pub fn replace_mulligan_guides_for_scope_with_source(
+        &self,
+        format: u32,
+        rank_bracket: &str,
+        guides: &[MulliganGuide],
+        source_id: Option<&str>,
+    ) -> Result<(), String> {
+        let rank = if rank_bracket.trim().is_empty() {
+            "diamond_to_legend"
+        } else {
+            rank_bracket.trim()
+        };
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM mulligan_guides WHERE format = ?1 AND rank_bracket = ?2",
+            params![format, rank],
+        )
+        .map_err(|e| e.to_string())?;
+        for guide in guides {
+            let cards_json = serde_json::to_string(&guide.cards).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO mulligan_guides (
+                    source_key, format, rank_bracket, coin_mode, opponent_class,
+                    deck_id_num, archetype, source_url, cards_json, fetched_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(source_key, format, rank_bracket, coin_mode, opponent_class) DO UPDATE SET
+                    deck_id_num = excluded.deck_id_num,
+                    archetype = excluded.archetype,
+                    source_url = excluded.source_url,
+                    cards_json = excluded.cards_json,
+                    fetched_at = excluded.fetched_at",
+                params![
+                    guide.source_key,
+                    format,
+                    rank,
+                    guide.coin_mode,
+                    guide.opponent_class.to_uppercase(),
+                    guide.deck_id_num,
+                    guide.archetype,
+                    guide.source_url,
+                    cards_json,
+                    guide.fetched_at,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(src) = source_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let scope_key = Self::mulligan_scope_source_key(format, rank);
+            let value_json = serde_json::json!({ "sourceKey": src }).to_string();
+            tx.execute(
+                "INSERT INTO settings (key, value_json) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![scope_key, value_json],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_mulligan_scope_source(
+        &self,
+        format: u32,
+        rank_bracket: &str,
+    ) -> Result<Option<String>, String> {
+        let rank = if rank_bracket.trim().is_empty() {
+            "diamond_to_legend"
+        } else {
+            rank_bracket.trim()
+        };
+        let scope_key = Self::mulligan_scope_source_key(format, rank);
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                params![scope_key],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other.to_string()),
+            })?;
+        Ok(raw.and_then(|json| {
+            serde_json::from_str::<serde_json::Value>(&json)
+                .ok()
+                .and_then(|v| v.get("sourceKey").and_then(|s| s.as_str()).map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+        }))
+    }
+
+    pub fn count_mulligan_guides_for_scope(
+        &self,
+        format: u32,
+        rank_bracket: &str,
+    ) -> Result<u32, String> {
+        let rank = if rank_bracket.trim().is_empty() {
+            "diamond_to_legend"
+        } else {
+            rank_bracket.trim()
+        };
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM mulligan_guides WHERE format = ?1 AND rank_bracket = ?2",
+                params![format, rank],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(count.max(0) as u32)
+    }
+
     pub fn get_mulligan_guide(
         &self,
         source_key: &str,
@@ -363,6 +529,42 @@ impl Storage {
             .map_err(|e| e.to_string())?;
         if let Some(row) = rows.next() {
             Ok(Some(row.map_err(|e| e.to_string())?))
+        } else if source_key.starts_with("arch:") {
+            let mut ci_stmt = self
+                .conn
+                .prepare(
+                    "SELECT source_key, format, rank_bracket, coin_mode, opponent_class,
+                            deck_id_num, archetype, source_url, cards_json, fetched_at
+                     FROM mulligan_guides
+                     WHERE LOWER(source_key) = LOWER(?1) AND format = ?2 AND rank_bracket = ?3
+                       AND coin_mode = ?4 AND opponent_class = ?5
+                     LIMIT 1",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut ci_rows = ci_stmt
+                .query_map(params![source_key, format, rank, coin_mode, opp_up], |row| {
+                    let cards_str: String = row.get(8)?;
+                    let cards: Vec<MulliganCardStat> =
+                        serde_json::from_str(&cards_str).unwrap_or_default();
+                    Ok(MulliganGuide {
+                        source_key: row.get(0)?,
+                        format: row.get(1)?,
+                        rank_bracket: row.get(2)?,
+                        coin_mode: row.get(3)?,
+                        opponent_class: row.get(4)?,
+                        deck_id_num: row.get(5)?,
+                        archetype: row.get(6)?,
+                        source_url: row.get(7)?,
+                        cards,
+                        fetched_at: row.get(9)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            if let Some(row) = ci_rows.next() {
+                Ok(Some(row.map_err(|e| e.to_string())?))
+            } else {
+                Ok(None)
+            }
         } else {
             Ok(None)
         }
@@ -3542,6 +3744,294 @@ mod tests {
         assert!(!list[0].has_timeline);
         assert!(storage.get_reviewable_match("m-cached").unwrap().is_some());
         assert!(storage.get_match_review("m-cached").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_update_deck_hero_class_preserves_metadata_and_updates_signature() {
+        let storage = Storage::open_in_memory().unwrap();
+        let cards = vec![DeckCardEntry {
+            dbf_id: 613,
+            count: 2,
+            sideboard_owner: None,
+        }];
+        let deck = Deck {
+            id: "deck-heal".to_string(),
+            name: "暗牧".to_string(),
+            hero_class: "NEUTRAL".to_string(),
+            format: 2,
+            deck_code: "AAEC-test-code".to_string(),
+            cards: cards.clone(),
+            created_at: 111,
+            updated_at: 222,
+            hsguru_deck_id: Some("hs-777".to_string()),
+            hsguru_archetype: Some("Shadow Priest".to_string()),
+        };
+        storage.upsert_deck(&deck).unwrap();
+
+        assert!(storage
+            .update_deck_hero_class("deck-heal", "PRIEST")
+            .unwrap());
+        let updated = storage.get_deck("deck-heal").unwrap().unwrap();
+        assert_eq!(updated.hero_class, "PRIEST");
+        assert_eq!(
+            storage.deck_signature("deck-heal").unwrap().as_deref(),
+            Some(compute_deck_signature("PRIEST", 2, &cards).as_str())
+        );
+        assert_eq!(updated.updated_at, 222);
+        assert_eq!(updated.created_at, 111);
+        assert_eq!(updated.name, "暗牧");
+        assert_eq!(updated.hsguru_deck_id.as_deref(), Some("hs-777"));
+        assert_eq!(updated.hsguru_archetype.as_deref(), Some("Shadow Priest"));
+        assert_eq!(updated.cards, cards);
+        assert_eq!(updated.deck_code, "AAEC-test-code");
+
+        // Missing deck id returns false instead of failing.
+        assert!(!storage
+            .update_deck_hero_class("missing-deck", "PRIEST")
+            .unwrap());
+    }
+
+    #[test]
+    fn test_replace_mulligan_guides_for_scope_is_atomic_and_isolated() {
+        let storage = Storage::open_in_memory().unwrap();
+        let mk_guide = |source_key: &str, format: u32, rank: &str, impact: f64| MulliganGuide {
+            source_key: source_key.into(),
+            deck_id_num: None,
+            archetype: Some("Test Archetype".into()),
+            format,
+            rank_bracket: rank.into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 131232,
+                card_id: "TEST_131232".into(),
+                name: "测试卡".into(),
+                cost: 3,
+                mulligan_impact: Some(impact),
+                mulligan_samples: 500,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: None,
+                kept_samples: 0,
+            }],
+            fetched_at: 1_700_000_000,
+        };
+
+        // Seed target scope plus other rank/format scopes.
+        storage
+            .replace_mulligan_guides_for_scope(
+                2,
+                "diamond_to_legend",
+                &[
+                    mk_guide("arch:Old A", 2, "diamond_to_legend", 1.0),
+                    mk_guide("deck:111", 2, "diamond_to_legend", 2.0),
+                ],
+            )
+            .unwrap();
+        storage
+            .replace_mulligan_guides_for_scope(
+                2,
+                "top_legend",
+                &[mk_guide("arch:Top", 2, "top_legend", 3.0)],
+            )
+            .unwrap();
+        storage
+            .replace_mulligan_guides_for_scope(
+                1,
+                "diamond_to_legend",
+                &[mk_guide("arch:Wild", 1, "diamond_to_legend", 4.0)],
+            )
+            .unwrap();
+
+        storage
+            .replace_mulligan_guides_for_scope(
+                2,
+                "diamond_to_legend",
+                &[mk_guide("arch:New B", 2, "diamond_to_legend", 9.0)],
+            )
+            .unwrap();
+        assert_eq!(
+            storage
+                .count_mulligan_guides_for_scope(2, "diamond_to_legend")
+                .unwrap(),
+            1
+        );
+        assert!(storage
+            .get_mulligan_guide("arch:Old A", 2, "diamond_to_legend", "all", "ALL")
+            .unwrap()
+            .is_none());
+        assert!(storage
+            .get_mulligan_guide("deck:111", 2, "diamond_to_legend", "all", "ALL")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            storage
+                .get_mulligan_guide("arch:New B", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .unwrap()
+                .cards[0]
+                .mulligan_impact,
+            Some(9.0)
+        );
+        // Other scopes are untouched.
+        assert_eq!(
+            storage
+                .count_mulligan_guides_for_scope(2, "top_legend")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            storage
+                .count_mulligan_guides_for_scope(1, "diamond_to_legend")
+                .unwrap(),
+            1
+        );
+        assert!(storage
+            .get_mulligan_guide("arch:Top", 2, "top_legend", "all", "ALL")
+            .unwrap()
+            .is_some());
+        assert!(storage
+            .get_mulligan_guide("arch:Wild", 1, "diamond_to_legend", "all", "ALL")
+            .unwrap()
+            .is_some());
+
+        // Force a failure on the second insert: the whole batch must roll back and keep old rows.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_boom BEFORE INSERT ON mulligan_guides
+                 WHEN NEW.source_key = 'arch:Boom'
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        let err = storage
+            .replace_mulligan_guides_for_scope(
+                2,
+                "diamond_to_legend",
+                &[
+                    mk_guide("arch:Good", 2, "diamond_to_legend", 5.0),
+                    mk_guide("arch:Boom", 2, "diamond_to_legend", 6.0),
+                ],
+            )
+            .unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(
+            storage
+                .count_mulligan_guides_for_scope(2, "diamond_to_legend")
+                .unwrap(),
+            1
+        );
+        assert!(storage
+            .get_mulligan_guide("arch:New B", 2, "diamond_to_legend", "all", "ALL")
+            .unwrap()
+            .is_some());
+        assert!(storage
+            .get_mulligan_guide("arch:Good", 2, "diamond_to_legend", "all", "ALL")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            storage
+                .count_mulligan_guides_for_scope(2, "top_legend")
+                .unwrap(),
+            1
+        );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER fail_boom;")
+            .unwrap();
+    }
+
+    #[test]
+    fn test_mulligan_scope_source_atomic_and_rollback() {
+        let storage = Storage::open_in_memory().unwrap();
+        let mk_guide = |source_key: &str, impact: f64| MulliganGuide {
+            source_key: source_key.into(),
+            deck_id_num: None,
+            archetype: Some("Archetype".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 131232,
+                card_id: "TEST_131232".into(),
+                name: "测试卡".into(),
+                cost: 3,
+                mulligan_impact: Some(impact),
+                mulligan_samples: 500,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: None,
+                kept_samples: 0,
+            }],
+            fetched_at: 1_700_000_000,
+        };
+
+        assert_eq!(
+            storage
+                .get_mulligan_scope_source(2, "diamond_to_legend")
+                .unwrap(),
+            None
+        );
+        storage
+            .replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[mk_guide("arch:A", 1.0)],
+                Some("source-a"),
+            )
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_mulligan_scope_source(2, "diamond_to_legend")
+                .unwrap()
+                .as_deref(),
+            Some("source-a")
+        );
+        assert_eq!(
+            storage.get_mulligan_scope_source(2, "top_legend").unwrap(),
+            None
+        );
+
+        // Failing transaction must roll back both guide rows AND the scope source stamp.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_src_boom BEFORE INSERT ON mulligan_guides
+                 WHEN NEW.source_key = 'arch:Boom'
+                 BEGIN SELECT RAISE(ABORT, 'src-boom'); END;",
+            )
+            .unwrap();
+        let err = storage
+            .replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[mk_guide("arch:Boom", 2.0)],
+                Some("source-b"),
+            )
+            .unwrap_err();
+        assert!(err.contains("src-boom"), "{err}");
+        assert_eq!(
+            storage
+                .get_mulligan_scope_source(2, "diamond_to_legend")
+                .unwrap()
+                .as_deref(),
+            Some("source-a")
+        );
+        assert!(storage
+            .get_mulligan_guide("arch:A", 2, "diamond_to_legend", "all", "ALL")
+            .unwrap()
+            .is_some());
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER fail_src_boom;")
+            .unwrap();
     }
 
 }

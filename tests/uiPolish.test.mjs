@@ -281,7 +281,7 @@ test("all 7 non-deck-library primary pages share unified iconless header style a
     ["src/components/BnetAccountManager.tsx", "战网账号"],
     ["src/components/PluginsPage.tsx", "扩展插件"],
     ["src/components/SettingsPage.tsx", "系统设置"],
-    ["src/components/AboutPage.tsx", "关于炉境"],
+    ["src/components/AboutPage.tsx", "关于炉镜"],
   ];
   for (const [file, title] of pages) {
     const src = readFileSync(file, "utf8");

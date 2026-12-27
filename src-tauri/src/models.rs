@@ -1172,6 +1172,28 @@ pub struct MetaCloudSlice {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MetaMulliganSlice {
+    pub key: String,
+    #[serde(default)]
+    pub format: u32,
+    #[serde(default)]
+    pub rank: String,
+    #[serde(default)]
+    pub period: String,
+    #[serde(default)]
+    pub period_label: Option<String>,
+    #[serde(default)]
+    pub guide_count: u32,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MetaCloudManifest {
     #[serde(default = "default_meta_schema_version")]
     pub schema_version: u32,
@@ -1185,6 +1207,8 @@ pub struct MetaCloudManifest {
     pub archetypes_etag: Option<String>,
     #[serde(default)]
     pub slices: Vec<MetaCloudSlice>,
+    #[serde(default)]
+    pub mulligan_slices: Vec<MetaMulliganSlice>,
 }
 
 fn default_meta_schema_version() -> u32 {
@@ -1281,16 +1305,32 @@ pub struct MulliganGuide {
 #[serde(rename_all = "camelCase")]
 pub struct MulliganLookupResult {
     pub guide: Option<MulliganGuide>,
+    /// Effective format resolved for this lookup (1 = Wild, 2 = Standard).
+    pub format: u32,
     /// True when the returned guide exactly matches requested `(coin_mode, opponent_class)`.
     pub exact_match: bool,
-    /// Kept for API compatibility; always false while cloud mulligan sync is degraded.
+    /// True while a background cloud sync for the active `(format, rank)` scope is in flight.
     pub refreshing_matchup: bool,
     pub linked_source_key: Option<String>,
-    /// "idle" | "disabled" | "error"
+    /// "idle" | "syncing" | "error"
     #[serde(default)]
     pub refresh_state: String,
     #[serde(default)]
     pub refresh_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MulliganSyncResult {
+    pub format: u32,
+    pub rank_bracket: String,
+    pub updated: bool,
+    pub not_modified: bool,
+    /// True when the cloud has no mulligan data for this scope yet (HTTP 404).
+    pub unavailable: bool,
+    pub guide_count: u32,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1407,18 +1447,25 @@ pub struct DecodedDeckPreview {
     pub suggested_name: String,
 }
 
+/// Map a hero / hero-skin DBF id to its Hearthstone class.
+///
+/// Verified against the authoritative HearthstoneJSON card dataset (zhCN cache):
+/// base heroes are HERO_01..HERO_11 and the 1000-win classic skins HERO_01b..HERO_09c
+/// (`57751..57767`, odd ids only). Each id maps to the class encoded in its card id.
 pub fn hero_dbf_to_class(dbf_id: u32) -> &'static str {
     match dbf_id {
-        7 | 57751 | 813 => "WARRIOR",
-        31 | 57755 => "HUNTER",
-        274 | 57753 => "DRUID",
-        637 | 57757 => "MAGE",
-        671 | 57759 => "PALADIN",
-        893 | 57761 => "WARLOCK",
-        930 | 57763 => "ROGUE",
-        1066 | 57765 => "SHAMAN",
-        81300 | 78065 => "DEATHKNIGHT",
-        56550 => "DEMONHUNTER",
+        // Base heroes: HERO_01..HERO_11
+        7 | 57751 => "WARRIOR",
+        1066 | 57753 => "SHAMAN",
+        930 | 57755 => "ROGUE",
+        671 | 57757 => "PALADIN",
+        31 | 57759 => "HUNTER",
+        274 | 57761 => "DRUID",
+        893 | 57763 => "WARLOCK",
+        637 | 57765 => "MAGE",
+        813 | 57767 => "PRIEST",
+        56550 | 60238 => "DEMONHUNTER",
+        78065 | 78066 => "DEATHKNIGHT",
         _ => "NEUTRAL",
     }
 }
@@ -1470,3 +1517,85 @@ pub fn hero_card_id_to_class(card_id: &str) -> Option<&'static str> {
 }
 
 pub type CardLookupMap = HashMap<String, CardInfo>;
+
+#[cfg(test)]
+mod hero_class_tests {
+    use super::*;
+
+    #[test]
+    fn test_hero_dbf_to_class_all_eleven_classes() {
+        // Base heroes and 1000-win classic skins, cross-checked against HearthstoneJSON.
+        let expected: &[(u32, &str)] = &[
+            (7, "WARRIOR"),
+            (57751, "WARRIOR"),
+            (1066, "SHAMAN"),
+            (57753, "SHAMAN"),
+            (930, "ROGUE"),
+            (57755, "ROGUE"),
+            (671, "PALADIN"),
+            (57757, "PALADIN"),
+            (31, "HUNTER"),
+            (57759, "HUNTER"),
+            (274, "DRUID"),
+            (57761, "DRUID"),
+            (893, "WARLOCK"),
+            (57763, "WARLOCK"),
+            (637, "MAGE"),
+            (57765, "MAGE"),
+            (813, "PRIEST"),
+            (57767, "PRIEST"),
+            (56550, "DEMONHUNTER"),
+            (60238, "DEMONHUNTER"),
+            (78065, "DEATHKNIGHT"),
+            (78066, "DEATHKNIGHT"),
+        ];
+        for &(dbf_id, class) in expected {
+            assert_eq!(hero_dbf_to_class(dbf_id), class, "dbf_id {} mismatch", dbf_id);
+        }
+        assert_eq!(hero_dbf_to_class(813), "PRIEST");
+        assert_eq!(hero_dbf_to_class(57767), "PRIEST");
+
+        // All 11 classes must be represented.
+        let mut classes: Vec<&str> = expected.iter().map(|(_, c)| *c).collect();
+        classes.sort_unstable();
+        classes.dedup();
+        assert_eq!(
+            classes,
+            vec![
+                "DEATHKNIGHT",
+                "DEMONHUNTER",
+                "DRUID",
+                "HUNTER",
+                "MAGE",
+                "PALADIN",
+                "PRIEST",
+                "ROGUE",
+                "SHAMAN",
+                "WARLOCK",
+                "WARRIOR",
+            ]
+        );
+
+        // Unknown / non-hero ids stay NEUTRAL.
+        assert_eq!(hero_dbf_to_class(0), "NEUTRAL");
+        assert_eq!(hero_dbf_to_class(81300), "NEUTRAL");
+        assert_eq!(hero_dbf_to_class(999_999), "NEUTRAL");
+    }
+
+    #[test]
+    fn test_hero_card_id_to_class_priest_and_all_classes() {
+        assert_eq!(hero_card_id_to_class("HERO_09"), Some("PRIEST"));
+        assert_eq!(hero_card_id_to_class("HERO_09c"), Some("PRIEST"));
+        assert_eq!(hero_card_id_to_class("HERO_01b"), Some("WARRIOR"));
+        assert_eq!(hero_card_id_to_class("HERO_02d"), Some("SHAMAN"));
+        assert_eq!(hero_card_id_to_class("HERO_03b"), Some("ROGUE"));
+        assert_eq!(hero_card_id_to_class("HERO_04d"), Some("PALADIN"));
+        assert_eq!(hero_card_id_to_class("HERO_05b"), Some("HUNTER"));
+        assert_eq!(hero_card_id_to_class("HERO_06c"), Some("DRUID"));
+        assert_eq!(hero_card_id_to_class("HERO_07c"), Some("WARLOCK"));
+        assert_eq!(hero_card_id_to_class("HERO_08c"), Some("MAGE"));
+        assert_eq!(hero_card_id_to_class("HERO_10"), Some("DEMONHUNTER"));
+        assert_eq!(hero_card_id_to_class("HERO_11"), Some("DEATHKNIGHT"));
+        assert_eq!(hero_card_id_to_class("CS2_029"), None);
+    }
+}

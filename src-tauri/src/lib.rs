@@ -384,6 +384,7 @@ pub fn run() {
             commands::meta::meta_import_deck,
             commands::meta::set_mulligan_rank,
             commands::meta::lookup_mulligan_guide,
+            commands::meta::sync_mulligan_for_scope,
             commands::accounts::get_bnet_status,
             commands::accounts::list_bnet_accounts,
             commands::accounts::save_current_bnet_account,

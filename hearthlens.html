@@ -991,17 +991,17 @@
         </div>
 
         <div class="card col-6">
-          <div class="card-badge">03 · 起手留牌建议（本地缓存 0ms）</div>
-          <h3>换牌阶段 0ms 弹出，分段数据随心切换。</h3>
+          <div class="card-badge">03 · 起手留牌建议（云端同步 · 0ms 缓存）</div>
+          <h3>换牌阶段 0ms 弹出，云端留牌自动同步。</h3>
           <p>
-            对局选牌（Mulligan）阶段自动弹出紧凑型「起手留牌建议」浮窗，直接读取本地 SQLite 已缓存数据，直观呈现每张手牌的<strong>起手胜率影响</strong>与<strong>主动留牌影响</strong>（含样本局数）；
-            样本稀疏时智能回退原型/全职业统计，仅留牌浮窗支持一键切换 7 档天梯分段。云端留牌同步接入中，已缓存数据仍可 0ms 离线查看。
+            对局选牌（Mulligan）阶段自动弹出紧凑型「起手留牌建议」浮窗，通过云端 6 组留牌分片静默同步并落盘本地 SQLite，直观呈现每张手牌的<strong>起手胜率影响</strong>与<strong>主动留牌影响</strong>（含样本局数与先后手区分）；
+            支持全量卡库就绪预热、冷启动自动补拉与细分原型智能回退，浮窗内一键切换 3 档天梯分段（前 1000 / 钻五至传说 / 全分段），本地已缓存时 0ms 秒切零请求、断网亦可离线查看。
           </p>
           <div class="feature-pills">
-            <span class="pill">对局 0ms 缓存秒显</span>
-            <span class="pill">7 档分段本地筛选</span>
-            <span class="pill">样本量智能兜底</span>
-            <span class="pill">本地缓存离线可查</span>
+            <span class="pill">云端 6 组留牌自动同步</span>
+            <span class="pill">3 档分段 0ms 秒切</span>
+            <span class="pill">细分原型智能回退</span>
+            <span class="pill">本地 SQLite 离线可查</span>
           </div>
         </div>
 
@@ -1286,10 +1286,10 @@
         </div>
 
         <div class="card col-4">
-          <div class="card-badge">关于炉境 · 开源与隐私承诺</div>
+          <div class="card-badge">关于炉镜 · 开源与隐私承诺</div>
           <h3>动态版本与受控外链。</h3>
           <p>
-            独立「关于炉境」页面集中展示动态版本号、纯官方日志与本地离线隐私承诺，支持 QQ 群号与邮箱一键复制及白名单受控外链，坚持零账号登录、零隐私上报。
+            独立「关于炉镜」页面集中展示动态版本号、纯官方日志与本地离线隐私承诺，支持 QQ 群号与邮箱一键复制及白名单受控外链，坚持零账号登录、零隐私上报。
           </p>
         </div>
 

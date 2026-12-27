@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { BarChart3, Check, ChevronDown, Clock, RefreshCw } from "lucide-react";
+import { BarChart3, Check, ChevronDown, RefreshCw } from "lucide-react";
 import {
   MULLIGAN_RANK_OPTIONS,
   formatGamesCount,
@@ -20,7 +20,7 @@ import { DraggablePanel, type PanelControls } from "./DraggablePanel";
 import { type OverlayTargets } from "./targets";
 
 export interface RefreshNote {
-  status: "disabled" | "error";
+  status: "error";
   text: string;
 }
 
@@ -30,6 +30,7 @@ interface MulliganPanelProps extends Pick<OverlayTargets, "registerInteractiveTa
   openingHandCards: ResolvedDeckCard[];
   mulliganLookup: MulliganLookupResult | null;
   mulliganRefreshNote: RefreshNote | null;
+  mulliganSyncing?: boolean;
   mulliganRank: string;
   mulliganRankMenuOpen: boolean;
   handleSelectMulliganRank: (rank: string) => void;
@@ -38,7 +39,7 @@ interface MulliganPanelProps extends Pick<OverlayTargets, "registerInteractiveTa
 }
 
 export function MulliganPanel({
-  controls, state, openingHandCards, mulliganLookup, mulliganRefreshNote, mulliganRank,
+  controls, state, openingHandCards, mulliganLookup, mulliganRefreshNote, mulliganSyncing = false, mulliganRank,
   mulliganRankMenuOpen, handleSelectMulliganRank, onToggleMenu, onRetry,
   registerInteractiveTarget, registerTarget,
 }: MulliganPanelProps) {
@@ -56,10 +57,10 @@ export function MulliganPanel({
   const effectiveMulliganNote = useMemo(() => {
     if (mulliganRefreshNote) return mulliganRefreshNote;
     const rs = mulliganLookup?.refreshState;
-    if (rs === "disabled" || rs === "error") {
+    if (rs === "error") {
       return {
-        status: rs,
-        text: mulliganLookup?.refreshMessage || "",
+        status: "error" as const,
+        text: mulliganLookup?.refreshMessage || "留牌数据同步失败，请点击重试",
       };
     }
     return null;
@@ -68,11 +69,12 @@ export function MulliganPanel({
   const inMulliganDecision = Boolean(
     state?.inGame && state.phase === "MULLIGAN" && !state.localMulliganDone
   );
+  const isSyncing = Boolean(mulliganLookup?.refreshingMatchup || mulliganSyncing);
 
   const shouldShowMulliganPanel =
     ((inMulliganDecision &&
       (Boolean(mulliganLookup?.guide && mulliganLookup.guide.cards.length > 0) ||
-        Boolean(mulliganLookup?.refreshingMatchup) ||
+        isSyncing ||
         Boolean(mulliganLookup?.linkedSourceKey) ||
         Boolean(effectiveMulliganNote))) ||
       !locked);
@@ -132,66 +134,54 @@ export function MulliganPanel({
               )}
             </div>
           </div>
-          <div className="flex items-center justify-between gap-1.5 text-[10px]">
+          <div className="flex items-center justify-between gap-1.5 min-w-0 text-[10px]">
             {mulliganLookup?.guide ? (
-              <span className="truncate text-slate-300">
+              <span
+                title={formatMulliganScope(mulliganLookup.guide)}
+                className="min-w-0 truncate text-slate-300"
+              >
                 {formatMulliganScope(mulliganLookup.guide)}
               </span>
             ) : (
-              <span className="truncate text-slate-400">
+              <span className="min-w-0 truncate text-slate-400">
                 {inMulliganDecision
-                  ? "当前分段暂未缓存"
+                  ? isSyncing
+                    ? "正在同步云端留牌数据"
+                    : "当前分段暂无样本"
                   : "换牌阶段自动显示"}
               </span>
             )}
-            {mulliganLookup?.refreshingMatchup ? (
+            {isSyncing ? (
               <span className="inline-flex items-center gap-1 shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] text-sky-200">
                 <RefreshCw className="h-2.5 w-2.5 animate-spin" />
                 同步中
               </span>
             ) : effectiveMulliganNote ? (
-              effectiveMulliganNote.status === "disabled" ? (
-                <span
-                  title={effectiveMulliganNote.text}
-                  className="inline-flex items-center gap-1 shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[9px] text-slate-300"
-                >
-                  <Clock className="h-2.5 w-2.5" />
-                  云端同步接入中
-                </span>
-              ) : (
-                <button
-                  ref={registerInteractiveTarget("mulligan-retry-btn")}
-                  type="button"
-                  onClick={onRetry}
-                  title={effectiveMulliganNote.text}
-                  className="inline-flex items-center gap-1 shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-200 hover:bg-amber-500/30 transition cursor-pointer"
-                >
-                  <RefreshCw className="h-2.5 w-2.5" />
-                  刷新失败·重试
-                </button>
-              )
+              <button
+                ref={registerInteractiveTarget("mulligan-retry-btn")}
+                type="button"
+                onClick={onRetry}
+                title={effectiveMulliganNote.text}
+                className="inline-flex items-center gap-1 shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-200 hover:bg-amber-500/30 transition cursor-pointer"
+              >
+                <RefreshCw className="h-2.5 w-2.5" />
+                刷新失败·重试
+              </button>
             ) : null}
           </div>
         </div>
 
         {inMulliganDecision ? (
           <div className="p-2 space-y-1.5">
-            {effectiveMulliganNote && effectiveMulliganNote.status === "disabled" && (
-              <div className="rounded-xl border border-white/15 bg-white/8 px-2.5 py-2 text-[10px] leading-relaxed text-slate-300">
-                {effectiveMulliganNote.text}
-              </div>
-            )}
             {openingHandCards.length === 0 ? (
               <div className="py-3 text-center text-[11px] text-slate-400">
                 等待读取起手手牌...
               </div>
             ) : !mulliganLookup?.guide ? (
-              <div className="py-2.5 text-center text-[11px] text-sky-200">
-                {mulliganLookup?.refreshingMatchup
+              <div className="py-2.5 px-1 text-center text-[11px] leading-relaxed text-sky-200">
+                {isSyncing
                   ? `正在拉取「${getMulliganRankLabel(mulliganRank)}」留牌数据...`
-                  : effectiveMulliganNote && effectiveMulliganNote.status === "disabled"
-                    ? `当前「${getMulliganRankLabel(mulliganRank)}」尚无本地缓存，已缓存段位仍可正常查看`
-                    : `「${getMulliganRankLabel(mulliganRank)}」暂未缓存，可切换其他段位或手动绑定驴子网 ID`}
+                  : "当前分段暂无该卡组样本，可切换钻五至传说或全分段"}
               </div>
             ) : (
               openingHandCards.map((c) => {
@@ -323,7 +313,7 @@ export function MulliganPanel({
               </div>
             </div>
             <div className="text-[10px] text-slate-400">
-              在「卡组库」同步驴子网留牌数据后，进入换牌阶段自动展示
+              进入换牌阶段自动匹配并展示云端起手留牌数据
             </div>
           </div>
         )}

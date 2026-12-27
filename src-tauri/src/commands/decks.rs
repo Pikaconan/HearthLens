@@ -1,4 +1,5 @@
-use crate::deck_support::build_decoded_preview;
+use crate::deck_support::{build_decoded_preview, repair_neutral_decks};
+use crate::deck_support::is_neutral_or_empty_class;
 use crate::models::{Deck, DecodedDeckPreview, ResolvedDeckCard};
 use crate::AppState;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,8 +54,23 @@ pub(crate) async fn import_deck(
 }
 
 #[tauri::command]
-pub(crate) async fn list_decks(state: State<'_, AppState>) -> Result<Vec<Deck>, String> {
-    state.storage.lock().unwrap().list_decks()
+pub(crate) async fn list_decks(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Vec<Deck>, String> {
+    let decks = state.storage.lock().unwrap().list_decks()?;
+    let has_neutral = decks
+        .iter()
+        .any(|d| is_neutral_or_empty_class(&d.hero_class));
+    if has_neutral {
+        // Safety net: once a full card DB is loaded, heal lingering NEUTRAL decks on read.
+        let db = state.card_db.read().await;
+        if db.source != "builtin-seed" && repair_neutral_decks(&state, &db, Some(&app)) > 0 {
+            drop(db);
+            return state.storage.lock().unwrap().list_decks();
+        }
+    }
+    Ok(decks)
 }
 
 #[tauri::command]

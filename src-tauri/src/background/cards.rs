@@ -27,8 +27,18 @@ pub(super) fn spawn(app_db: AppHandle) {
             let has_en_cache = full_db.en_to_zh_cache_path().exists();
             *state.card_db.write().await = full_db;
             let _ = app_db.emit("card-db-updated", &status);
-            let _ = app_db.emit("decks-updated", ());
-            state.publish_game(&app_db, &*state.card_db.read().await);
+            {
+                let db = state.card_db.read().await;
+                let repaired =
+                    crate::deck_support::repair_neutral_decks(&state, &db, Some(&app_db));
+                if repaired == 0 {
+                    let _ = app_db.emit("decks-updated", ());
+                    state.publish_game(&app_db, &db);
+                }
+            }
+
+            // Full card_db is ready: silently warm meta cloud caches in the background.
+            crate::meta_browser::spawn_mulligan_preheat_after_card_db(app_db.clone());
 
             // Lazily build slim enUS->zhCN official card-name cache in background if missing
             // IMPORTANT: fetch HTTP outside the card_db write lock so UI commands never block!
@@ -51,8 +61,16 @@ pub(super) fn spawn(app_db: AppHandle) {
                     let _ = fresh.ensure_en_to_zh_name_map(false).await;
                     *state.card_db.write().await = fresh;
                     let _ = app_db.emit("card-db-updated", &status);
-                    let _ = app_db.emit("decks-updated", ());
-                    state.publish_game(&app_db, &*state.card_db.read().await);
+                    {
+                        let db = state.card_db.read().await;
+                        let repaired =
+                            crate::deck_support::repair_neutral_decks(&state, &db, Some(&app_db));
+                        if repaired == 0 {
+                            let _ = app_db.emit("decks-updated", ());
+                            state.publish_game(&app_db, &db);
+                        }
+                    }
+                    crate::meta_browser::spawn_mulligan_preheat_after_card_db(app_db.clone());
                 }
             }
         }

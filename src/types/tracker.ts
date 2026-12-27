@@ -684,6 +684,18 @@ export interface MetaCloudSlice {
   path: string;
 }
 
+export interface MetaMulliganSlice {
+  key: string;
+  format: number; // 1: Wild, 2: Standard
+  rank: string;
+  period: string;
+  periodLabel?: string | null;
+  guideCount?: number;
+  updatedAt?: number;
+  etag?: string | null;
+  path: string;
+}
+
 export interface MetaCloudManifest {
   schemaVersion: number;
   source: string;
@@ -691,6 +703,7 @@ export interface MetaCloudManifest {
   updatedAt: number;
   archetypesEtag?: string | null;
   slices: MetaCloudSlice[];
+  mulliganSlices?: MetaMulliganSlice[];
 }
 
 export interface MetaManifestResponse {
@@ -777,14 +790,7 @@ export interface MulliganCardStat {
   keptSamples: number;
 }
 
-export type MulliganRankBracket =
-  | "top_legend"
-  | "top_5k"
-  | "legend"
-  | "diamond_4to1"
-  | "diamond_to_legend"
-  | "bronze_plat"
-  | "all";
+export type MulliganRankBracket = "top_legend" | "diamond_to_legend" | "all";
 
 export interface MulliganGuide {
   sourceKey: string;
@@ -801,11 +807,22 @@ export interface MulliganGuide {
 
 export interface MulliganLookupResult {
   guide?: MulliganGuide | null;
+  format?: number;
   exactMatch: boolean;
   refreshingMatchup: boolean;
   linkedSourceKey?: string | null;
-  refreshState?: "idle" | "disabled" | string;
+  refreshState?: "idle" | "syncing" | "error" | string;
   refreshMessage?: string | null;
+}
+
+export interface MulliganSyncResult {
+  format: number;
+  rankBracket: string;
+  updated: boolean;
+  notModified: boolean;
+  unavailable: boolean;
+  guideCount: number;
+  error?: string | null;
 }
 
 export interface BnetRegionInfo {

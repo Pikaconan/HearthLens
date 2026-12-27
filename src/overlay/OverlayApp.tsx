@@ -4,7 +4,11 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Lock, RotateCcw } from "lucide-react";
 import { api, events } from "../lib/tauri";
-import { normalizeMulliganRank } from "../lib/mulligan";
+import {
+  normalizeMulliganRank,
+  resolveEffectiveMulliganFormat,
+  shouldRefreshMulliganFromEvent,
+} from "../lib/mulligan";
 import {
   isDiscoverPinnableTarget,
   resolveEscapeAction,
@@ -61,11 +65,27 @@ export const OverlayApp: React.FC = () => {
   } | null>(null);
   const [pinnedHoveredCandidate, setPinnedHoveredCandidate] = useState<CardInfo | null>(null);
   const [activeDeckStats, setActiveDeckStats] = useState<DeckStatSummary | null>(null);
+  const [activeDeckFormat, setActiveDeckFormat] = useState<number | null>(null);
   const [mulliganLookup, setMulliganLookup] = useState<MulliganLookupResult | null>(null);
   const [mulliganRev, setMulliganRev] = useState(0);
   const [mulliganRankMenuOpen, setMulliganRankMenuOpen] = useState(false);
   const [mulliganRefreshNote, setMulliganRefreshNote] = useState<RefreshNote | null>(null);
+  const [mulliganManualSyncing, setMulliganManualSyncing] = useState(false);
   const mulliganLookupSeqRef = useRef(0);
+  const mulliganSyncSeqRef = useRef(0);
+  const mulliganRankSwitchSeqRef = useRef(0);
+  const activeDeckFormatSeqRef = useRef(0);
+  const mulliganContextRef = useRef<{
+    active: boolean;
+    activeDeckId: string | null;
+    format: number | null;
+    rankBracket: string;
+  }>({
+    active: false,
+    activeDeckId: null,
+    format: null,
+    rankBracket: "diamond_to_legend",
+  });
   const deckStatsReqSeqRef = useRef(0);
   const activeDeckIdRef = useRef<string | null>(null);
   activeDeckIdRef.current = state?.activeDeckId ?? null;
@@ -88,9 +108,29 @@ export const OverlayApp: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const refreshActiveDeckFormat = useCallback((deckIdOverride?: string | null) => {
+    const targetDeckId =
+      deckIdOverride !== undefined ? deckIdOverride : activeDeckIdRef.current;
+    const seq = ++activeDeckFormatSeqRef.current;
+    if (!targetDeckId) {
+      setActiveDeckFormat(null);
+      return;
+    }
+    api
+      .listDecks()
+      .then((decks) => {
+        if (seq !== activeDeckFormatSeqRef.current) return;
+        const found = Array.isArray(decks) ? decks.find((d) => d.id === targetDeckId) : null;
+        const fmt = found?.format === 1 || found?.format === 2 ? found.format : null;
+        setActiveDeckFormat(fmt);
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     refreshActiveDeckStats(state?.activeDeckId ?? null);
-  }, [state?.activeDeckId, state?.inGame, refreshActiveDeckStats]);
+    refreshActiveDeckFormat(state?.activeDeckId ?? null);
+  }, [state?.activeDeckId, state?.inGame, refreshActiveDeckStats, refreshActiveDeckFormat]);
 
   // Sync overlay theme (defaults to graphite dark; supports independent light or follow-main)
   useEffect(() => {
@@ -554,8 +594,22 @@ export const OverlayApp: React.FC = () => {
       events.onCardDbUpdated(() => {
         setCardDbVersion((v) => v + 1);
       }),
+      events.onDecksUpdated(() => {
+        refreshActiveDeckFormat();
+      }),
       events.onMatchesUpdated(() => {
         refreshActiveDeckStats();
+      }),
+      events.onMulliganUpdated((payload) => {
+        const ctx = mulliganContextRef.current;
+        if (!shouldRefreshMulliganFromEvent(payload, ctx)) return;
+        setMulliganManualSyncing(false);
+        if (payload.error) {
+          setMulliganRefreshNote({ status: "error", text: payload.error });
+        } else {
+          setMulliganRefreshNote(null);
+        }
+        setMulliganRev((v) => v + 1);
       }),
       events.onCursorPos((cursor) => {
         lastCursorPosRef.current = cursor;
@@ -656,7 +710,7 @@ export const OverlayApp: React.FC = () => {
       window.removeEventListener("dblclick", onDblClick, true);
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
-  }, [syncInteractiveHotspot, refreshActiveDeckStats]);
+  }, [syncInteractiveHotspot, refreshActiveDeckStats, refreshActiveDeckFormat]);
 
   // Keep optimistic coordinates separate from authoritative settings. A theme
   // event or an earlier drag acknowledgement cannot replace a newer edit.
@@ -730,29 +784,89 @@ export const OverlayApp: React.FC = () => {
 
   const showMulliganGuide = settings?.showMulliganGuide ?? true;
   const mulliganRank = normalizeMulliganRank(settings?.mulliganRank);
+  const inMulliganDecision = Boolean(
+    state?.inGame && state.phase === "MULLIGAN" && !state.localMulliganDone
+  );
+  const mulliganFormatOverride =
+    state?.gameFormat === "WILD" ? 1 : state?.gameFormat === "STANDARD" ? 2 : null;
+  const effectiveMulliganFormat = resolveEffectiveMulliganFormat({
+    gameFormat: state?.gameFormat,
+    lookupFormat: mulliganLookup?.format,
+    guideFormat: mulliganLookup?.guide?.format,
+    activeDeckFormat,
+  });
 
-  const handleSelectMulliganRank = useCallback(async (nextRank: string) => {
-    setMulliganRankMenuOpen(false);
+  mulliganContextRef.current = {
+    active: Boolean(showMulliganGuide && inMulliganDecision && state?.activeDeckId),
+    activeDeckId: state?.activeDeckId ?? null,
+    format: effectiveMulliganFormat,
+    rankBracket: mulliganRank,
+  };
+
+  const triggerMulliganSync = useCallback(async (targetRank: string, force = false) => {
+    const ctx = mulliganContextRef.current;
+    const syncFormat = ctx.format;
+    if (!ctx.active || (syncFormat !== 1 && syncFormat !== 2)) return;
+    const normalizedRank = normalizeMulliganRank(targetRank);
+    const seq = ++mulliganSyncSeqRef.current;
+    setMulliganRefreshNote(null);
+    setMulliganManualSyncing(true);
     try {
-      const updated = await api.setMulliganRank(nextRank);
-      setSettings(updated);
-    } catch (e) {
-      console.error("Failed to switch mulligan rank:", e);
+      const res = await api.syncMulliganForScope(syncFormat, normalizedRank, force);
+      if (seq !== mulliganSyncSeqRef.current || !mulliganContextRef.current.active) return;
+      if (res.error) {
+        setMulliganRefreshNote({ status: "error", text: res.error });
+      } else {
+        setMulliganRefreshNote(null);
+      }
+      setMulliganRev((v) => v + 1);
+    } catch (err) {
+      if (seq !== mulliganSyncSeqRef.current || !mulliganContextRef.current.active) return;
+      const msg =
+        typeof err === "string" && err.trim()
+          ? err.trim()
+          : "留牌数据同步失败，请稍后重试";
+      setMulliganRefreshNote({ status: "error", text: msg });
+    } finally {
+      if (seq === mulliganSyncSeqRef.current) {
+        setMulliganManualSyncing(false);
+      }
     }
   }, []);
+
+  const handleSelectMulliganRank = useCallback(
+    async (nextRank: string) => {
+      setMulliganRankMenuOpen(false);
+      const switchSeq = ++mulliganRankSwitchSeqRef.current;
+      const startDeckId = mulliganContextRef.current.activeDeckId;
+      let updated: AppSettings;
+      try {
+        updated = await api.setMulliganRank(nextRank);
+        setSettings(updated);
+      } catch (e) {
+        console.error("Failed to switch mulligan rank:", e);
+        return;
+      }
+      if (switchSeq !== mulliganRankSwitchSeqRef.current) return;
+      const latest = mulliganContextRef.current;
+      if (!latest.active || latest.activeDeckId !== startDeckId) return;
+      void triggerMulliganSync(updated.mulliganRank ?? nextRank, false);
+    },
+    [triggerMulliganSync]
+  );
 
   const { cards: openingHandCards, hasCoin: hasCoinInHand } = useMemo(
     () => openingHand(state?.playerHand),
     [state?.playerHand]
   );
 
-  // Lookup cached mulligan guide (0ms SQLite) + optional silent live matchup fetch during MULLIGAN decision
-  const inMulliganDecision = Boolean(
-    state?.inGame && state.phase === "MULLIGAN" && !state.localMulliganDone
-  );
+  // Lookup cached mulligan guide (0ms SQLite) + background cloud sync during MULLIGAN decision
   useEffect(() => {
     if (!showMulliganGuide || !inMulliganDecision || !state?.activeDeckId) {
       if (!inMulliganDecision) {
+        mulliganRankSwitchSeqRef.current += 1;
+        mulliganSyncSeqRef.current += 1;
+        setMulliganManualSyncing(false);
         setMulliganLookup(null);
         setMulliganRefreshNote(null);
         setMulliganRankMenuOpen(false);
@@ -763,8 +877,7 @@ export const OverlayApp: React.FC = () => {
     const coinMode: "first" | "coin" =
       state.wentFirst === false || hasCoinInHand ? "coin" : "first";
     const oppClass = state.opponentClass ? state.opponentClass.toUpperCase() : "ALL";
-    const formatOverride =
-      state.gameFormat === "WILD" ? 1 : state.gameFormat === "STANDARD" ? 2 : null;
+    const formatOverride = mulliganFormatOverride;
     const seq = ++mulliganLookupSeqRef.current;
 
     let active = true;
@@ -777,10 +890,10 @@ export const OverlayApp: React.FC = () => {
       })
       .then((res) => {
         if (!active || seq !== mulliganLookupSeqRef.current) return;
-        if (res.refreshState === "disabled" || res.refreshState === "error") {
+        if (res.refreshState === "error") {
           setMulliganRefreshNote({
-            status: res.refreshState,
-            text: res.refreshMessage || "云端留牌同步接入中；已缓存数据仍可正常查看。",
+            status: "error",
+            text: res.refreshMessage || "留牌数据同步失败，请点击重试。",
           });
         } else {
           setMulliganRefreshNote(null);
@@ -799,7 +912,7 @@ export const OverlayApp: React.FC = () => {
     showMulliganGuide,
     inMulliganDecision,
     state?.activeDeckId,
-    state?.gameFormat,
+    mulliganFormatOverride,
     state?.wentFirst,
     state?.opponentClass,
     hasCoinInHand,
@@ -1078,13 +1191,13 @@ export const OverlayApp: React.FC = () => {
           openingHandCards={openingHandCards}
           mulliganLookup={mulliganLookup}
           mulliganRefreshNote={mulliganRefreshNote}
+          mulliganSyncing={mulliganManualSyncing}
           mulliganRank={mulliganRank}
           mulliganRankMenuOpen={mulliganRankMenuOpen}
           handleSelectMulliganRank={handleSelectMulliganRank}
           onToggleMenu={() => setMulliganRankMenuOpen((v) => !v)}
           onRetry={() => {
-            setMulliganRefreshNote(null);
-            setMulliganRev((v) => v + 1);
+            void triggerMulliganSync(mulliganRank, true);
           }}
           registerTarget={registerTarget}
           registerInteractiveTarget={registerInteractiveTarget}

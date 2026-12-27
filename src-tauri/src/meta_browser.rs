@@ -7,10 +7,15 @@ use crate::card_db::CardDb;
 use crate::deck_code::{decode_deck_string, extract_deck_code};
 use crate::models::{
     class_display_zh, Deck, MetaActionToast, MetaArchetypesResponse, MetaCloudManifest,
-    MetaCloudSlice, MetaDeckItem, MetaDecksSnapshot, MetaManifestResponse, MetaSliceResponse,
-    MulliganLookupResult, ResolvedDeckCard, SideboardGroup,
+    MetaCloudSlice, MetaDeckItem, MetaDecksSnapshot, MetaManifestResponse, MetaMulliganSlice,
+    MetaSliceResponse, MulliganCardStat, MulliganGuide, MulliganLookupResult, MulliganSyncResult,
+    ResolvedDeckCard, SideboardGroup,
 };
-use crate::{app_data_root, deck_support::resolve_deck_hero_class, AppState};
+use crate::{
+    app_data_root,
+    deck_support::{is_neutral_or_empty_class, normalize_hero_class, resolve_deck_hero_class},
+    AppState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,8 +26,6 @@ use uuid::Uuid;
 /// Official default HearthLens-Data cloud API origin.
 pub const DEFAULT_META_API_BASE_URL: &str = "https://data.hearthlens.cn";
 pub const META_API_ENV_VAR: &str = "HEARTHLENS_META_API_URL";
-pub const MULLIGAN_SYNC_UNAVAILABLE_MSG: &str =
-    "当前已移除内嵌浏览器，云端留牌同步接入中；已缓存数据仍可正常查看。";
 
 // ==================== Cloud API base URL validation ====================
 
@@ -214,6 +217,54 @@ pub fn normalize_slice_path(raw: &str) -> Result<String, String> {
     Ok(format!("/{trimmed}"))
 }
 
+fn mulligan_key_parts(key: &str) -> Option<(u32, &'static str)> {
+    match key {
+        "standard_all_mulligan" => Some((2, "all")),
+        "standard_d5l_mulligan" => Some((2, "diamond_to_legend")),
+        "standard_top1k_mulligan" => Some((2, "top_legend")),
+        "wild_all_mulligan" => Some((1, "all")),
+        "wild_d5l_mulligan" => Some((1, "diamond_to_legend")),
+        "wild_top1k_mulligan" => Some((1, "top_legend")),
+        _ => None,
+    }
+}
+
+pub fn validate_mulligan_key(key: &str) -> Result<(), String> {
+    if mulligan_key_parts(key).is_some() {
+        Ok(())
+    } else {
+        Err("留牌分片 key 不合法".to_string())
+    }
+}
+
+pub fn normalize_mulligan_path(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("留牌分片路径包含非法字符".to_string());
+    }
+    let trimmed = raw.strip_prefix('/').unwrap_or(raw);
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") || trimmed.contains('\\')
+    {
+        return Err("留牌分片路径包含非法转义".to_string());
+    }
+    if !trimmed.starts_with("v1/mulligan/") || !trimmed.ends_with(".json") {
+        return Err("留牌分片路径不在允许的白名单前缀内".to_string());
+    }
+    let file = &trimmed["v1/mulligan/".len()..trimmed.len() - ".json".len()];
+    validate_mulligan_key(file)?;
+    Ok(format!("/{trimmed}"))
+}
+
+pub fn mulligan_slice_key(format: u32, rank_bracket: &str) -> String {
+    let mode = if format == 1 { "wild" } else { "standard" };
+    let seg = match normalize_mulligan_rank(rank_bracket) {
+        "all" => "all",
+        "top_legend" => "top1k",
+        _ => "d5l",
+    };
+    format!("{mode}_{seg}_mulligan")
+}
+
 fn kind_from_key(key: &str) -> String {
     if key.ends_with("_decks") {
         "decks".to_string()
@@ -326,6 +377,38 @@ fn archetypes_meta_file(dir: &Path) -> PathBuf {
     dir.join("archetypes.meta.json")
 }
 
+fn mulligan_meta_file(dir: &Path, key: &str) -> PathBuf {
+    dir.join(format!("mulligan_{key}.meta.json"))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MulliganCacheMeta {
+    #[serde(default)]
+    api_base_url: String,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    updated_at: i64,
+    #[serde(default)]
+    fetched_at: i64,
+    #[serde(default)]
+    day_key: String,
+    #[serde(default)]
+    checked_day: String,
+    #[serde(default)]
+    guide_count: u32,
+}
+
+fn mulligan_meta_day_fresh(meta: &MulliganCacheMeta, now: i64) -> bool {
+    let checked = if meta.checked_day.trim().is_empty() {
+        &meta.day_key
+    } else {
+        &meta.checked_day
+    };
+    is_cache_day_fresh(checked, now)
+}
+
 type KeyedLockMap = std::sync::Mutex<HashMap<PathBuf, std::sync::Weak<tokio::sync::Mutex<()>>>>;
 
 async fn acquire_keyed_lock(
@@ -428,6 +511,86 @@ struct RawManifest {
     #[serde(default)]
     archetypes_etag: Option<String>,
     slices: Vec<serde_json::Value>,
+    #[serde(default)]
+    mulligan_slices: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMulliganSlice {
+    key: String,
+    format: u32,
+    rank: String,
+    period: String,
+    #[serde(default)]
+    period_label: Option<String>,
+    #[serde(default)]
+    guide_count: Option<u32>,
+    #[serde(default)]
+    updated_at: Option<i64>,
+    #[serde(default)]
+    etag: Option<String>,
+    path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudMulliganPayload {
+    schema_version: u32,
+    key: String,
+    format: u32,
+    rank: String,
+    period: String,
+    day_key: String,
+    updated_at: i64,
+    #[serde(default)]
+    etag: Option<String>,
+    guides: Vec<CloudMulliganGuide>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudMulliganGuide {
+    source_key: String,
+    #[serde(default)]
+    archetype: Option<String>,
+    #[serde(default)]
+    deck_id_num: Option<serde_json::Value>,
+    #[serde(default)]
+    coin_mode: Option<String>,
+    #[serde(default)]
+    opponent_class: Option<String>,
+    #[serde(default)]
+    source_url: String,
+    cards: Vec<CloudMulliganCard>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CloudMulliganCard {
+    d: u32,
+    #[serde(default)]
+    m: Option<f64>,
+    #[serde(default)]
+    ms: u32,
+    #[serde(default)]
+    r: Option<f64>,
+    #[serde(default)]
+    rs: u32,
+    #[serde(default)]
+    n: Option<f64>,
+    #[serde(default)]
+    ns: u32,
+    #[serde(default)]
+    k: Option<f64>,
+    #[serde(default)]
+    ks: u32,
+}
+
+struct DecodedMulliganPayload {
+    day_key: String,
+    updated_at: i64,
+    etag: Option<String>,
+    guides: Vec<MulliganGuide>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -498,19 +661,28 @@ fn catalog_cache_path(app: &AppHandle) -> PathBuf {
         .join("meta_decks_catalog.json")
 }
 
-fn ensure_catalog_loaded(app: &AppHandle, catalog: &mut MetaDeckCatalog) {
+fn ensure_catalog_loaded_unlocked(app: &AppHandle) {
+    let already_loaded = {
+        let catalog = META_DECK_CATALOG.lock().unwrap();
+        catalog.loaded
+    };
+    if already_loaded {
+        return;
+    }
+    // Perform file read and JSON deserialization outside META_DECK_CATALOG mutex.
+    let path = catalog_cache_path(app);
+    let loaded_items: Vec<MetaDeckItem> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<MetaDeckItem>>(&raw).ok())
+        .unwrap_or_default();
+    let mut catalog = META_DECK_CATALOG.lock().unwrap();
     if catalog.loaded {
         return;
     }
     catalog.loaded = true;
-    let path = catalog_cache_path(app);
-    if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(items) = serde_json::from_str::<Vec<MetaDeckItem>>(&raw) {
-            for item in items {
-                if !item.deck_code.is_empty() {
-                    catalog.by_code.insert(item.deck_code.clone(), item);
-                }
-            }
+    for item in loaded_items {
+        if !item.deck_code.is_empty() {
+            catalog.by_code.entry(item.deck_code.clone()).or_insert(item);
         }
     }
 }
@@ -519,9 +691,9 @@ fn merge_into_meta_catalog(app: &AppHandle, incoming: &[MetaDeckItem]) {
     if incoming.is_empty() {
         return;
     }
+    ensure_catalog_loaded_unlocked(app);
     let to_persist: Vec<MetaDeckItem> = {
         let mut catalog = META_DECK_CATALOG.lock().unwrap();
-        ensure_catalog_loaded(app, &mut catalog);
         for item in incoming {
             if item.deck_code.is_empty() {
                 continue;
@@ -573,12 +745,8 @@ fn merge_into_meta_catalog(app: &AppHandle, incoming: &[MetaDeckItem]) {
 
 pub fn normalize_mulligan_rank(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "top_legend" => "top_legend",
-        "top_5k" => "top_5k",
-        "legend" => "legend",
-        "diamond_4to1" => "diamond_4to1",
-        "bronze_plat" => "bronze_plat",
-        "all" => "all",
+        "top_legend" | "top1k" | "top_1k" => "top_legend",
+        "all" | "bronze_plat" => "all",
         _ => "diamond_to_legend",
     }
 }
@@ -709,59 +877,212 @@ fn extract_meta_deck_identity(meta: &MetaDeckItem) -> (Option<String>, Option<St
     (did, arch)
 }
 
-pub fn match_deck_to_items<'a>(
-    deck: &Deck,
-    items: impl IntoIterator<Item = &'a MetaDeckItem>,
-) -> (Option<String>, Option<String>) {
-    let candidates: Vec<&MetaDeckItem> = items.into_iter().collect();
-    if let Some(exact) = candidates.iter().find(|d| d.deck_code == deck.deck_code) {
-        let (did, arch) = extract_meta_deck_identity(exact);
-        if did.is_some() || arch.is_some() {
-            return (did, arch);
-        }
-    }
+/// Returns true when an HSGuru archetype label is just a bare class name
+/// (e.g. "Warrior", "Demon Hunter", "DK") rather than a specific archetype
+/// (e.g. "Hybrid Warrior", "Aggro DH", "Blood DK").
+pub fn is_generic_class_archetype(arch: &str) -> bool {
+    let normalized = arch
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "warrior"
+            | "mage"
+            | "druid"
+            | "hunter"
+            | "paladin"
+            | "priest"
+            | "rogue"
+            | "shaman"
+            | "warlock"
+            | "demon hunter"
+            | "death knight"
+            | "dh"
+            | "dk"
+    )
+}
 
+fn has_specific_archetype_identity(identity: &(Option<String>, Option<String>)) -> bool {
+    identity
+        .1
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|a| !a.is_empty() && !is_generic_class_archetype(a))
+}
+
+fn compute_deck_card_counts(deck: &Deck) -> HashMap<u32, u32> {
     let mut local_counts: HashMap<u32, u32> = HashMap::new();
     for c in &deck.cards {
         if c.sideboard_owner.is_none() {
             *local_counts.entry(c.dbf_id).or_insert(0) += c.count;
         }
     }
-    if local_counts.is_empty() {
-        return (None, None);
+    local_counts
+}
+
+fn compute_meta_deck_overlap(local_counts: &HashMap<u32, u32>, meta: &MetaDeckItem) -> u32 {
+    let mut overlap = 0u32;
+    for c in &meta.cards {
+        if let Some(&lc) = local_counts.get(&c.dbf_id) {
+            overlap += lc.min(c.count);
+        }
+    }
+    overlap
+}
+
+pub fn match_deck_to_items<'a>(
+    deck: &Deck,
+    items: impl IntoIterator<Item = &'a MetaDeckItem>,
+) -> (Option<String>, Option<String>) {
+    let candidates: Vec<&MetaDeckItem> = items.into_iter().collect();
+    let exact_match = candidates
+        .iter()
+        .find(|d| d.deck_code == deck.deck_code)
+        .map(|exact| extract_meta_deck_identity(exact))
+        .filter(|(did, arch)| did.is_some() || arch.is_some());
+
+    if let Some(ref exact) = exact_match {
+        if has_specific_archetype_identity(exact) {
+            return exact.clone();
+        }
     }
 
-    let mut best: Option<(u32, bool, Option<String>, Option<String>)> = None;
-    for meta in candidates {
-        if !meta.hero_class.eq_ignore_ascii_case(&deck.hero_class) || meta.format != deck.format {
-            continue;
-        }
-        let (did, arch) = extract_meta_deck_identity(meta);
-        if did.is_none() && arch.is_none() {
-            continue;
-        }
-        let mut overlap = 0u32;
-        for c in &meta.cards {
-            if let Some(&lc) = local_counts.get(&c.dbf_id) {
-                overlap += lc.min(c.count);
+    let local_counts = compute_deck_card_counts(deck);
+    let mut best: Option<(bool, u32, u32, bool, Option<String>, Option<String>)> = None;
+    if !local_counts.is_empty() {
+        for meta in candidates {
+            if !meta.hero_class.eq_ignore_ascii_case(&deck.hero_class) || meta.format != deck.format
+            {
+                continue;
+            }
+            let (did, arch) = extract_meta_deck_identity(meta);
+            if did.is_none() && arch.is_none() {
+                continue;
+            }
+            let overlap = compute_meta_deck_overlap(&local_counts, meta);
+            if overlap >= 22 {
+                let is_specific = arch
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|a| !a.is_empty() && !is_generic_class_archetype(a));
+                let games = meta.games.unwrap_or(0);
+                let has_did = did.is_some();
+                let score = (is_specific, overlap, games, has_did);
+                let better = best
+                    .as_ref()
+                    .map(|(b_spec, b_ov, b_games, b_did, _, _)| {
+                        score > (*b_spec, *b_ov, *b_games, *b_did)
+                    })
+                    .unwrap_or(true);
+                if better {
+                    best = Some((is_specific, overlap, games, has_did, did, arch));
+                }
             }
         }
-        if overlap >= 22 {
-            let has_did = did.is_some();
-            let better = best
-                .as_ref()
-                .map(|(b_ov, b_did, _, _)| overlap > *b_ov || (overlap == *b_ov && has_did && !*b_did))
-                .unwrap_or(true);
-            if better {
-                best = Some((overlap, has_did, did, arch));
-            }
+    }
+
+    if let Some((ex_did, ex_arch)) = exact_match {
+        if let Some((true, _, _, _, best_did, best_arch)) = best {
+            return (ex_did.or(best_did), best_arch);
         }
+        return (ex_did, ex_arch);
     }
 
     match best {
-        Some((_, _, did, arch)) => (did, arch),
+        Some((_, _, _, _, did, arch)) => (did, arch),
         None => (None, None),
     }
+}
+
+/// Build prioritized, case-insensitively deduplicated mulligan lookup keys for a deck:
+/// 1. Bound exact `deck:<id>` and bound non-generic `arch:<arch>`
+/// 2. All >=22/30 non-generic specific archetypes from `pool_items` (overlap DESC, games DESC)
+/// 3. Fallback: bound generic `arch:<generic>` and generic candidates from `pool_items`
+pub fn build_mulligan_candidate_keys<'a>(
+    deck: &Deck,
+    bound_did: Option<&str>,
+    bound_arch: Option<&str>,
+    pool_items: impl IntoIterator<Item = &'a MetaDeckItem>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let push_unique = |out: &mut Vec<String>, seen: &mut HashSet<String>, key: String| {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let norm = trimmed.to_ascii_lowercase();
+        if seen.insert(norm) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(d) = bound_did.map(str::trim).filter(|s| !s.is_empty()) {
+        push_unique(&mut out, &mut seen, format!("deck:{d}"));
+    }
+    if let Some(a) = bound_arch
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_generic_class_archetype(s))
+    {
+        push_unique(&mut out, &mut seen, format!("arch:{a}"));
+    }
+
+    let local_counts = compute_deck_card_counts(deck);
+    let mut specific_archs: Vec<(u32, u32, String)> = Vec::new();
+    let mut generic_archs: Vec<(u32, u32, String)> = Vec::new();
+    for meta in pool_items {
+        let is_exact_code = !deck.deck_code.is_empty() && meta.deck_code == deck.deck_code;
+        if !is_exact_code
+            && (!meta.hero_class.eq_ignore_ascii_case(&deck.hero_class)
+                || meta.format != deck.format)
+        {
+            continue;
+        }
+        let (_, arch) = extract_meta_deck_identity(meta);
+        let Some(arch) = arch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let overlap = if is_exact_code {
+            u32::MAX
+        } else if local_counts.is_empty() {
+            0
+        } else {
+            compute_meta_deck_overlap(&local_counts, meta)
+        };
+        if overlap < 22 {
+            continue;
+        }
+        let games = meta.games.unwrap_or(0);
+        if is_generic_class_archetype(&arch) {
+            generic_archs.push((overlap, games, arch));
+        } else {
+            specific_archs.push((overlap, games, arch));
+        }
+    }
+
+    let cmp_desc = |a: &(u32, u32, String), b: &(u32, u32, String)| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.to_ascii_lowercase().cmp(&b.2.to_ascii_lowercase()))
+    };
+    specific_archs.sort_by(cmp_desc);
+    generic_archs.sort_by(cmp_desc);
+
+    for (_, _, arch) in specific_archs {
+        push_unique(&mut out, &mut seen, format!("arch:{arch}"));
+    }
+    if let Some(a) = bound_arch
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && is_generic_class_archetype(s))
+    {
+        push_unique(&mut out, &mut seen, format!("arch:{a}"));
+    }
+    for (_, _, arch) in generic_archs {
+        push_unique(&mut out, &mut seen, format!("arch:{arch}"));
+    }
+    out
 }
 
 pub fn match_deck_to_hsguru(
@@ -1268,6 +1589,718 @@ fn decode_cloud_slice_raw(
     decode_cloud_slice_raw_with_archetypes(raw, key, None, card_db, None)
 }
 
+// ==================== Cloud mulligan slices ====================
+
+fn sanitize_hsguru_source_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || META_ENDPOINT.is_match(trimmed)
+    {
+        return String::new();
+    }
+    let Ok(url) = Url::parse(trimmed) else {
+        return String::new();
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return String::new();
+    }
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    if host != "www.hsguru.com" && host != "hsguru.com" {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+fn parse_strict_positive_deck_id(raw: &str) -> Option<u64> {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || bytes.len() > 19 {
+        return None;
+    }
+    if !(b'1'..=b'9').contains(&bytes[0]) {
+        return None;
+    }
+    if !bytes.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+fn parse_cloud_deck_id_num(raw: &serde_json::Value) -> Result<Option<u64>, String> {
+    match raw {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .filter(|&v| v > 0 && v <= MAX_JS_SAFE_INTEGER)
+            .map(Some)
+            .ok_or_else(|| "云端留牌数据 deckIdNum 无效".to_string()),
+        serde_json::Value::String(s) => {
+            if s.chars().any(|c| c.is_control()) {
+                return Err("云端留牌数据 deckIdNum 无效".to_string());
+            }
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("云端留牌数据 deckIdNum 无效".to_string());
+            }
+            parse_strict_positive_deck_id(trimmed)
+                .map(Some)
+                .ok_or_else(|| "云端留牌数据 deckIdNum 无效".to_string())
+        }
+        _ => Err("云端留牌数据 deckIdNum 无效".to_string()),
+    }
+}
+
+fn decode_mulligan_payload(
+    body: &str,
+    expected_key: &str,
+    expected_format: u32,
+    expected_rank: &str,
+    card_db: &CardDb,
+    now_secs: i64,
+) -> Result<DecodedMulliganPayload, String> {
+    let payload: CloudMulliganPayload =
+        serde_json::from_str(body).map_err(|_| "云端留牌数据格式异常，请稍后重试".to_string())?;
+    if payload.schema_version != 1 {
+        return Err("云端留牌数据 schemaVersion 不受支持（仅支持 1）".to_string());
+    }
+    if payload.key.trim() != expected_key {
+        return Err("云端留牌数据 key 与请求不匹配".to_string());
+    }
+    if payload.format != expected_format {
+        return Err("云端留牌数据 format 与请求不匹配".to_string());
+    }
+    if payload.rank.trim() != expected_rank {
+        return Err("云端留牌数据 rank 与请求不匹配".to_string());
+    }
+    if payload.period.trim().is_empty() {
+        return Err("云端留牌数据缺少 period".to_string());
+    }
+    let day_key = payload.day_key.trim().to_string();
+    if !valid_day_key(&day_key) {
+        return Err("云端留牌数据缺少合法 dayKey".to_string());
+    }
+    if payload.updated_at < 0 {
+        return Err("云端留牌数据 updatedAt 不合法".to_string());
+    }
+    let etag = payload
+        .etag
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()));
+    if payload.guides.is_empty() {
+        return Err("云端留牌数据为空".to_string());
+    }
+    let mut guides: Vec<MulliganGuide> = Vec::with_capacity(payload.guides.len());
+    for g in payload.guides {
+        // Reject any control characters (including trailing newline/tab) BEFORE trim().
+        if g.source_key.chars().any(|c| c.is_control()) {
+            return Err("云端留牌数据存在无效 sourceKey".to_string());
+        }
+        let source_key = g.source_key.trim().to_string();
+        let char_count = source_key.chars().count();
+        if char_count == 0 || char_count > 120 {
+            return Err("云端留牌数据存在无效 sourceKey".to_string());
+        }
+        let parsed_deck_id_num = match g.deck_id_num.as_ref() {
+            Some(v) => parse_cloud_deck_id_num(v)?,
+            None => None,
+        };
+        if let Some(arch_name) = source_key.strip_prefix("arch:") {
+            if arch_name.trim().is_empty() {
+                return Err("云端留牌数据存在无效 sourceKey".to_string());
+            }
+        } else if let Some(deck_id_str) = source_key.strip_prefix("deck:") {
+            let Some(deck_id_val) = parse_strict_positive_deck_id(deck_id_str) else {
+                return Err("云端留牌数据存在无效 sourceKey".to_string());
+            };
+            if parsed_deck_id_num != Some(deck_id_val) {
+                return Err("云端留牌数据 deckIdNum 与 sourceKey 不一致".to_string());
+            }
+        } else {
+            return Err("云端留牌数据存在无效 sourceKey".to_string());
+        }
+        if g.cards.is_empty() {
+            return Err("云端留牌数据存在空卡牌列表".to_string());
+        }
+        let coin_mode = match g.coin_mode.as_deref().map(str::trim) {
+            Some("first") => "first",
+            Some("coin") => "coin",
+            _ => "all",
+        };
+        let opponent_class = {
+            let up = g
+                .opponent_class
+                .as_deref()
+                .unwrap_or("ALL")
+                .trim()
+                .to_ascii_uppercase();
+            if up.is_empty()
+                || up.len() > 24
+                || !up.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                "ALL".to_string()
+            } else {
+                up
+            }
+        };
+        let archetype = g
+            .archetype
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()));
+        let deck_id_num = parsed_deck_id_num.map(|n| n.to_string());
+        let source_url = sanitize_hsguru_source_url(&g.source_url);
+        let mut cards = Vec::with_capacity(g.cards.len());
+        for c in g.cards {
+            if c.d == 0 {
+                return Err("云端留牌数据存在无效卡牌 ID".to_string());
+            }
+            let info = card_db.get_by_dbf(c.d);
+            let (card_id, name, cost) = match info {
+                Some(ci) => (ci.card_id.clone(), ci.name.clone(), ci.cost),
+                None => (format!("DBF_{}", c.d), format!("卡牌 #{}", c.d), 0),
+            };
+            cards.push(MulliganCardStat {
+                dbf_id: c.d,
+                card_id,
+                name,
+                cost,
+                mulligan_impact: c.m,
+                mulligan_samples: c.ms,
+                drawn_impact: c.r,
+                drawn_samples: c.rs,
+                not_drawn_impact: c.n,
+                not_drawn_samples: c.ns,
+                kept_impact: c.k,
+                kept_samples: c.ks,
+            });
+        }
+        guides.push(MulliganGuide {
+            source_key,
+            deck_id_num,
+            archetype,
+            format: expected_format,
+            rank_bracket: expected_rank.to_string(),
+            coin_mode: coin_mode.to_string(),
+            opponent_class,
+            source_url,
+            cards,
+            fetched_at: now_secs,
+        });
+    }
+    Ok(DecodedMulliganPayload {
+        day_key,
+        updated_at: payload.updated_at,
+        etag,
+        guides,
+    })
+}
+
+fn read_mulligan_meta(dir: &Path, key: &str) -> Option<MulliganCacheMeta> {
+    let raw = std::fs::read_to_string(mulligan_meta_file(dir, key)).ok()?;
+    serde_json::from_str::<MulliganCacheMeta>(&raw).ok()
+}
+
+fn write_mulligan_meta(dir: &Path, key: &str, meta: &MulliganCacheMeta) -> Result<(), String> {
+    let json = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
+    write_atomic(&mulligan_meta_file(dir, key), &json)
+}
+
+#[derive(Default)]
+struct MulliganScopeState {
+    in_flight: bool,
+    last_error: Option<String>,
+    last_attempt_at: i64,
+    unavailable: bool,
+}
+
+static MULLIGAN_SCOPE_STATES: once_cell::sync::Lazy<
+    std::sync::Mutex<HashMap<String, MulliganScopeState>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+type MulliganInflightSlot = std::sync::Arc<tokio::sync::Mutex<Option<MulliganSyncResult>>>;
+static MULLIGAN_INFLIGHT: once_cell::sync::Lazy<
+    std::sync::Mutex<HashMap<String, MulliganInflightSlot>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[derive(Default)]
+struct MulliganBootstrapState {
+    in_flight: bool,
+    last_attempt_at: i64,
+}
+
+static MULLIGAN_BOOTSTRAP_STATES: once_cell::sync::Lazy<
+    std::sync::Mutex<HashMap<String, MulliganBootstrapState>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+const MULLIGAN_BOOTSTRAP_COOLDOWN_SECS: i64 = 300;
+
+enum BootstrapDecision {
+    Started,
+    InFlight,
+    CoolingDown,
+}
+
+fn mulligan_scope_state_key(dir: &Path, base: &str, format: u32, rank: &str) -> String {
+    format!("{}|{}|{}|{}", dir.display(), base, format, rank)
+}
+
+fn mark_scope_inflight(scope_key: &str, now: i64) {
+    let mut states = MULLIGAN_SCOPE_STATES.lock().unwrap();
+    let entry = states.entry(scope_key.to_string()).or_default();
+    entry.in_flight = true;
+    entry.last_attempt_at = now;
+}
+
+fn finish_scope_sync(scope_key: &str, result: &MulliganSyncResult) {
+    let mut states = MULLIGAN_SCOPE_STATES.lock().unwrap();
+    let entry = states.entry(scope_key.to_string()).or_default();
+    entry.in_flight = false;
+    entry.unavailable = result.unavailable;
+    entry.last_error = result.error.clone();
+}
+
+fn scope_snapshot(scope_key: &str) -> (bool, Option<String>, i64, bool) {
+    let states = MULLIGAN_SCOPE_STATES.lock().unwrap();
+    match states.get(scope_key) {
+        Some(s) => (
+            s.in_flight,
+            s.last_error.clone(),
+            s.last_attempt_at,
+            s.unavailable,
+        ),
+        None => (false, None, 0, false),
+    }
+}
+
+fn try_begin_bootstrap(scope_key: &str, now: i64) -> BootstrapDecision {
+    let mut states = MULLIGAN_BOOTSTRAP_STATES.lock().unwrap();
+    let entry = states.entry(scope_key.to_string()).or_default();
+    if entry.in_flight {
+        return BootstrapDecision::InFlight;
+    }
+    if entry.last_attempt_at > 0
+        && now.saturating_sub(entry.last_attempt_at) < MULLIGAN_BOOTSTRAP_COOLDOWN_SECS
+    {
+        return BootstrapDecision::CoolingDown;
+    }
+    entry.in_flight = true;
+    entry.last_attempt_at = now;
+    BootstrapDecision::Started
+}
+
+fn finish_bootstrap(scope_key: &str) {
+    let mut states = MULLIGAN_BOOTSTRAP_STATES.lock().unwrap();
+    if let Some(entry) = states.get_mut(scope_key) {
+        entry.in_flight = false;
+    }
+}
+
+fn clear_bootstrap_cooldown(scope_key: &str) {
+    let mut states = MULLIGAN_BOOTSTRAP_STATES.lock().unwrap();
+    if let Some(entry) = states.get_mut(scope_key) {
+        entry.last_attempt_at = 0;
+    }
+}
+
+fn has_cached_deck_slices_for_format(dir: &Path, base: &str, format: u32) -> bool {
+    let prefix = if format == 1 { "wild_" } else { "standard_" };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(prefix) || !name.ends_with("_decks.json") {
+            continue;
+        }
+        let key = name.trim_end_matches(".json");
+        if validate_slice_key(key).is_err() {
+            continue;
+        }
+        let Some(meta) = read_cache_meta(&slice_meta_file(dir, key)) else {
+            continue;
+        };
+        if meta.api_base_url != base {
+            continue;
+        }
+        if entry.metadata().map(|m| m.len() > 2).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn mulligan_meta_matches_manifest(meta: &MulliganCacheMeta, expected: &MetaMulliganSlice) -> bool {
+    let expected_tag = expected.etag.as_deref().and_then(normalized_etag);
+    let cached_tag = meta.etag.as_deref().and_then(normalized_etag);
+    let etag_match = match (expected_tag, cached_tag) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    };
+    etag_match && (expected.updated_at <= 0 || meta.updated_at >= expected.updated_at)
+}
+
+fn find_manifest_mulligan_slice(
+    dir: &Path,
+    base: &str,
+    key: &str,
+    now: i64,
+) -> Option<MetaMulliganSlice> {
+    let (manifest, _meta, _stale) = read_manifest_cache(dir, base, now);
+    manifest.and_then(|m| m.mulligan_slices.into_iter().find(|s| s.key == key))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_sync_mulligan_in_dir(
+    dir: &Path,
+    base: &str,
+    format: u32,
+    rank: &str,
+    force: bool,
+    expected: Option<&MetaMulliganSlice>,
+    card_db: &tokio::sync::RwLock<CardDb>,
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    now: i64,
+) -> MulliganSyncResult {
+    let key = mulligan_slice_key(format, rank);
+    let current_source = source_cache_key(base);
+    let mut result = MulliganSyncResult {
+        format,
+        rank_bracket: rank.to_string(),
+        ..Default::default()
+    };
+    let lock_path = dir.join(format!("mulligan_{key}"));
+    let _refresh = refresh_lock(lock_path.clone()).await;
+    let (raw_local_count, db_source) = storage
+        .lock()
+        .ok()
+        .map(|s| {
+            (
+                s.count_mulligan_guides_for_scope(format, rank).unwrap_or(0),
+                s.get_mulligan_scope_source(format, rank).ok().flatten(),
+            )
+        })
+        .unwrap_or((0, None));
+    let source_matches = db_source.as_deref() == Some(current_source.as_str());
+    let local_count = if source_matches { raw_local_count } else { 0 };
+    result.guide_count = local_count;
+    let meta = {
+        let _io = io_lock(lock_path.clone()).await;
+        read_mulligan_meta(dir, &key).filter(|m| m.api_base_url == base)
+    };
+    let local_fresh = meta
+        .as_ref()
+        .is_some_and(|m| mulligan_meta_day_fresh(m, now));
+    let manifest_up_to_date = match (meta.as_ref(), expected) {
+        (Some(m), Some(exp)) => mulligan_meta_matches_manifest(m, exp),
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let needs_request =
+        force || meta.is_none() || local_count == 0 || !local_fresh || !manifest_up_to_date;
+    if !needs_request {
+        result.not_modified = true;
+        return result;
+    }
+
+    let path = match expected {
+        Some(exp) => match normalize_mulligan_path(&exp.path) {
+            Ok(p) => p,
+            Err(e) => {
+                result.error = Some(sanitize_meta_error_message(&e));
+                return result;
+            }
+        },
+        None => format!("/v1/mulligan/{key}.json"),
+    };
+    if normalize_mulligan_path(&path).is_err() {
+        result.error = Some("留牌分片路径不合法".to_string());
+        return result;
+    }
+    let etag = if local_count > 0 {
+        meta.as_ref()
+            .and_then(|m| m.etag.clone())
+            .filter(|s| normalized_etag(s).is_some())
+    } else {
+        None
+    };
+    let fetched = match build_http_client() {
+        Ok(client) => http_get_mulligan(&client, &format!("{base}{path}"), etag.as_deref()).await,
+        Err(e) => Err(e),
+    };
+    match fetched {
+        Ok(MulliganHttpOutcome::NotFound) => {
+            result.unavailable = true;
+        }
+        Ok(MulliganHttpOutcome::NotModified { etag: resp_etag }) => {
+            let Some(mut meta) = meta else {
+                result.error = Some("云端返回 304 但本地没有可复用缓存".to_string());
+                return result;
+            };
+            if local_count == 0 {
+                result.error = Some("云端返回 304 但本地没有可复用缓存".to_string());
+                return result;
+            }
+            meta.fetched_at = now;
+            meta.checked_day = logical_day_key(now);
+            meta.api_base_url = base.to_string();
+            meta.guide_count = local_count;
+            meta.etag = resp_etag
+                .filter(|tag| normalized_etag(tag).is_some())
+                .or(meta.etag.filter(|tag| normalized_etag(tag).is_some()))
+                .or_else(|| expected.and_then(|exp| exp.etag.clone()));
+            if let Some(exp) = expected {
+                meta.updated_at = meta.updated_at.max(exp.updated_at);
+            }
+            {
+                let _io = io_lock(lock_path).await;
+                if let Err(e) = write_mulligan_meta(dir, &key, &meta) {
+                    result.error =
+                        Some(sanitize_meta_error_message(&format!("写入本地缓存失败：{e}")));
+                    return result;
+                }
+            }
+            result.not_modified = true;
+            result.guide_count = local_count;
+        }
+        Ok(MulliganHttpOutcome::Modified {
+            body,
+            etag: resp_etag,
+        }) => {
+            let decoded = {
+                let db = card_db.read().await;
+                decode_mulligan_payload(&body, &key, format, rank, &db, now)
+            };
+            let decoded = match decoded {
+                Ok(d) => d,
+                Err(e) => {
+                    result.error =
+                        Some(sanitize_meta_error_message(&format!("云端数据格式异常：{e}")));
+                    return result;
+                }
+            };
+            let guide_count = decoded.guides.len() as u32;
+            let persisted = {
+                let storage = storage.lock().unwrap();
+                storage.replace_mulligan_guides_for_scope_with_source(
+                    format,
+                    rank,
+                    &decoded.guides,
+                    Some(&current_source),
+                )
+            };
+            if let Err(e) = persisted {
+                result.error = Some(sanitize_meta_error_message(&format!(
+                    "写入本地缓存失败：{e}"
+                )));
+                return result;
+            }
+            let meta = MulliganCacheMeta {
+                api_base_url: base.to_string(),
+                etag: resp_etag
+                    .filter(|tag| normalized_etag(tag).is_some())
+                    .or(decoded.etag.filter(|tag| normalized_etag(tag).is_some()))
+                    .or_else(|| expected.and_then(|exp| exp.etag.clone())),
+                updated_at: decoded.updated_at.max(expected.map_or(0, |e| e.updated_at)),
+                fetched_at: now,
+                day_key: decoded.day_key,
+                checked_day: logical_day_key(now),
+                guide_count,
+            };
+            {
+                let _io = io_lock(lock_path).await;
+                if let Err(e) = write_mulligan_meta(dir, &key, &meta) {
+                    result.error =
+                        Some(sanitize_meta_error_message(&format!("写入本地缓存失败：{e}")));
+                    result.guide_count = guide_count;
+                    result.updated = true;
+                    return result;
+                }
+            }
+            result.updated = true;
+            result.guide_count = guide_count;
+        }
+        Err(e) => {
+            let clean = sanitize_meta_error_message(&e);
+            crate::app_log::warn("mulligan", format_mulligan_sync_warn_log(&key, &clean));
+            result.error = Some(clean);
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_mulligan_in_dir(
+    dir: &Path,
+    base: &str,
+    format: u32,
+    rank: &str,
+    force: bool,
+    expected: Option<&MetaMulliganSlice>,
+    card_db: &tokio::sync::RwLock<CardDb>,
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    now: i64,
+) -> MulliganSyncResult {
+    let scope_key = mulligan_scope_state_key(dir, base, format, rank);
+    let slot = loop {
+        let (candidate, is_leader) = {
+            let mut map = MULLIGAN_INFLIGHT.lock().unwrap();
+            if let Some(existing) = map.get(&scope_key) {
+                (existing.clone(), false)
+            } else {
+                let slot: MulliganInflightSlot =
+                    std::sync::Arc::new(tokio::sync::Mutex::new(None));
+                map.insert(scope_key.clone(), slot.clone());
+                (slot, true)
+            }
+        };
+        if is_leader {
+            break candidate;
+        }
+        if let Some(res) = candidate.lock().await.clone() {
+            return res;
+        }
+        let mut map = MULLIGAN_INFLIGHT.lock().unwrap();
+        if map
+            .get(&scope_key)
+            .is_some_and(|s| std::sync::Arc::ptr_eq(s, &candidate))
+        {
+            map.remove(&scope_key);
+        }
+        drop(map);
+    };
+    let mut slot_guard = slot.lock().await;
+    mark_scope_inflight(&scope_key, now);
+    let result = run_sync_mulligan_in_dir(
+        dir, base, format, rank, force, expected, card_db, storage, now,
+    )
+    .await;
+    finish_scope_sync(&scope_key, &result);
+    *slot_guard = Some(result.clone());
+    MULLIGAN_INFLIGHT.lock().unwrap().remove(&scope_key);
+    drop(slot_guard);
+    result
+}
+
+fn emit_mulligan_updated(app: &AppHandle, result: &MulliganSyncResult) {
+    let _ = app.emit("mulligan-updated", result);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_mulligan_for_scope_in_dir(
+    dir: &Path,
+    base: &str,
+    format: u32,
+    rank: &str,
+    force: bool,
+    card_db: &tokio::sync::RwLock<CardDb>,
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    now: i64,
+) -> (MulliganSyncResult, bool) {
+    let key = mulligan_slice_key(format, rank);
+    let mut refreshed_decks = false;
+    let mut deck_slice_error: Option<String> = None;
+
+    if force && !has_cached_deck_slices_for_format(dir, base, format) {
+        let m_resp = refresh_manifest_in_dir(dir, base, now).await;
+        if let Some(err) = m_resp.error {
+            deck_slice_error.get_or_insert(err);
+        }
+        let mode = if format == 1 { "wild" } else { "standard" };
+        for slice_key in [
+            format!("{mode}_d5l_patch_decks"),
+            format!("{mode}_all_patch_decks"),
+        ] {
+            let s_resp = refresh_slice_in_dir_core(dir, base, &slice_key, card_db, now).await;
+            if s_resp.decks.is_some() {
+                refreshed_decks = true;
+            } else if let Some(err) = s_resp.error {
+                deck_slice_error.get_or_insert(err);
+            }
+        }
+        if refreshed_decks {
+            let scope_key = mulligan_scope_state_key(dir, base, format, rank);
+            clear_bootstrap_cooldown(&format!("bootstrap|{scope_key}"));
+        }
+    } else {
+        let has_manifest = {
+            let _manifest_io = io_lock(dir.join("manifest")).await;
+            read_manifest_cache(dir, base, now).0.is_some()
+        };
+        if !has_manifest {
+            let _ = refresh_manifest_in_dir(dir, base, now).await;
+        }
+    }
+
+    let expected = {
+        let _manifest_io = io_lock(dir.join("manifest")).await;
+        find_manifest_mulligan_slice(dir, base, &key, now)
+    };
+    let mut result = sync_mulligan_in_dir(
+        dir,
+        base,
+        format,
+        rank,
+        force,
+        expected.as_ref(),
+        card_db,
+        storage,
+        now,
+    )
+    .await;
+    if force && !has_cached_deck_slices_for_format(dir, base, format) && result.error.is_none() {
+        if let Some(err) = deck_slice_error {
+            result.error = Some(sanitize_meta_error_message(&err));
+            let scope_key = mulligan_scope_state_key(dir, base, format, rank);
+            finish_scope_sync(&scope_key, &result);
+        }
+    }
+    (result, refreshed_decks)
+}
+
+async fn sync_mulligan_for_scope_impl(
+    app: &AppHandle,
+    format: u32,
+    rank_bracket: &str,
+    force: bool,
+) -> Result<MulliganSyncResult, String> {
+    if format != 1 && format != 2 {
+        return Err("赛制参数不合法".to_string());
+    }
+    let rank = normalize_mulligan_rank(rank_bracket).to_string();
+    let base = resolve_base_setting(app)?;
+    if base.is_empty() {
+        return Err("云端数据源未配置".to_string());
+    }
+    let dir = meta_cloud_dir_for_base(app, &base);
+    let now = now_unix_secs();
+    let state = app.state::<AppState>();
+    let db = state.card_db.clone();
+    let storage = state.storage.clone();
+    let (result, refreshed_decks) =
+        sync_mulligan_for_scope_in_dir(&dir, &base, format, &rank, force, &db, &storage, now)
+            .await;
+    if refreshed_decks {
+        let items = cached_deck_items_async(&dir, format, &db).await;
+        if !items.is_empty() {
+            merge_into_meta_catalog(app, &items);
+        }
+    }
+    Ok(result)
+}
+
+pub async fn sync_mulligan_for_scope_command(
+    app: &AppHandle,
+    format: u32,
+    rank_bracket: &str,
+    force: bool,
+) -> Result<MulliganSyncResult, String> {
+    let result = sync_mulligan_for_scope_impl(app, format, rank_bracket, force).await?;
+    emit_mulligan_updated(app, &result);
+    Ok(result)
+}
+
 fn build_slice_response(
     decoded: DecodedCloudSlice,
     key: &str,
@@ -1499,14 +2532,61 @@ fn classify_meta_http_status_error(status: u16) -> String {
     format!("云端环境数据服务返回异常（HTTP {status}）")
 }
 
+const META_HTTP_CONNECT_TIMEOUT_SECS: u64 = 8;
+const META_HTTP_TIMEOUT_SECS: u64 = 15;
+const META_HTTP_RETRY_BACKOFF_MS: u64 = 300;
+
+fn format_mulligan_sync_warn_log(key: &str, err: &str) -> String {
+    let clean_key = sanitize_meta_error_message(key);
+    let clean_err = sanitize_meta_error_message(err);
+    format!("sync {clean_key} failed: {clean_err}")
+}
+
 fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .connect_timeout(Duration::from_secs(5))
-        .user_agent(format!("HearthLens/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| "初始化网络客户端失败，请稍后重试".to_string())
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(META_HTTP_TIMEOUT_SECS))
+                .connect_timeout(Duration::from_secs(META_HTTP_CONNECT_TIMEOUT_SECS))
+                .user_agent(format!("HearthLens/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|_| "初始化网络客户端失败，请稍后重试".to_string())
+        })
+        .clone()
+}
+
+fn is_transient_get_error(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_timeout() || (err.is_request() && err.status().is_none())
+}
+
+async fn send_get_with_transient_retry(
+    client: &reqwest::Client,
+    url: &str,
+    etag: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let clean_etag = etag.map(str::trim).filter(|s| !s.is_empty());
+    let mut attempt = 0u8;
+    loop {
+        let mut req = client.get(url);
+        if let Some(tag) = clean_etag {
+            req = req.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
+        match req.send().await {
+            Ok(resp) => return Ok(resp),
+            Err(e) if attempt == 0 && is_transient_get_error(&e) => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(META_HTTP_RETRY_BACKOFF_MS)).await;
+            }
+            Err(e) => {
+                return Err(sanitize_meta_error_message(&classify_meta_request_error(
+                    &e,
+                )));
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1520,14 +2600,7 @@ async fn http_get_conditional(
     url: &str,
     etag: Option<&str>,
 ) -> Result<HttpBodyOutcome, String> {
-    let mut req = client.get(url);
-    if let Some(tag) = etag.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header(reqwest::header::IF_NONE_MATCH, tag);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| sanitize_meta_error_message(&classify_meta_request_error(&e)))?;
+    let resp = send_get_with_transient_retry(client, url, etag).await?;
     let status = resp.status();
     let header_etag = resp
         .headers()
@@ -1575,6 +2648,50 @@ async fn http_get_conditional_resilient(
         return Ok(retry);
     }
     Ok(outcome)
+}
+
+#[derive(Debug)]
+enum MulliganHttpOutcome {
+    NotModified { etag: Option<String> },
+    Modified { body: String, etag: Option<String> },
+    NotFound,
+}
+
+async fn http_get_mulligan(
+    client: &reqwest::Client,
+    url: &str,
+    etag: Option<&str>,
+) -> Result<MulliganHttpOutcome, String> {
+    let resp = send_get_with_transient_retry(client, url, etag).await?;
+    let status = resp.status();
+    let header_etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(MulliganHttpOutcome::NotFound);
+    }
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(MulliganHttpOutcome::NotModified { etag: header_etag });
+    }
+    if status != reqwest::StatusCode::OK {
+        return Err(sanitize_meta_error_message(&classify_meta_http_status_error(
+            status.as_u16(),
+        )));
+    }
+    let body = resp.text().await.map_err(|e| {
+        if e.is_timeout() {
+            "云端留牌数据请求超时，请检查网络后重试".to_string()
+        } else {
+            "读取云端留牌数据失败，请稍后重试".to_string()
+        }
+    })?;
+    Ok(MulliganHttpOutcome::Modified {
+        body,
+        etag: header_etag,
+    })
 }
 
 fn parse_manifest_body(body: &str) -> Result<MetaCloudManifest, String> {
@@ -1649,6 +2766,57 @@ fn parse_manifest_body(body: &str) -> Result<MetaCloudManifest, String> {
     if slices.is_empty() {
         slices = default_meta_slices();
     }
+    let mut mulligan_slices: Vec<MetaMulliganSlice> =
+        Vec::with_capacity(raw.mulligan_slices.len());
+    for value in raw.mulligan_slices {
+        let rs: RawMulliganSlice = serde_json::from_value(value)
+            .map_err(|_| "云端环境数据格式异常，请稍后重试".to_string())?;
+        let key = rs.key.trim().to_string();
+        validate_mulligan_key(&key)?;
+        let (expected_format, expected_rank) = mulligan_key_parts(&key)
+            .ok_or_else(|| "云端 manifest 留牌分片 key 不合法".to_string())?;
+        if rs.format != expected_format {
+            return Err("云端 manifest 留牌分片 format 与 key 赛制不一致".to_string());
+        }
+        let rank = rs.rank.trim().to_string();
+        if rank != expected_rank {
+            return Err("云端 manifest 留牌分片 rank 与 key 不一致".to_string());
+        }
+        let period = rs.period.trim().to_string();
+        if period.is_empty() {
+            return Err("云端 manifest 留牌分片缺少 period".to_string());
+        }
+        let expected_path = format!("/v1/mulligan/{key}.json");
+        let path = normalize_mulligan_path(&rs.path)?;
+        if path != expected_path {
+            return Err(format!(
+                "云端 manifest 留牌分片 path 与 key 不一致：{path} != {expected_path}"
+            ));
+        }
+        let updated_at = rs.updated_at.unwrap_or(0);
+        if updated_at < 0 {
+            return Err("云端 manifest 留牌分片 updatedAt 不合法".to_string());
+        }
+        let etag = rs
+            .etag
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()));
+        let period_label = rs
+            .period_label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        mulligan_slices.push(MetaMulliganSlice {
+            key,
+            format: rs.format,
+            rank,
+            period,
+            period_label,
+            guide_count: rs.guide_count.unwrap_or(0),
+            updated_at,
+            etag,
+            path,
+        });
+    }
     let archetypes_etag = raw
         .archetypes_etag
         .map(|s| s.trim().to_string())
@@ -1660,6 +2828,7 @@ fn parse_manifest_body(body: &str) -> Result<MetaCloudManifest, String> {
         updated_at: raw.updated_at,
         archetypes_etag,
         slices,
+        mulligan_slices,
     })
 }
 
@@ -2063,7 +3232,11 @@ pub async fn get_meta_cloud_manifest(app: &AppHandle) -> MetaManifestResponse {
         return base_manifest_response("", None, false, true, base_err, now);
     }
     let dir = meta_cloud_dir_for_base(app, &base);
-    get_manifest_in_dir(&dir, &base, now).await
+    let resp = get_manifest_in_dir(&dir, &base, now).await;
+    if let Some(manifest) = &resp.manifest {
+        maybe_spawn_active_deck_mulligan_warm(app, manifest);
+    }
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2190,7 +3363,11 @@ pub async fn refresh_meta_cloud_manifest(app: &AppHandle) -> MetaManifestRespons
         Err(e) => return base_manifest_response("", None, false, true, Some(e), now),
     };
     let dir = meta_cloud_dir_for_base(app, &base);
-    refresh_manifest_in_dir(&dir, &base, now).await
+    let resp = refresh_manifest_in_dir(&dir, &base, now).await;
+    if let Some(manifest) = &resp.manifest {
+        maybe_spawn_active_deck_mulligan_warm(app, manifest);
+    }
+    resp
 }
 
 async fn fetch_slice_http(
@@ -2738,6 +3915,20 @@ pub async fn copy_meta_deck(
     Ok(toast)
 }
 
+/// Anti-degradation for re-importing an existing deck: if the freshly resolved class is
+/// NEUTRAL/empty (e.g. incomplete card DB) while the stored deck already has a valid class,
+/// keep the stored class instead of overwriting it with NEUTRAL.
+fn resolve_import_hero_class(resolved: String, existing: Option<&Deck>) -> String {
+    if is_neutral_or_empty_class(&resolved) {
+        if let Some(old) = existing {
+            if let Some(normalized) = normalize_hero_class(&old.hero_class) {
+                return normalized;
+            }
+        }
+    }
+    resolved
+}
+
 pub async fn import_meta_deck(
     app: &AppHandle,
     raw_code: &str,
@@ -2758,27 +3949,31 @@ pub async fn import_meta_deck(
 
     let now = now_unix_secs();
     let (meta_deck_id, meta_archetype) = {
-        let snap = state.meta_decks.lock().unwrap();
-        let from_snapshot = snap
-            .decks
-            .iter()
-            .find(|d| d.deck_code == clean_code)
-            .map(extract_meta_deck_identity);
-        from_snapshot.unwrap_or_else(|| {
-            let mut catalog = META_DECK_CATALOG.lock().unwrap();
-            ensure_catalog_loaded(app, &mut catalog);
+        let from_snapshot = {
+            let snap = state.meta_decks.lock().unwrap();
+            snap.decks
+                .iter()
+                .find(|d| d.deck_code == clean_code)
+                .map(extract_meta_deck_identity)
+        };
+        if let Some(found) = from_snapshot {
+            found
+        } else {
+            ensure_catalog_loaded_unlocked(app);
+            let catalog = META_DECK_CATALOG.lock().unwrap();
             catalog
                 .by_code
                 .get(&clean_code)
                 .map(extract_meta_deck_identity)
                 .unwrap_or((None, None))
-        })
+        }
     };
 
     let (deck, updated_existing) = {
         let storage = state.storage.lock().unwrap();
         let existing = storage.list_decks().unwrap_or_default();
         let matched = existing.iter().find(|d| d.deck_code == clean_code);
+        let hero_class = resolve_import_hero_class(hero_class, matched);
         let (id, created_at, old_did, old_arch, updated_existing) = if let Some(old) = matched {
             (
                 old.id.clone(),
@@ -2843,47 +4038,688 @@ pub async fn import_meta_deck(
 
 // ==================== Deck link & cached mulligan lookup ====================
 
-fn resolve_and_persist_deck_hsguru(
+fn read_raw_cached_deck_slices(dir: &Path, format: u32) -> Vec<(String, String)> {
+    let prefix = if format == 1 { "wild_" } else { "standard_" };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut raw_slices: Vec<(String, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(prefix) || !name.ends_with("_decks.json") {
+            continue;
+        }
+        let key = name.trim_end_matches(".json");
+        if validate_slice_key(key).is_err() {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(entry.path()) {
+            raw_slices.push((key.to_string(), raw));
+        }
+    }
+    raw_slices
+}
+
+fn decode_raw_cached_deck_slices(
+    raw_slices: &[(String, String)],
+    card_db: &CardDb,
+) -> Vec<MetaDeckItem> {
+    let mut items: Vec<MetaDeckItem> = Vec::new();
+    for (key, raw) in raw_slices {
+        if let Ok(decoded) = decode_cloud_slice_raw_with_archetypes(raw, key, None, card_db, None) {
+            if let Some(snapshot) = decoded.decks {
+                items.extend(snapshot.decks);
+            }
+        }
+    }
+    items
+}
+
+#[cfg(test)]
+fn cached_deck_items(dir: &Path, format: u32, card_db: &CardDb) -> Vec<MetaDeckItem> {
+    let raw_slices = read_raw_cached_deck_slices(dir, format);
+    decode_raw_cached_deck_slices(&raw_slices, card_db)
+}
+
+async fn cached_deck_items_async(
+    dir: &Path,
+    format: u32,
+    card_db: &tokio::sync::RwLock<CardDb>,
+) -> Vec<MetaDeckItem> {
+    let raw_slices = read_raw_cached_deck_slices(dir, format);
+    if raw_slices.is_empty() {
+        return Vec::new();
+    }
+    let db = card_db.read().await;
+    decode_raw_cached_deck_slices(&raw_slices, &db)
+}
+
+#[cfg(test)]
+fn match_deck_from_cached_slices(
+    dir: &Path,
+    deck: &Deck,
+    card_db: &CardDb,
+) -> (Option<String>, Option<String>) {
+    let items = cached_deck_items(dir, deck.format, card_db);
+    if items.is_empty() {
+        return (None, None);
+    }
+    match_deck_to_items(deck, items.iter())
+}
+
+async fn collect_deck_pool_items(
     app: &AppHandle,
     deck: &Deck,
-) -> (Option<String>, Option<String>) {
-    if deck.hsguru_deck_id.is_some() || deck.hsguru_archetype.is_some() {
-        return (deck.hsguru_deck_id.clone(), deck.hsguru_archetype.clone());
-    }
-    let deck_sig = crate::storage::compute_deck_signature(&deck.hero_class, deck.format, &deck.cards);
+    resolved_base: Option<&str>,
+) -> Vec<MetaDeckItem> {
     let state = app.state::<AppState>();
-    let matched = {
+    let live_items: Vec<MetaDeckItem> = {
         let snap = state.meta_decks.lock().unwrap();
-        let from_live = match_deck_to_hsguru(deck, &snap);
-        if from_live.0.is_some() || from_live.1.is_some() {
-            from_live
-        } else {
-            let mut catalog = META_DECK_CATALOG.lock().unwrap();
-            ensure_catalog_loaded(app, &mut catalog);
-            match_deck_to_items(deck, catalog.by_code.values())
-        }
+        snap.decks.clone()
     };
-    if matched.0.is_some() || matched.1.is_some() {
-        let written = state
-            .storage
+    ensure_catalog_loaded_unlocked(app);
+    let catalog_items: Vec<MetaDeckItem> = {
+        let catalog = META_DECK_CATALOG.lock().unwrap();
+        catalog
+            .by_code
+            .values()
+            .filter(|m| {
+                (!deck.deck_code.is_empty() && m.deck_code == deck.deck_code)
+                    || (m.format == deck.format
+                        && m.hero_class.eq_ignore_ascii_case(&deck.hero_class))
+            })
+            .cloned()
+            .collect()
+    };
+    let disk_items: Vec<MetaDeckItem> = match resolved_base.filter(|b| !b.is_empty()) {
+        Some(base) => {
+            let dir = meta_cloud_dir_for_base(app, base);
+            cached_deck_items_async(&dir, deck.format, &state.card_db).await
+        }
+        None => Vec::new(),
+    };
+    let mut all = Vec::with_capacity(live_items.len() + catalog_items.len() + disk_items.len());
+    all.extend(live_items);
+    all.extend(catalog_items);
+    all.extend(disk_items);
+    all
+}
+
+fn primary_bound_mulligan_keys(bound_did: Option<&str>, bound_arch: Option<&str>) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(d) = bound_did.map(str::trim).filter(|s| !s.is_empty()) {
+        keys.push(format!("deck:{d}"));
+    }
+    if let Some(a) = bound_arch
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_generic_class_archetype(s))
+    {
+        keys.push(format!("arch:{a}"));
+    }
+    keys
+}
+
+fn has_specific_arch_candidate(source_keys: &[String]) -> bool {
+    source_keys.iter().any(|k| {
+        k.strip_prefix("arch:")
+            .map(str::trim)
+            .is_some_and(|a| !a.is_empty() && !is_generic_class_archetype(a))
+    })
+}
+
+fn should_trigger_mulligan_bootstrap(
+    guide_found: bool,
+    initial_arch: Option<&str>,
+    source_keys: &[String],
+    has_cached_deck_slices: bool,
+) -> bool {
+    if guide_found {
+        return false;
+    }
+    if source_keys.is_empty() {
+        return true;
+    }
+    let initial_arch_missing_or_generic = initial_arch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(is_generic_class_archetype)
+        .unwrap_or(true);
+    initial_arch_missing_or_generic
+        && !has_specific_arch_candidate(source_keys)
+        && !has_cached_deck_slices
+}
+
+struct DeckMulliganResolution {
+    guide: Option<MulliganGuide>,
+    exact_match: bool,
+    linked_source_key: Option<String>,
+    source_keys: Vec<String>,
+    persisted_updated: bool,
+}
+
+fn sync_active_deck_hsguru_in_memory(
+    game_state: Option<&std::sync::Mutex<crate::game_state::GameState>>,
+    deck_id: &str,
+    hsguru_deck_id: Option<&str>,
+    hsguru_archetype: Option<&str>,
+) {
+    let Some(gs_lock) = game_state else {
+        return;
+    };
+    if let Ok(mut gs) = gs_lock.lock() {
+        if let Some(active) = gs.active_deck.as_mut() {
+            if active.id == deck_id {
+                active.hsguru_deck_id = hsguru_deck_id.map(str::to_string);
+                if hsguru_archetype.is_some() {
+                    active.hsguru_archetype = hsguru_archetype.map(str::to_string);
+                }
+            }
+        }
+    }
+}
+
+/// Resolve a deck's mulligan guide against `pool_items` and commit AT MOST ONE
+/// signature-guarded binding update to SQLite + in-memory `game_state.active_deck`.
+///
+/// Crucially separates the deck's original persisted binding (`deck.hsguru_deck_id`,
+/// `deck.hsguru_archetype`) from in-memory guesses so that:
+/// - Empty initial bindings never lock in a wrong first guess before checking SQLite,
+///   and persist the actual matched specific archetype (or best guess if no guide yet)
+///   once to both SQLite and `active_deck`.
+/// - Existing generic class bindings (e.g. `"Warrior"`) auto-heal when a specific
+///   archetype candidate hits SQLite.
+/// - Existing specific non-generic bindings (e.g. `"Control Warrior"`) are NEVER
+///   overwritten even when a fallback candidate supplies the guide.
+#[allow(clippy::too_many_arguments)]
+fn resolve_deck_mulligan_from_pool_and_persist(
+    deck: &Deck,
+    fmt: u32,
+    rank: &str,
+    coin_mode: &str,
+    opponent_class: &str,
+    foreign_source: bool,
+    pool_items: &[MetaDeckItem],
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    game_state: Option<&std::sync::Mutex<crate::game_state::GameState>>,
+) -> Result<DeckMulliganResolution, String> {
+    let initial_did = deck
+        .hsguru_deck_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let initial_arch = deck
+        .hsguru_archetype
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let initial_empty = initial_did.is_none() && initial_arch.is_none();
+    let initial_arch_missing_or_generic = initial_arch
+        .map(is_generic_class_archetype)
+        .unwrap_or(true);
+
+    let guessed = if initial_empty {
+        match_deck_to_items(deck, pool_items.iter())
+    } else {
+        (
+            initial_did.map(str::to_string),
+            initial_arch.map(str::to_string),
+        )
+    };
+
+    let candidate_keys = build_mulligan_candidate_keys(
+        deck,
+        guessed.0.as_deref(),
+        guessed.1.as_deref(),
+        pool_items.iter(),
+    );
+
+    let (guide, exact_match) = if foreign_source || candidate_keys.is_empty() {
+        (None, false)
+    } else {
+        let st = storage.lock().unwrap();
+        st.find_best_mulligan_guide(&candidate_keys, fmt, rank, coin_mode, opponent_class)?
+    };
+
+    let matched_specific_arch = guide.as_ref().and_then(|g| {
+        g.source_key
+            .strip_prefix("arch:")
+            .map(str::trim)
+            .filter(|a| !a.is_empty() && !is_generic_class_archetype(a))
+            .map(str::to_string)
+    });
+    let matched_deck_id = guide.as_ref().and_then(|g| {
+        g.source_key
+            .strip_prefix("deck:")
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string)
+    });
+
+    let mut to_persist: Option<(Option<String>, Option<String>)> = None;
+    let linked_source_key: Option<String>;
+
+    if initial_empty {
+        if let Some(hit_arch) = matched_specific_arch {
+            let guessed_matches_hit = guessed
+                .1
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case(&hit_arch));
+            let final_did = if guessed_matches_hit {
+                guessed.0.clone()
+            } else {
+                // Do not attach a deck_id belonging to a different guessed archetype.
+                None
+            };
+            linked_source_key = final_did
+                .as_deref()
+                .map(|d| format!("deck:{d}"))
+                .or_else(|| Some(format!("arch:{hit_arch}")));
+            to_persist = Some((final_did, Some(hit_arch)));
+        } else if let Some(hit_did) = matched_deck_id {
+            let final_arch = guide
+                .as_ref()
+                .and_then(|g| g.archetype.clone())
+                .filter(|a| !a.trim().is_empty())
+                .or_else(|| guessed.1.clone());
+            linked_source_key = Some(format!("deck:{hit_did}"));
+            to_persist = Some((Some(hit_did), final_arch));
+        } else if guessed.0.is_some() || guessed.1.is_some() {
+            linked_source_key = guessed
+                .0
+                .as_deref()
+                .map(|d| format!("deck:{d}"))
+                .or_else(|| guessed.1.as_deref().map(|a| format!("arch:{a}")));
+            to_persist = Some((guessed.0.clone(), guessed.1.clone()));
+        } else {
+            linked_source_key = None;
+        }
+    } else if initial_arch_missing_or_generic {
+        if let Some(better_arch) = matched_specific_arch {
+            linked_source_key = Some(format!("arch:{better_arch}"));
+            to_persist = Some((initial_did.map(str::to_string), Some(better_arch)));
+        } else {
+            linked_source_key = initial_did
+                .map(|d| format!("deck:{d}"))
+                .or_else(|| initial_arch.map(|a| format!("arch:{a}")));
+        }
+    } else {
+        // Original binding is already a specific non-generic archetype: never overwrite it.
+        linked_source_key = initial_did
+            .map(|d| format!("deck:{d}"))
+            .or_else(|| initial_arch.map(|a| format!("arch:{a}")));
+    }
+
+    let mut persisted_updated = false;
+    if let Some((final_did, final_arch)) = to_persist {
+        let deck_sig =
+            crate::storage::compute_deck_signature(&deck.hero_class, deck.format, &deck.cards);
+        persisted_updated = storage
             .lock()
             .ok()
-            .and_then(|storage| {
-                storage
-                    .update_deck_hsguru_link_if_signature(
-                        &deck.id,
-                        Some(&deck_sig),
-                        matched.0.as_deref(),
-                        matched.1.as_deref(),
-                    )
-                    .ok()
+            .and_then(|st| {
+                st.update_deck_hsguru_link_if_signature(
+                    &deck.id,
+                    Some(&deck_sig),
+                    final_did.as_deref(),
+                    final_arch.as_deref(),
+                )
+                .ok()
             })
             .unwrap_or(false);
-        if written {
-            let _ = app.emit("decks-updated", ());
+        if persisted_updated {
+            sync_active_deck_hsguru_in_memory(
+                game_state,
+                &deck.id,
+                final_did.as_deref(),
+                final_arch.as_deref(),
+            );
         }
     }
-    matched
+
+    Ok(DeckMulliganResolution {
+        guide,
+        exact_match,
+        linked_source_key,
+        source_keys: candidate_keys,
+        persisted_updated,
+    })
+}
+
+fn try_begin_background_scope_sync(scope_key: &str, now: i64) -> bool {
+    let mut states = MULLIGAN_SCOPE_STATES.lock().unwrap();
+    let entry = states.entry(scope_key.to_string()).or_default();
+    if entry.in_flight {
+        return false;
+    }
+    if entry.last_attempt_at > 0 {
+        let cooldown = if entry.unavailable || entry.last_error.is_some() {
+            60
+        } else {
+            15
+        };
+        if now.saturating_sub(entry.last_attempt_at) < cooldown {
+            return false;
+        }
+    }
+    entry.in_flight = true;
+    entry.last_attempt_at = now;
+    true
+}
+
+fn spawn_scope_sync_task(
+    app: &AppHandle,
+    scope_key: String,
+    format: u32,
+    rank: String,
+    force: bool,
+) {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match sync_mulligan_for_scope_impl(&app_clone, format, &rank, force).await {
+            Ok(result) => emit_mulligan_updated(&app_clone, &result),
+            Err(e) => {
+                let result = MulliganSyncResult {
+                    format,
+                    rank_bracket: rank,
+                    error: Some(sanitize_meta_error_message(&e)),
+                    ..Default::default()
+                };
+                finish_scope_sync(&scope_key, &result);
+                emit_mulligan_updated(&app_clone, &result);
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn bootstrap_mulligan_scope_in_dir(
+    dir: &Path,
+    base: &str,
+    format: u32,
+    rank: &str,
+    card_db: &tokio::sync::RwLock<CardDb>,
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    now: i64,
+) -> MulliganSyncResult {
+    let mut deck_slice_error: Option<String> = None;
+    let m_resp = refresh_manifest_in_dir(dir, base, now).await;
+    if let Some(err) = m_resp.error {
+        deck_slice_error.get_or_insert(err);
+    }
+    let mode = if format == 1 { "wild" } else { "standard" };
+    for slice_key in [
+        format!("{mode}_d5l_patch_decks"),
+        format!("{mode}_all_patch_decks"),
+    ] {
+        let s_resp = refresh_slice_in_dir_core(dir, base, &slice_key, card_db, now).await;
+        if s_resp.decks.is_none() {
+            if let Some(err) = s_resp.error {
+                deck_slice_error.get_or_insert(err);
+            }
+        }
+    }
+    let key = mulligan_slice_key(format, rank);
+    let expected = {
+        let _manifest_io = io_lock(dir.join("manifest")).await;
+        find_manifest_mulligan_slice(dir, base, &key, now)
+    };
+    let mut result = sync_mulligan_in_dir(
+        dir,
+        base,
+        format,
+        rank,
+        false,
+        expected.as_ref(),
+        card_db,
+        storage,
+        now,
+    )
+    .await;
+    if !has_cached_deck_slices_for_format(dir, base, format) && result.error.is_none() {
+        if let Some(err) = deck_slice_error {
+            result.error = Some(sanitize_meta_error_message(&err));
+            let scope_key = mulligan_scope_state_key(dir, base, format, rank);
+            finish_scope_sync(&scope_key, &result);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+async fn bootstrap_mulligan_scope_gated_in_dir(
+    dir: &Path,
+    base: &str,
+    format: u32,
+    rank: &str,
+    card_db: &tokio::sync::RwLock<CardDb>,
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    now: i64,
+) -> Option<MulliganSyncResult> {
+    let scope_key = mulligan_scope_state_key(dir, base, format, rank);
+    let bootstrap_key = format!("bootstrap|{scope_key}");
+    match try_begin_bootstrap(&bootstrap_key, now) {
+        BootstrapDecision::Started => {
+            let result = bootstrap_mulligan_scope_in_dir(
+                dir, base, format, rank, card_db, storage, now,
+            )
+            .await;
+            finish_bootstrap(&bootstrap_key);
+            Some(result)
+        }
+        BootstrapDecision::InFlight | BootstrapDecision::CoolingDown => None,
+    }
+}
+
+fn resolve_preheat_formats(active_format: Option<u32>, saved_formats: &[u32]) -> Vec<u32> {
+    let mut formats: Vec<u32> = Vec::new();
+    if let Some(f) = active_format {
+        if f == 1 || f == 2 {
+            formats.push(f);
+        }
+    }
+    for &f in saved_formats {
+        if (f == 1 || f == 2) && !formats.contains(&f) {
+            formats.push(f);
+        }
+    }
+    if formats.is_empty() {
+        formats.push(2);
+    }
+    formats
+}
+
+#[cfg(test)]
+async fn preheat_mulligan_in_dir(
+    dir: &Path,
+    base: &str,
+    formats: &[u32],
+    rank: &str,
+    card_db: &tokio::sync::RwLock<CardDb>,
+    storage: &std::sync::Mutex<crate::storage::Storage>,
+    now: i64,
+) -> Vec<MulliganSyncResult> {
+    let _ = refresh_manifest_in_dir(dir, base, now).await;
+    let has_mulligan = {
+        let _manifest_io = io_lock(dir.join("manifest")).await;
+        read_manifest_cache(dir, base, now)
+            .0
+            .is_some_and(|m| !m.mulligan_slices.is_empty())
+    };
+    let mut results = Vec::new();
+    for &format in formats {
+        let mode = if format == 1 { "wild" } else { "standard" };
+        for key in [
+            format!("{mode}_d5l_patch_decks"),
+            format!("{mode}_all_patch_decks"),
+        ] {
+            let _ = refresh_slice_in_dir_core(dir, base, &key, card_db, now).await;
+        }
+        if has_mulligan {
+            let key = mulligan_slice_key(format, rank);
+            let expected = {
+                let _manifest_io = io_lock(dir.join("manifest")).await;
+                find_manifest_mulligan_slice(dir, base, &key, now)
+            };
+            let res = sync_mulligan_in_dir(
+                dir,
+                base,
+                format,
+                rank,
+                false,
+                expected.as_ref(),
+                card_db,
+                storage,
+                now,
+            )
+            .await;
+            results.push(res);
+        }
+    }
+    results
+}
+
+async fn preheat_mulligan_for_formats(app: &AppHandle, formats: &[u32], rank: &str) {
+    let now = now_unix_secs();
+    let base = match resolve_base_setting(app) {
+        Ok(b) if !b.is_empty() => b,
+        _ => return,
+    };
+    let dir = meta_cloud_dir_for_base(app, &base);
+    let _ = refresh_manifest_in_dir(&dir, &base, now).await;
+    let has_mulligan = {
+        let _manifest_io = io_lock(dir.join("manifest")).await;
+        read_manifest_cache(&dir, &base, now)
+            .0
+            .is_some_and(|m| !m.mulligan_slices.is_empty())
+    };
+    for &format in formats {
+        let mode = if format == 1 { "wild" } else { "standard" };
+        for key in [
+            format!("{mode}_d5l_patch_decks"),
+            format!("{mode}_all_patch_decks"),
+        ] {
+            let _ = refresh_meta_cloud_slice(app, &key).await;
+        }
+        if has_mulligan {
+            if let Ok(result) = sync_mulligan_for_scope_impl(app, format, rank, false).await {
+                emit_mulligan_updated(app, &result);
+            }
+        }
+    }
+}
+
+/// Unified Layer-1 silent background preheat entry point invoked whenever the full
+/// card database becomes ready (disk cache load, background auto-heal, or first-launch
+/// wizard / manual card sync). Non-blocking; failures stay silent.
+pub fn spawn_mulligan_preheat_after_card_db(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        preheat_mulligan_after_card_db(app).await;
+    });
+}
+
+pub async fn preheat_mulligan_after_card_db(app: AppHandle) {
+    let (active_format, saved_formats, rank) = {
+        let state = app.state::<AppState>();
+        let (active_id, rank_raw) = {
+            let settings = state.settings.lock().unwrap();
+            (settings.active_deck_id.clone(), settings.mulligan_rank.clone())
+        };
+        let rank = normalize_mulligan_rank(&rank_raw).to_string();
+        let (active_format, saved_formats) = {
+            let storage = state.storage.lock().unwrap();
+            let active = active_id
+                .as_deref()
+                .and_then(|id| storage.get_deck(id).ok().flatten())
+                .map(|d| d.format);
+            let mut formats: Vec<u32> = Vec::new();
+            if let Ok(decks) = storage.list_decks() {
+                for d in decks {
+                    if (d.format == 1 || d.format == 2) && !formats.contains(&d.format) {
+                        formats.push(d.format);
+                    }
+                }
+            }
+            (active, formats)
+        };
+        (active_format, saved_formats, rank)
+    };
+    let formats = resolve_preheat_formats(active_format, &saved_formats);
+    preheat_mulligan_for_formats(&app, &formats, &rank).await;
+}
+
+fn maybe_spawn_active_deck_mulligan_warm(app: &AppHandle, manifest: &MetaCloudManifest) {
+    if manifest.mulligan_slices.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (active_id, rank_raw) = {
+        let settings = state.settings.lock().unwrap();
+        (settings.active_deck_id.clone(), settings.mulligan_rank.clone())
+    };
+    let Some(active_id) = active_id else {
+        return;
+    };
+    let deck_format = {
+        let storage = state.storage.lock().unwrap();
+        storage
+            .get_deck(&active_id)
+            .ok()
+            .flatten()
+            .map(|d| d.format)
+    };
+    let Some(format) = deck_format else {
+        return;
+    };
+    if format != 1 && format != 2 {
+        return;
+    }
+    let rank = normalize_mulligan_rank(&rank_raw).to_string();
+    let key = mulligan_slice_key(format, &rank);
+    let Some(slice) = manifest.mulligan_slices.iter().find(|s| s.key == key) else {
+        return;
+    };
+    let Ok(base) = resolve_base_setting(app) else {
+        return;
+    };
+    if base.is_empty() {
+        return;
+    }
+    let dir = meta_cloud_dir_for_base(app, &base);
+    let now = now_unix_secs();
+    let current_source = source_cache_key(&base);
+    let db_source = state
+        .storage
+        .lock()
+        .ok()
+        .and_then(|s| s.get_mulligan_scope_source(format, &rank).ok().flatten());
+    let meta = read_mulligan_meta(&dir, &key).filter(|m| m.api_base_url == base);
+    let needs = match meta.as_ref() {
+        None => true,
+        Some(m) => {
+            db_source.as_deref() != Some(current_source.as_str())
+                || !mulligan_meta_day_fresh(m, now)
+                || !mulligan_meta_matches_manifest(m, slice)
+        }
+    };
+    if !needs {
+        return;
+    }
+    let scope_key = mulligan_scope_state_key(&dir, &base, format, &rank);
+    if !try_begin_background_scope_sync(&scope_key, now) {
+        return;
+    }
+    spawn_scope_sync_task(app, scope_key, format, rank, false);
+}
+
+fn resolve_lookup_format(format_override: Option<u32>, deck_format: Option<u32>) -> u32 {
+    match format_override {
+        Some(1) => 1,
+        Some(2) => 2,
+        _ => match deck_format {
+            Some(1) => 1,
+            _ => 2,
+        },
+    }
 }
 
 /// Instant (0ms) local SQLite lookup for a deck's best cached MulliganGuide.
@@ -2907,6 +4743,7 @@ pub async fn lookup_mulligan_guide_for_deck(
     let Some(deck) = deck else {
         return Ok(MulliganLookupResult {
             guide: None,
+            format: resolve_lookup_format(format_override, None),
             exact_match: false,
             refreshing_matchup: false,
             linked_source_key: None,
@@ -2915,45 +4752,184 @@ pub async fn lookup_mulligan_guide_for_deck(
         });
     };
 
-    let (did, arch) = resolve_and_persist_deck_hsguru(app, &deck);
+    // Snapshot the deck's original persisted binding before any in-memory guess.
+    let initial_did = deck.hsguru_deck_id.clone();
+    let initial_arch = deck.hsguru_archetype.clone();
+    let primary_keys = primary_bound_mulligan_keys(initial_did.as_deref(), initial_arch.as_deref());
     let mut source_keys = Vec::new();
-    if let Some(ref d) = did {
+    if let Some(ref d) = initial_did {
         source_keys.push(format!("deck:{}", d));
     }
-    if let Some(ref a) = arch {
+    if let Some(ref a) = initial_arch {
         source_keys.push(format!("arch:{}", a));
     }
-    let linked_source_key = source_keys.first().cloned();
-    if source_keys.is_empty() {
-        return Ok(MulliganLookupResult {
-            guide: None,
-            exact_match: false,
-            refreshing_matchup: false,
-            linked_source_key: None,
-            refresh_state: "idle".to_string(),
-            refresh_message: None,
-        });
+    let mut linked_source_key = source_keys.first().cloned();
+
+    let fmt = resolve_lookup_format(format_override, Some(deck.format));
+    let resolved_base = resolve_base_setting(app).ok().filter(|b| !b.is_empty());
+    let current_source = resolved_base.as_deref().map(source_cache_key);
+    let db_source = state
+        .storage
+        .lock()
+        .ok()
+        .and_then(|s| s.get_mulligan_scope_source(fmt, &rank).ok().flatten());
+    let foreign_source = current_source
+        .as_deref()
+        .is_some_and(|cur| db_source.as_deref().is_some_and(|saved| saved != cur));
+
+    // Fast path (0ms): when deck already has a persisted deck:<id> or non-generic arch:<arch>,
+    // query SQLite directly with zero meta-pool / disk scanning.
+    let (mut guide, mut exact_match) = if primary_keys.is_empty() || foreign_source {
+        (None, false)
+    } else {
+        let storage = state.storage.lock().unwrap();
+        storage.find_best_mulligan_guide(&primary_keys, fmt, &rank, coin_mode, opponent_class)?
+    };
+
+    // Pool resolution & fallback path: runs when deck had no persisted binding, or fast path
+    // missed (including bare class bindings like "Warrior"). Commits at most one binding update.
+    if guide.is_none() {
+        let pool_items = collect_deck_pool_items(app, &deck, resolved_base.as_deref()).await;
+        let resolved = resolve_deck_mulligan_from_pool_and_persist(
+            &deck,
+            fmt,
+            &rank,
+            coin_mode,
+            opponent_class,
+            foreign_source,
+            &pool_items,
+            &state.storage,
+            Some(&state.game_state),
+        )?;
+        guide = resolved.guide;
+        exact_match = resolved.exact_match;
+        source_keys = resolved.source_keys;
+        linked_source_key = resolved.linked_source_key;
+        if resolved.persisted_updated {
+            let _ = app.emit("decks-updated", ());
+        }
     }
 
-    let fmt = format_override.unwrap_or(deck.format);
-    let (guide, exact_match) = {
-        let storage = state.storage.lock().unwrap();
-        storage.find_best_mulligan_guide(&source_keys, fmt, &rank, coin_mode, opponent_class)?
-    };
+    let now = now_unix_secs();
+    let mut refreshing_matchup = false;
+    let mut refresh_state = "idle".to_string();
+    let mut refresh_message: Option<String> = None;
 
-    let (refresh_state, refresh_message) = if guide.is_none() {
-        (
-            "disabled".to_string(),
-            Some(MULLIGAN_SYNC_UNAVAILABLE_MSG.to_string()),
-        )
-    } else {
-        ("idle".to_string(), None)
-    };
+    if let Some(base) = resolved_base {
+        let dir = meta_cloud_dir_for_base(app, &base);
+        let scope_key = mulligan_scope_state_key(&dir, &base, fmt, &rank);
+        let (mut in_flight, _last_error, _last_attempt, _unavailable) =
+            scope_snapshot(&scope_key);
+
+        let has_cached_decks = has_cached_deck_slices_for_format(&dir, &base, fmt);
+        if should_trigger_mulligan_bootstrap(
+            guide.is_some(),
+            initial_arch.as_deref(),
+            &source_keys,
+            has_cached_decks,
+        ) {
+            // Cold-start / stale-generic fallback: pull manifest + main deck slices + mulligan
+            // under 5-minute cooldown & in-flight deduplication so generic bindings can self-heal.
+            let bootstrap_key = format!("bootstrap|{scope_key}");
+            match try_begin_bootstrap(&bootstrap_key, now) {
+                BootstrapDecision::Started => {
+                    refreshing_matchup = true;
+                    let app_clone = app.clone();
+                    let base_clone = base.clone();
+                    let dir_clone = dir.clone();
+                    let rank_clone = rank.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_clone.state::<AppState>();
+                        let db = state.card_db.clone();
+                        let storage = state.storage.clone();
+                        let result = bootstrap_mulligan_scope_in_dir(
+                            &dir_clone,
+                            &base_clone,
+                            fmt,
+                            &rank_clone,
+                            &db,
+                            &storage,
+                            now_unix_secs(),
+                        )
+                        .await;
+                        {
+                            let items = cached_deck_items_async(&dir_clone, fmt, &db).await;
+                            if !items.is_empty() {
+                                merge_into_meta_catalog(&app_clone, &items);
+                            }
+                        }
+                        finish_bootstrap(&bootstrap_key);
+                        emit_mulligan_updated(&app_clone, &result);
+                    });
+                }
+                BootstrapDecision::InFlight => {
+                    refreshing_matchup = true;
+                }
+                BootstrapDecision::CoolingDown => {}
+            }
+        } else {
+            let key = mulligan_slice_key(fmt, &rank);
+            let expected = {
+                let _manifest_io = io_lock(dir.join("manifest")).await;
+                find_manifest_mulligan_slice(&dir, &base, &key, now)
+            };
+            let meta = {
+                let _io = io_lock(dir.join(format!("mulligan_{key}"))).await;
+                read_mulligan_meta(&dir, &key).filter(|m| m.api_base_url == base)
+            };
+            let source_matches = current_source
+                .as_deref()
+                .is_some_and(|cur| db_source.as_deref() == Some(cur));
+            let local_count = if !source_matches {
+                0
+            } else if guide.is_some() {
+                1
+            } else {
+                state
+                    .storage
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.count_mulligan_guides_for_scope(fmt, &rank).ok())
+                    .unwrap_or(0)
+            };
+            let needs_sync = match meta.as_ref() {
+                None => true,
+                Some(m) => {
+                    !source_matches
+                        || !mulligan_meta_day_fresh(m, now)
+                        || (local_count == 0 && m.guide_count > 0)
+                        || expected
+                            .as_ref()
+                            .is_some_and(|exp| !mulligan_meta_matches_manifest(m, exp))
+                }
+            };
+            if needs_sync && !in_flight && try_begin_background_scope_sync(&scope_key, now) {
+                in_flight = true;
+                spawn_scope_sync_task(app, scope_key.clone(), fmt, rank.clone(), false);
+            }
+        }
+
+        let (scope_in_flight, scope_last_error, _, _) = scope_snapshot(&scope_key);
+        if refreshing_matchup || scope_in_flight || in_flight {
+            refreshing_matchup = true;
+            refresh_state = "syncing".to_string();
+            refresh_message = None;
+        } else if let Some(err) = scope_last_error {
+            refreshing_matchup = false;
+            refresh_state = "error".to_string();
+            refresh_message = Some(err);
+        } else {
+            refreshing_matchup = false;
+            refresh_state = "idle".to_string();
+            refresh_message = None;
+        }
+    }
 
     Ok(MulliganLookupResult {
         guide,
+        format: fmt,
         exact_match,
-        refreshing_matchup: false,
+        refreshing_matchup,
         linked_source_key,
         refresh_state,
         refresh_message,
@@ -4082,7 +6058,33 @@ mod tests {
         .unwrap();
         assert_eq!(
             url,
-            "https://www.hsguru.com/card-stats?deck_id=43673340&format=2&rank=top_5k&player_has_coin=yes&opponent_class=HUNTER"
+            "https://www.hsguru.com/card-stats?deck_id=43673340&format=2&rank=diamond_to_legend&player_has_coin=yes&opponent_class=HUNTER"
+        );
+        let top_url = build_card_stats_url(
+            None,
+            Some("Chef Druid"),
+            1,
+            "top1k",
+            "first",
+            "ALL",
+        )
+        .unwrap();
+        assert_eq!(
+            top_url,
+            "https://www.hsguru.com/card-stats?archetype=Chef+Druid&format=1&rank=top_legend&player_has_coin=no"
+        );
+        let all_url = build_card_stats_url(
+            None,
+            Some("Chef Druid"),
+            2,
+            "bronze_plat",
+            "all",
+            "ALL",
+        )
+        .unwrap();
+        assert_eq!(
+            all_url,
+            "https://www.hsguru.com/card-stats?archetype=Chef+Druid&format=2&rank=all"
         );
     }
 
@@ -4816,6 +6818,2435 @@ mod tests {
 
         let _ = server_handle.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_meta_import_never_degrades_valid_class_to_neutral() {
+        let old = Deck {
+            id: "d1".to_string(),
+            name: "猎人".to_string(),
+            hero_class: "HUNTER".to_string(),
+            format: 2,
+            deck_code: "AAEC".to_string(),
+            cards: vec![],
+            created_at: 1,
+            updated_at: 2,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+        assert_eq!(
+            resolve_import_hero_class("NEUTRAL".to_string(), Some(&old)),
+            "HUNTER"
+        );
+        assert_eq!(
+            resolve_import_hero_class(" neutral ".to_string(), Some(&old)),
+            "HUNTER"
+        );
+        assert_eq!(
+            resolve_import_hero_class(" ".to_string(), Some(&old)),
+            "HUNTER"
+        );
+        // A reliable new class still updates.
+        assert_eq!(
+            resolve_import_hero_class("MAGE".to_string(), Some(&old)),
+            "MAGE"
+        );
+        // No existing deck -> keep resolved value.
+        assert_eq!(
+            resolve_import_hero_class("NEUTRAL".to_string(), None),
+            "NEUTRAL"
+        );
+    }
+
+    #[test]
+    fn normalize_mulligan_rank_collapses_legacy_values_to_three_tiers() {
+        for raw in ["top_legend", "top1k", "top_1k", " TOP_LEGEND "] {
+            assert_eq!(normalize_mulligan_rank(raw), "top_legend", "{raw}");
+        }
+        for raw in ["all", "bronze_plat", "ALL"] {
+            assert_eq!(normalize_mulligan_rank(raw), "all", "{raw}");
+        }
+        for raw in [
+            "diamond_to_legend",
+            "top_5k",
+            "legend",
+            "diamond_4to1",
+            "",
+            "unknown",
+        ] {
+            assert_eq!(normalize_mulligan_rank(raw), "diamond_to_legend", "{raw}");
+        }
+        assert_eq!(mulligan_slice_key(2, "top1k"), "standard_top1k_mulligan");
+        assert_eq!(mulligan_slice_key(2, "bronze_plat"), "standard_all_mulligan");
+        assert_eq!(mulligan_slice_key(1, "diamond_4to1"), "wild_d5l_mulligan");
+        assert_eq!(mulligan_slice_key(1, "all"), "wild_all_mulligan");
+    }
+
+    fn sample_mulligan_payload(key: &str, format: u32, rank: &str, day_key: &str) -> String {
+        serde_json::json!({
+            "schemaVersion": 1,
+            "key": key,
+            "format": format,
+            "rank": rank,
+            "period": "current_patch",
+            "periodLabel": "Arcane Seal Nerf",
+            "dayKey": day_key,
+            "updatedAt": 1_700_000_000_i64,
+            "etag": "m-v1",
+            "guides": [{
+                "sourceKey": "arch:Elemental Mage",
+                "archetype": "Elemental Mage",
+                "deckIdNum": null,
+                "coinMode": "all",
+                "opponentClass": "ALL",
+                "sourceUrl": "https://www.hsguru.com/card-stats?archetype=Elemental+Mage",
+                "cards": [{
+                    "d": 131232,
+                    "m": 5.0, "ms": 29436,
+                    "r": 0.7, "rs": 85781,
+                    "n": -2.6, "ns": 20915,
+                    "k": 5.6, "ks": 19328
+                }]
+            }]
+        })
+        .to_string()
+    }
+
+    fn sample_decks_slice_named(key: &str, rank: &str, day_key: &str) -> String {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&sample_decks_slice(day_key)).unwrap();
+        value["key"] = serde_json::Value::String(key.to_string());
+        value["rank"] = serde_json::Value::String(rank.to_string());
+        value.to_string()
+    }
+
+    fn test_card_db(dir: &Path) -> CardDb {
+        let mut db = CardDb::new(dir.join("cards"), "zhCN");
+        let mut info = crate::models::CardInfo::default();
+        info.dbf_id = 131232;
+        info.card_id = "TEST_131232".to_string();
+        info.name = "测试卡".to_string();
+        info.cost = 3;
+        info.rarity = "COMMON".to_string();
+        info.card_class = "MAGE".to_string();
+        info.card_type = "SPELL".to_string();
+        info.set = "TEST".to_string();
+        db.insert_card_for_test(info);
+        db
+    }
+
+    #[test]
+    fn manifest_mulligan_slices_are_optional_validated_and_traversal_safe() {
+        let day = "2026-12-27";
+        // Old Worker manifests without mulliganSlices stay backward compatible.
+        let legacy = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "slices": []
+        })
+        .to_string();
+        let parsed = parse_manifest_body(&legacy).unwrap();
+        assert!(parsed.mulligan_slices.is_empty());
+        assert_eq!(parsed.slices.len(), 12);
+
+        let with_mulligan = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "slices": [],
+            "mulliganSlices": [{
+                "key": "standard_d5l_mulligan",
+                "format": 2,
+                "rank": "diamond_to_legend",
+                "period": "current_patch",
+                "periodLabel": "Arcane Seal Nerf",
+                "guideCount": 36,
+                "updatedAt": 1_798_350_000_i64,
+                "etag": "0123456789abcdef",
+                "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }]
+        })
+        .to_string();
+        let parsed = parse_manifest_body(&with_mulligan).unwrap();
+        assert_eq!(parsed.mulligan_slices.len(), 1);
+        let slice = &parsed.mulligan_slices[0];
+        assert_eq!(slice.key, "standard_d5l_mulligan");
+        assert_eq!(slice.format, 2);
+        assert_eq!(slice.rank, "diamond_to_legend");
+        assert_eq!(slice.guide_count, 36);
+        assert_eq!(slice.period_label.as_deref(), Some("Arcane Seal Nerf"));
+        assert_eq!(slice.etag.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(slice.path, "/v1/mulligan/standard_d5l_mulligan.json");
+
+        let bad_cases = [
+            serde_json::json!({
+                "key": "standard_evil_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "path": "/v1/mulligan/standard_evil_mulligan.json"
+            }),
+            serde_json::json!({
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "path": "/v1/mulligan/../manifest.json"
+            }),
+            serde_json::json!({
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "path": "/v1/snapshots/standard_d5l_mulligan.json"
+            }),
+            serde_json::json!({
+                "key": "standard_d5l_mulligan", "format": 1, "rank": "diamond_to_legend",
+                "period": "current_patch", "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }),
+            serde_json::json!({
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "top_legend",
+                "period": "current_patch", "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }),
+        ];
+        for bad in bad_cases {
+            let body = serde_json::json!({
+                "schemaVersion": 1,
+                "source": "hsguru",
+                "dayKey": day,
+                "updatedAt": 1_700_000_000_i64,
+                "slices": [],
+                "mulliganSlices": [bad]
+            })
+            .to_string();
+            assert!(parse_manifest_body(&body).is_err());
+        }
+        assert!(validate_mulligan_key("standard_d5l_mulligan").is_ok());
+        assert!(validate_mulligan_key("standard_d5l_mulligan/../x").is_err());
+        assert!(normalize_mulligan_path("/v1/mulligan/standard_d5l_mulligan.json").is_ok());
+        assert!(normalize_mulligan_path("/v1/mulligan/%2e%2e/x.json").is_err());
+    }
+
+    #[test]
+    fn mulligan_payload_decode_enriches_cards_and_sanitizes_urls() {
+        let dir = test_cache_dir("mulligan-decode");
+        let db = test_card_db(&dir);
+        let day = "2026-12-27";
+        let payload = sample_mulligan_payload("standard_d5l_mulligan", 2, "diamond_to_legend", day);
+        let decoded = decode_mulligan_payload(
+            &payload,
+            "standard_d5l_mulligan",
+            2,
+            "diamond_to_legend",
+            &db,
+            1_700_000_000,
+        )
+        .unwrap();
+        assert_eq!(decoded.guides.len(), 1);
+        let card = &decoded.guides[0].cards[0];
+        assert_eq!(card.card_id, "TEST_131232");
+        assert_eq!(card.name, "测试卡");
+        assert_eq!(card.cost, 3);
+        assert_eq!(card.mulligan_impact, Some(5.0));
+        assert_eq!(card.mulligan_samples, 29436);
+        assert_eq!(card.kept_impact, Some(5.6));
+        assert_eq!(card.kept_samples, 19328);
+
+        // Unknown DBF id falls back without panicking; cloud-domain sourceUrl is dropped.
+        let fallback_payload = serde_json::json!({
+            "schemaVersion": 1,
+            "key": "standard_d5l_mulligan",
+            "format": 2,
+            "rank": "diamond_to_legend",
+            "period": "current_patch",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "guides": [{
+                "sourceKey": "deck:123456",
+                "deckIdNum": "123456",
+                "coinMode": "first",
+                "opponentClass": "hunter",
+                "sourceUrl": "https://data.hearthlens.cn/v1/mulligan/x.json",
+                "cards": [{"d": 999999, "m": 1.0, "ms": 100}]
+            }]
+        })
+        .to_string();
+        let decoded = decode_mulligan_payload(
+            &fallback_payload,
+            "standard_d5l_mulligan",
+            2,
+            "diamond_to_legend",
+            &db,
+            1_700_000_000,
+        )
+        .unwrap();
+        let g = &decoded.guides[0];
+        assert_eq!(g.coin_mode, "first");
+        assert_eq!(g.opponent_class, "HUNTER");
+        assert!(g.source_url.is_empty());
+        assert_eq!(g.cards[0].card_id, "DBF_999999");
+        assert_eq!(g.cards[0].name, "卡牌 #999999");
+        assert_eq!(g.cards[0].cost, 0);
+
+        for bad in [
+            serde_json::json!({"schemaVersion": 2, "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend", "period": "current_patch", "dayKey": day, "updatedAt": 1, "guides": []}),
+            serde_json::json!({"schemaVersion": 1, "key": "standard_all_mulligan", "format": 2, "rank": "diamond_to_legend", "period": "current_patch", "dayKey": day, "updatedAt": 1, "guides": []}),
+            serde_json::json!({"schemaVersion": 1, "key": "standard_d5l_mulligan", "format": 1, "rank": "diamond_to_legend", "period": "current_patch", "dayKey": day, "updatedAt": 1, "guides": []}),
+            serde_json::json!({"schemaVersion": 1, "key": "standard_d5l_mulligan", "format": 2, "rank": "top_legend", "period": "current_patch", "dayKey": day, "updatedAt": 1, "guides": []}),
+        ] {
+            assert!(decode_mulligan_payload(
+                &bad.to_string(),
+                "standard_d5l_mulligan",
+                2,
+                "diamond_to_legend",
+                &db,
+                1_700_000_000
+            )
+            .is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mulligan_sync_200_304_404_and_error_sanitization() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let key = "standard_d5l_mulligan";
+        let payload = sample_mulligan_payload(key, 2, "diamond_to_legend", &day);
+
+        // 200: persist guides + meta.
+        let dir = test_cache_dir("mulligan-200");
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let ok_resp = http_ok_json(&payload, Some("\"m1\""));
+        let (base, seen) = spawn_http_sequence(vec![ok_resp]);
+        let result = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &storage,
+            now,
+        )
+        .await;
+        assert!(result.updated && !result.not_modified && !result.unavailable, "{result:?}");
+        assert_eq!(result.guide_count, 1);
+        assert!(result.error.is_none());
+        assert!(seen.lock().unwrap()[0].contains("/v1/mulligan/standard_d5l_mulligan.json"));
+        let meta = read_mulligan_meta(&dir, key).unwrap();
+        assert_eq!(meta.etag.as_deref(), Some("\"m1\""));
+        assert_eq!(meta.day_key, day);
+        assert_eq!(meta.guide_count, 1);
+        {
+            let st = storage.lock().unwrap();
+            let guide = st
+                .get_mulligan_guide("arch:Elemental Mage", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .unwrap();
+            assert_eq!(guide.cards[0].name, "测试卡");
+            assert_eq!(guide.cards[0].mulligan_impact, Some(5.0));
+            assert_eq!(
+                guide.source_url,
+                "https://www.hsguru.com/card-stats?archetype=Elemental+Mage"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 304: conditional If-None-Match reuses cached guide and refreshes meta.
+        let dir = test_cache_dir("mulligan-304");
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let (base, saw_header) = spawn_http_server(
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            Some("\"m1\""),
+        );
+        {
+            let st = storage.lock().unwrap();
+            let guide = MulliganGuide {
+                source_key: "arch:Elemental Mage".into(),
+                deck_id_num: None,
+                archetype: Some("Elemental Mage".into()),
+                format: 2,
+                rank_bracket: "diamond_to_legend".into(),
+                coin_mode: "all".into(),
+                opponent_class: "ALL".into(),
+                source_url: "https://www.hsguru.com/card-stats".into(),
+                cards: vec![MulliganCardStat {
+                    dbf_id: 131232,
+                    card_id: "TEST_131232".into(),
+                    name: "测试卡".into(),
+                    cost: 3,
+                    mulligan_impact: Some(4.0),
+                    mulligan_samples: 500,
+                    drawn_impact: None,
+                    drawn_samples: 0,
+                    not_drawn_impact: None,
+                    not_drawn_samples: 0,
+                    kept_impact: None,
+                    kept_samples: 0,
+                }],
+                fetched_at: now - 3600,
+            };
+            st.replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[guide],
+                Some(&source_cache_key(&base)),
+            )
+            .unwrap();
+        }
+        write_mulligan_meta(
+            &dir,
+            key,
+            &MulliganCacheMeta {
+                api_base_url: base.clone(),
+                etag: Some("\"m1\"".into()),
+                updated_at: 1_700_000_000,
+                fetched_at: now - 3600,
+                day_key: day.clone(),
+                checked_day: day.clone(),
+                guide_count: 1,
+            },
+        )
+        .unwrap();
+        let expected = MetaMulliganSlice {
+            key: key.into(),
+            format: 2,
+            rank: "diamond_to_legend".into(),
+            period: "current_patch".into(),
+            period_label: None,
+            guide_count: 1,
+            updated_at: 1_700_000_001,
+            etag: Some("\"m2\"".into()),
+            path: "/v1/mulligan/standard_d5l_mulligan.json".into(),
+        };
+        let result = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            false,
+            Some(&expected),
+            &db,
+            &storage,
+            now,
+        )
+        .await;
+        assert!(result.not_modified && !result.updated && result.error.is_none(), "{result:?}");
+        assert!(saw_header.load(Ordering::SeqCst), "must send If-None-Match");
+        let meta = read_mulligan_meta(&dir, key).unwrap();
+        assert_eq!(meta.fetched_at, now);
+        assert_eq!(meta.updated_at, 1_700_000_001);
+        {
+            let st = storage.lock().unwrap();
+            let guide = st
+                .get_mulligan_guide("arch:Elemental Mage", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .unwrap();
+            assert_eq!(guide.cards[0].mulligan_impact, Some(4.0));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 404: gentle unavailable, old cache untouched.
+        let dir = test_cache_dir("mulligan-404");
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let (base, _) = spawn_http_server(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            None,
+        );
+        let result = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            true,
+            None,
+            &db,
+            &storage,
+            now,
+        )
+        .await;
+        assert!(result.unavailable && !result.updated && result.error.is_none(), "{result:?}");
+        assert!(read_mulligan_meta(&dir, key).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 502: sanitized error never leaks endpoints/URLs.
+        let dir = test_cache_dir("mulligan-502");
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let (base, _) = spawn_http_server(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            None,
+        );
+        let result = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            true,
+            None,
+            &db,
+            &storage,
+            now,
+        )
+        .await;
+        let err = result.error.unwrap_or_default();
+        assert!(err.contains("HTTP 502"), "{err}");
+        for forbidden in [
+            DEFAULT_META_API_BASE_URL,
+            "data.hearthlens.cn",
+            "workers.dev",
+            "hearthlens-data",
+            "https://",
+            "http://",
+        ] {
+            assert!(!err.contains(forbidden), "leaked {forbidden}: {err}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn slow_mulligan_refresh_does_not_block_local_storage_or_meta_reads() {
+        let dir = test_cache_dir("mulligan-slow");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let key = "standard_d5l_mulligan";
+        let db = Arc::new(tokio::sync::RwLock::new(test_card_db(&dir)));
+        let storage = Arc::new(std::sync::Mutex::new(
+            crate::storage::Storage::open_in_memory().unwrap(),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        {
+            let st = storage.lock().unwrap();
+            let guide = MulliganGuide {
+                source_key: "arch:Elemental Mage".into(),
+                deck_id_num: None,
+                archetype: Some("Elemental Mage".into()),
+                format: 2,
+                rank_bracket: "diamond_to_legend".into(),
+                coin_mode: "all".into(),
+                opponent_class: "ALL".into(),
+                source_url: "https://www.hsguru.com/card-stats".into(),
+                cards: vec![MulliganCardStat {
+                    dbf_id: 131232,
+                    card_id: "TEST_131232".into(),
+                    name: "测试卡".into(),
+                    cost: 3,
+                    mulligan_impact: Some(4.0),
+                    mulligan_samples: 500,
+                    drawn_impact: None,
+                    drawn_samples: 0,
+                    not_drawn_impact: None,
+                    not_drawn_samples: 0,
+                    kept_impact: None,
+                    kept_samples: 0,
+                }],
+                fetched_at: now - 3600,
+            };
+            st.replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[guide],
+                Some(&source_cache_key(&base)),
+            )
+            .unwrap();
+        }
+        write_mulligan_meta(
+            &dir,
+            key,
+            &MulliganCacheMeta {
+                api_base_url: base.clone(),
+                etag: Some("\"m1\"".into()),
+                updated_at: 1_700_000_000,
+                fetched_at: now - 3600,
+                day_key: day.clone(),
+                checked_day: day,
+                guide_count: 1,
+            },
+        )
+        .unwrap();
+        let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let server_handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = arrived_tx.send(req);
+                std::thread::sleep(Duration::from_millis(500));
+                let resp = "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let dir1 = dir.clone();
+        let base1 = base.clone();
+        let db1 = db.clone();
+        let storage1 = storage.clone();
+        let refresh = tokio::spawn(async move {
+            sync_mulligan_in_dir(
+                &dir1,
+                &base1,
+                2,
+                "diamond_to_legend",
+                true,
+                None,
+                &db1,
+                &storage1,
+                now,
+            )
+            .await
+        });
+        let req = tokio::time::timeout(Duration::from_secs(2), arrived_rx.recv())
+            .await
+            .expect("request must arrive")
+            .unwrap();
+        assert!(req.contains("/v1/mulligan/standard_d5l_mulligan.json"), "{req}");
+        let start = Instant::now();
+        {
+            let st = storage.lock().unwrap();
+            let guide = st
+                .get_mulligan_guide("arch:Elemental Mage", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap();
+            assert!(guide.is_some());
+        }
+        {
+            let _io = io_lock(dir.join(format!("mulligan_{key}"))).await;
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "local storage/meta read blocked for {elapsed:?} during slow mulligan HTTP"
+        );
+        let result = refresh.await.unwrap();
+        assert!(result.not_modified && result.error.is_none());
+        let _ = server_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_meta_cloud_deck_slice_matches_hsguru_archetype_without_meta_page() {
+        let dir = test_cache_dir("mulligan-cached-match");
+        let day = "2026-12-27";
+        std::fs::write(
+            slice_file(&dir, "standard_d5l_patch_decks"),
+            sample_decks_slice(day),
+        )
+        .unwrap();
+        let db = CardDb::new(dir.join("cards"), "zhCN");
+        let deck = Deck {
+            id: "d-local".into(),
+            name: "元素法".into(),
+            hero_class: "MAGE".into(),
+            format: 2,
+            deck_code: sample_deck_code(),
+            cards: vec![
+                DeckCardEntry {
+                    dbf_id: 315,
+                    count: 2,
+                    sideboard_owner: None,
+                },
+                DeckCardEntry {
+                    dbf_id: 69620,
+                    count: 1,
+                    sideboard_owner: None,
+                },
+            ],
+            created_at: 0,
+            updated_at: 0,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+        let (did, arch) = match_deck_from_cached_slices(&dir, &deck, &db);
+        assert_eq!(did.as_deref(), Some("43673340"));
+        assert_eq!(arch.as_deref(), Some("Elemental Mage"));
+        // Wild decks must not match a Standard cached slice.
+        let mut wild = deck.clone();
+        wild.format = 1;
+        assert_eq!(match_deck_from_cached_slices(&dir, &wild, &db), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cold_start_bootstrap_matches_archetype_and_respects_cooldown() {
+        let dir = test_cache_dir("mulligan-bootstrap");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let manifest_body = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "slices": [
+                {
+                    "key": "standard_d5l_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "diamond_to_legend", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s1",
+                    "path": "/v1/snapshots/standard_d5l_patch_decks.json"
+                },
+                {
+                    "key": "standard_all_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "all", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s2",
+                    "path": "/v1/snapshots/standard_all_patch_decks.json"
+                }
+            ],
+            "mulliganSlices": [{
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "periodLabel": "Arcane Seal Nerf",
+                "guideCount": 1, "updatedAt": 1_700_000_000_i64, "etag": "m1",
+                "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }]
+        })
+        .to_string();
+        let d5l_decks = sample_decks_slice_named("standard_d5l_patch_decks", "diamond_to_legend", &day);
+        let all_decks = sample_decks_slice_named("standard_all_patch_decks", "all", &day);
+        let mulligan = sample_mulligan_payload("standard_d5l_mulligan", 2, "diamond_to_legend", &day);
+        let responses = vec![
+            http_ok_json(&manifest_body, Some("\"manifest-v1\"")),
+            http_ok_json(&d5l_decks, Some("\"s1\"")),
+            http_ok_json(&all_decks, Some("\"s2\"")),
+            http_ok_json(&mulligan, Some("\"m1\"")),
+        ];
+        let (base, seen) = spawn_http_sequence(responses);
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        let first = bootstrap_mulligan_scope_gated_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            &db,
+            &storage,
+            now,
+        )
+        .await
+        .expect("first bootstrap must run");
+        assert!(first.updated && first.error.is_none(), "{first:?}");
+        assert_eq!(first.guide_count, 1);
+        {
+            let requests = seen.lock().unwrap();
+            assert_eq!(requests.len(), 4, "requests: {requests:?}");
+            assert!(requests[0].contains("/v1/manifest.json"));
+            assert!(requests[1].contains("/v1/snapshots/standard_d5l_patch_decks.json"));
+            assert!(requests[2].contains("/v1/snapshots/standard_all_patch_decks.json"));
+            assert!(requests[3].contains("/v1/mulligan/standard_d5l_mulligan.json"));
+        }
+
+        let deck = Deck {
+            id: "d-cold".into(),
+            name: "元素法".into(),
+            hero_class: "MAGE".into(),
+            format: 2,
+            deck_code: sample_deck_code(),
+            cards: vec![
+                DeckCardEntry {
+                    dbf_id: 315,
+                    count: 2,
+                    sideboard_owner: None,
+                },
+                DeckCardEntry {
+                    dbf_id: 69620,
+                    count: 1,
+                    sideboard_owner: None,
+                },
+            ],
+            created_at: 0,
+            updated_at: 0,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+        let (_, arch) = {
+            let guard = db.read().await;
+            match_deck_from_cached_slices(&dir, &deck, &guard)
+        };
+        assert_eq!(arch.as_deref(), Some("Elemental Mage"));
+        {
+            let st = storage.lock().unwrap();
+            let (guide, exact) = st
+                .find_best_mulligan_guide(
+                    &["arch:Elemental Mage".to_string()],
+                    2,
+                    "diamond_to_legend",
+                    "all",
+                    "ALL",
+                )
+                .unwrap();
+            assert!(exact);
+            let guide = guide.unwrap();
+            assert_eq!(guide.cards[0].name, "测试卡");
+        }
+
+        // Within the 5-minute cooldown a repeated trigger must not issue more HTTP requests.
+        let second = bootstrap_mulligan_scope_gated_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            &db,
+            &storage,
+            now + 10,
+        )
+        .await;
+        assert!(second.is_none());
+        assert_eq!(seen.lock().unwrap().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mulligan_304_refreshes_checked_day_and_legacy_manifest_degrades_gracefully() {
+        let dir = test_cache_dir("mulligan-304-checked-day");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let today = logical_day_key(now);
+        let yesterday = "2026-12-26";
+        let key = "standard_d5l_mulligan";
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        // First call returns 304; second call on same logical day must skip network completely.
+        let (base, seen) = spawn_http_sequence(vec![
+            "HTTP/1.1 304 Not Modified\r\nETag: \"m1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        // Seed yesterday's cached guide in SQLite stamped with `base`.
+        let guide = MulliganGuide {
+            source_key: "arch:Chef Druid".into(),
+            deck_id_num: None,
+            archetype: Some("Chef Druid".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 131232,
+                card_id: "TEST_131232".into(),
+                name: "测试卡".into(),
+                cost: 3,
+                mulligan_impact: Some(5.0),
+                mulligan_samples: 800,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: Some(5.2),
+                kept_samples: 600,
+            }],
+            fetched_at: now - 86_400,
+        };
+        storage
+            .lock()
+            .unwrap()
+            .replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[guide],
+                Some(&source_cache_key(&base)),
+            )
+            .unwrap();
+        write_mulligan_meta(
+            &dir,
+            key,
+            &MulliganCacheMeta {
+                api_base_url: base.clone(),
+                etag: Some("\"m1\"".into()),
+                updated_at: 1_700_000_000,
+                fetched_at: now - 86_400,
+                day_key: yesterday.into(),
+                checked_day: yesterday.into(),
+                guide_count: 1,
+            },
+        )
+        .unwrap();
+
+        let first = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &storage,
+            now,
+        )
+        .await;
+        assert!(first.not_modified && first.error.is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let meta = read_mulligan_meta(&dir, key).unwrap();
+        assert_eq!(meta.checked_day, today);
+
+        // Repeat sync without force: checked_day is fresh today so 0 additional HTTP calls.
+        let second = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &storage,
+            now + 60,
+        )
+        .await;
+        assert!(second.not_modified && second.error.is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        // Fallback cascade: exact first/MAGE falls back to all/ALL, and case-insensitive arch matches.
+        {
+            let st = storage.lock().unwrap();
+            let (found, exact) = st
+                .find_best_mulligan_guide(
+                    &["arch:chef druid".to_string()],
+                    2,
+                    "diamond_to_legend",
+                    "first",
+                    "MAGE",
+                )
+                .unwrap();
+            assert!(!exact);
+            assert_eq!(found.unwrap().source_key, "arch:Chef Druid");
+        }
+
+        // Backward compatibility: manifest without mulliganSlices + 404 on mulligan endpoint stays gentle.
+        let legacy_dir = test_cache_dir("mulligan-legacy-manifest");
+        let legacy_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": today,
+            "updatedAt": now,
+            "slices": []
+        })
+        .to_string();
+        let (legacy_base, _) = spawn_http_sequence(vec![
+            http_ok_json(&legacy_manifest, Some("\"leg-m\"")),
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let m_resp = refresh_manifest_in_dir(&legacy_dir, &legacy_base, now).await;
+        assert!(m_resp.error.is_none());
+        assert!(m_resp.manifest.unwrap().mulligan_slices.is_empty());
+        assert!(find_manifest_mulligan_slice(&legacy_dir, &legacy_base, key, now).is_none());
+        let leg_storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let sync_res = sync_mulligan_in_dir(
+            &legacy_dir,
+            &legacy_base,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &leg_storage,
+            now,
+        )
+        .await;
+        assert!(sync_res.unavailable && sync_res.error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&legacy_dir);
+    }
+
+    #[tokio::test]
+    async fn preheat_layer1_resolves_formats_and_warms_manifest_decks_and_mulligan() {
+        // Format resolution: empty library -> Standard [2]; active Wild + saved Standard -> [1, 2].
+        assert_eq!(resolve_preheat_formats(None, &[]), vec![2]);
+        assert_eq!(resolve_preheat_formats(Some(1), &[2, 1]), vec![1, 2]);
+        assert_eq!(resolve_preheat_formats(None, &[1]), vec![1]);
+        assert_eq!(resolve_preheat_formats(Some(99), &[99]), vec![2]);
+
+        let dir = test_cache_dir("mulligan-layer1-preheat");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let manifest_body = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "slices": [
+                {
+                    "key": "standard_d5l_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "diamond_to_legend", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s1",
+                    "path": "/v1/snapshots/standard_d5l_patch_decks.json"
+                },
+                {
+                    "key": "standard_all_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "all", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s2",
+                    "path": "/v1/snapshots/standard_all_patch_decks.json"
+                }
+            ],
+            "mulliganSlices": [{
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "guideCount": 1,
+                "updatedAt": 1_700_000_000_i64, "etag": "m1",
+                "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }]
+        })
+        .to_string();
+        let d5l_decks =
+            sample_decks_slice_named("standard_d5l_patch_decks", "diamond_to_legend", &day);
+        let all_decks = sample_decks_slice_named("standard_all_patch_decks", "all", &day);
+        let mulligan =
+            sample_mulligan_payload("standard_d5l_mulligan", 2, "diamond_to_legend", &day);
+        let (base, seen) = spawn_http_sequence(vec![
+            http_ok_json(&manifest_body, Some("\"manifest-v1\"")),
+            http_ok_json(&d5l_decks, Some("\"s1\"")),
+            http_ok_json(&all_decks, Some("\"s2\"")),
+            http_ok_json(&mulligan, Some("\"m1\"")),
+        ]);
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        let formats = resolve_preheat_formats(None, &[]);
+        let results =
+            preheat_mulligan_in_dir(&dir, &base, &formats, "diamond_to_legend", &db, &storage, now)
+                .await;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].updated && results[0].error.is_none());
+        {
+            let reqs = seen.lock().unwrap();
+            assert_eq!(reqs.len(), 4);
+            assert!(reqs[0].contains("/v1/manifest.json"));
+            assert!(reqs[1].contains("/v1/snapshots/standard_d5l_patch_decks.json"));
+            assert!(reqs[2].contains("/v1/snapshots/standard_all_patch_decks.json"));
+            assert!(reqs[3].contains("/v1/mulligan/standard_d5l_mulligan.json"));
+        }
+
+        // Before entering mulligan for the first time, deck archetype + guide are already warm.
+        let deck = Deck {
+            id: "d-first-game".into(),
+            name: "元素法".into(),
+            hero_class: "MAGE".into(),
+            format: 2,
+            deck_code: sample_deck_code(),
+            cards: vec![
+                DeckCardEntry {
+                    dbf_id: 315,
+                    count: 2,
+                    sideboard_owner: None,
+                },
+                DeckCardEntry {
+                    dbf_id: 69620,
+                    count: 1,
+                    sideboard_owner: None,
+                },
+            ],
+            created_at: 0,
+            updated_at: 0,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+        let (_, arch) = {
+            let guard = db.read().await;
+            match_deck_from_cached_slices(&dir, &deck, &guard)
+        };
+        assert_eq!(arch.as_deref(), Some("Elemental Mage"));
+        let st = storage.lock().unwrap();
+        let (guide, exact) = st
+            .find_best_mulligan_guide(
+                &["arch:Elemental Mage".to_string()],
+                2,
+                "diamond_to_legend",
+                "all",
+                "ALL",
+            )
+            .unwrap();
+        assert!(exact && guide.is_some());
+        assert_eq!(
+            st.get_mulligan_scope_source(2, "diamond_to_legend").unwrap().as_deref(),
+            Some(source_cache_key(&base).as_str())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mulligan_corrupt_or_empty_200_preserves_existing_cache_and_etag() {
+        let dir = test_cache_dir("mulligan-corrupt-200");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let key = "standard_d5l_mulligan";
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        let missing_guides = serde_json::json!({
+            "schemaVersion": 1, "key": key, "format": 2, "rank": "diamond_to_legend",
+            "period": "current_patch", "dayKey": day, "updatedAt": now
+        })
+        .to_string();
+        let empty_guides = serde_json::json!({
+            "schemaVersion": 1, "key": key, "format": 2, "rank": "diamond_to_legend",
+            "period": "current_patch", "dayKey": day, "updatedAt": now, "guides": []
+        })
+        .to_string();
+        let mk_guide_payload = |guide: serde_json::Value| {
+            serde_json::json!({
+                "schemaVersion": 1, "key": key, "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "dayKey": day, "updatedAt": now,
+                "guides": [guide]
+            })
+            .to_string()
+        };
+        let sample_cards = serde_json::json!([{"d": 131232, "m": 1.0, "ms": 100}]);
+        let bad_payloads = vec![
+            missing_guides,
+            empty_guides,
+            mk_guide_payload(serde_json::json!({"sourceKey": "   ", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "arch:Elemental Mage"})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "arch:Elemental Mage", "cards": []})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "arch:", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "arch:   ", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:0", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:012", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:xyz", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "bogus", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "arch:Test\n", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:123", "deckIdNum": 456, "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:123", "deckIdNum": "456", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:123", "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:123", "deckIdNum": null, "cards": sample_cards})),
+            mk_guide_payload(serde_json::json!({"sourceKey": "deck:9007199254740992", "deckIdNum": 9_007_199_254_740_992_u64, "cards": sample_cards})),
+            serde_json::json!({
+                "schemaVersion": 1, "key": key, "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "dayKey": day, "updatedAt": now,
+                "guides": [
+                    {"sourceKey": "arch:First", "cards": sample_cards},
+                    {"sourceKey": "deck:456", "cards": sample_cards}
+                ]
+            })
+            .to_string(),
+            mk_guide_payload(serde_json::json!({"sourceKey": format!("arch:{}", "牌".repeat(116)), "cards": sample_cards})),
+        ];
+        // Valid long CJK archetype (5 + 70 = 75 Unicode chars, 215 UTF-8 bytes > 200 bytes)
+        // plus valid deck:<id> with matching numeric deckIdNum must both succeed.
+        let long_cjk_key = format!("arch:{}", "炉".repeat(70));
+        assert!(long_cjk_key.len() > 200 && long_cjk_key.chars().count() == 75);
+        let valid_long_cjk_and_deck = serde_json::json!({
+            "schemaVersion": 1, "key": key, "format": 2, "rank": "diamond_to_legend",
+            "period": "current_patch", "dayKey": day, "updatedAt": now + 100,
+            "guides": [
+                {"sourceKey": long_cjk_key, "cards": [{"d": 131232, "m": 6.2, "ms": 900}]},
+                {"sourceKey": "deck:12345", "deckIdNum": 12345, "cards": [{"d": 131232, "m": 4.4, "ms": 400}]}
+            ]
+        })
+        .to_string();
+
+        let bad_count = bad_payloads.len();
+        let mut responses: Vec<&'static str> = bad_payloads
+            .iter()
+            .enumerate()
+            .map(|(i, p)| http_ok_json(p, Some(&format!("\"bad-{i}\""))))
+            .collect();
+        responses.push(http_ok_json(&valid_long_cjk_and_deck, Some("\"m-cjk-ok\"")));
+
+        let (base, _) = spawn_http_sequence(responses);
+        let expected_source = source_cache_key(&base);
+
+        // Seed valid SQLite row + meta with ETag `"m-good"`.
+        let good_guide = MulliganGuide {
+            source_key: "arch:Elemental Mage".into(),
+            deck_id_num: None,
+            archetype: Some("Elemental Mage".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 131232,
+                card_id: "TEST_131232".into(),
+                name: "测试卡".into(),
+                cost: 3,
+                mulligan_impact: Some(7.5),
+                mulligan_samples: 1200,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: None,
+                kept_samples: 0,
+            }],
+            fetched_at: now - 3600,
+        };
+        storage
+            .lock()
+            .unwrap()
+            .replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[good_guide],
+                Some(&expected_source),
+            )
+            .unwrap();
+        write_mulligan_meta(
+            &dir,
+            key,
+            &MulliganCacheMeta {
+                api_base_url: base.clone(),
+                etag: Some("\"m-good\"".into()),
+                updated_at: 1_700_000_000,
+                fetched_at: now - 3600,
+                day_key: day.clone(),
+                checked_day: day.clone(),
+                guide_count: 1,
+            },
+        )
+        .unwrap();
+
+        for idx in 0..bad_count {
+            let res = sync_mulligan_in_dir(
+                &dir,
+                &base,
+                2,
+                "diamond_to_legend",
+                true,
+                None,
+                &db,
+                &storage,
+                now + idx as i64,
+            )
+            .await;
+            assert!(!res.updated, "case {idx} must not overwrite cache: {res:?}");
+            let err = res.error.as_deref().unwrap_or("");
+            assert!(!err.is_empty(), "case {idx} must surface error");
+            for forbidden in [
+                DEFAULT_META_API_BASE_URL,
+                "data.hearthlens.cn",
+                "workers.dev",
+                "http://",
+                "https://",
+            ] {
+                assert!(!err.contains(forbidden), "leaked {forbidden}: {err}");
+            }
+            // Existing SQLite row, scope source stamp, and ETag must stay intact.
+            {
+                let st = storage.lock().unwrap();
+                let cached = st
+                    .get_mulligan_guide(
+                        "arch:Elemental Mage",
+                        2,
+                        "diamond_to_legend",
+                        "all",
+                        "ALL",
+                    )
+                    .unwrap()
+                    .expect("valid guide must survive corrupt 200");
+                assert_eq!(cached.cards[0].mulligan_impact, Some(7.5));
+                assert_eq!(
+                    st.get_mulligan_scope_source(2, "diamond_to_legend")
+                        .unwrap()
+                        .as_deref(),
+                    Some(expected_source.as_str())
+                );
+            }
+            let meta = read_mulligan_meta(&dir, key).unwrap();
+            assert_eq!(meta.etag.as_deref(), Some("\"m-good\""));
+        }
+
+        // Finally verify long CJK arch: (75 chars > 200 bytes) + matching numeric deckIdNum succeed.
+        let ok_res = sync_mulligan_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            true,
+            None,
+            &db,
+            &storage,
+            now + bad_count as i64,
+        )
+        .await;
+        assert!(ok_res.updated && ok_res.error.is_none(), "{ok_res:?}");
+        assert_eq!(ok_res.guide_count, 2);
+        {
+            let st = storage.lock().unwrap();
+            let cjk_guide = st
+                .get_mulligan_guide(&long_cjk_key, 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .expect("75-char CJK arch sourceKey must persist");
+            assert_eq!(cjk_guide.cards[0].mulligan_impact, Some(6.2));
+            let deck_guide = st
+                .get_mulligan_guide("deck:12345", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .expect("deck:12345 with matching deckIdNum must persist");
+            assert_eq!(deck_guide.deck_id_num.as_deref(), Some("12345"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_lookup_format_handles_casual_wild_and_overrides() {
+        // Casual mode (None) with a Wild deck resolves to Wild (1).
+        assert_eq!(resolve_lookup_format(None, Some(1)), 1);
+        // Casual mode (None) with a Standard deck resolves to Standard (2).
+        assert_eq!(resolve_lookup_format(None, Some(2)), 2);
+        // Explicit format overrides take precedence.
+        assert_eq!(resolve_lookup_format(Some(1), Some(2)), 1);
+        assert_eq!(resolve_lookup_format(Some(2), Some(1)), 2);
+        // Unknown/missing defaults safely to Standard (2).
+        assert_eq!(resolve_lookup_format(None, None), 2);
+    }
+
+    #[tokio::test]
+    async fn explicit_force_retry_recovers_missing_deck_slices_after_offline_bootstrap() {
+        let dir = test_cache_dir("mulligan-force-retry-recovery");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        let manifest_body = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "slices": [
+                {
+                    "key": "standard_d5l_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "diamond_to_legend", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s1",
+                    "path": "/v1/snapshots/standard_d5l_patch_decks.json"
+                },
+                {
+                    "key": "standard_all_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "all", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s2",
+                    "path": "/v1/snapshots/standard_all_patch_decks.json"
+                }
+            ],
+            "mulliganSlices": [{
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "guideCount": 1,
+                "updatedAt": 1_700_000_000_i64, "etag": "m1",
+                "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }]
+        })
+        .to_string();
+        let d5l_decks =
+            sample_decks_slice_named("standard_d5l_patch_decks", "diamond_to_legend", &day);
+        let all_decks = sample_decks_slice_named("standard_all_patch_decks", "all", &day);
+        let mulligan =
+            sample_mulligan_payload("standard_d5l_mulligan", 2, "diamond_to_legend", &day);
+        let bad_gateway =
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+        // Same mock origin: first 4 requests return 502 (outage), next 4 return 200 (recovery).
+        let (base, seen) = spawn_http_sequence(vec![
+            bad_gateway,
+            bad_gateway,
+            bad_gateway,
+            bad_gateway,
+            http_ok_json(&manifest_body, Some("\"manifest-v1\"")),
+            http_ok_json(&d5l_decks, Some("\"s1\"")),
+            http_ok_json(&all_decks, Some("\"s2\"")),
+            http_ok_json(&mulligan, Some("\"m1\"")),
+        ]);
+
+        // Phase 1: Outage during cold-start bootstrap records error + 5-minute cooldown.
+        let offline_res = bootstrap_mulligan_scope_gated_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            &db,
+            &storage,
+            now,
+        )
+        .await
+        .expect("first bootstrap runs");
+        assert!(offline_res.error.is_some(), "outage failure must surface error");
+        assert_eq!(seen.lock().unwrap().len(), 4);
+        assert!(!has_cached_deck_slices_for_format(&dir, &base, 2));
+        let scope_key = mulligan_scope_state_key(&dir, &base, 2, "diamond_to_legend");
+        assert!(
+            scope_snapshot(&scope_key).1.is_some(),
+            "scope error state must stay visible for retry button"
+        );
+        // Automatic retry on the SAME origin within 5-minute cooldown is suppressed.
+        assert!(bootstrap_mulligan_scope_gated_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            &db,
+            &storage,
+            now + 15,
+        )
+        .await
+        .is_none());
+        assert_eq!(seen.lock().unwrap().len(), 4);
+
+        // Phase 2: Same origin recovers within 5-minute cooldown; explicit force=true retry
+        // backfills missing deck slices + mulligan and clears the error state.
+        let (recovered, refreshed_decks) = sync_mulligan_for_scope_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            true,
+            &db,
+            &storage,
+            now + 20,
+        )
+        .await;
+        assert!(refreshed_decks, "force retry must backfill missing deck slices");
+        assert!(recovered.updated && recovered.error.is_none(), "{recovered:?}");
+        assert!(scope_snapshot(&scope_key).1.is_none());
+        assert_eq!(seen.lock().unwrap().len(), 8);
+        assert!(has_cached_deck_slices_for_format(&dir, &base, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mulligan_source_switch_isolates_sqlite_and_refetches_without_reusing_stale_304() {
+        let dir_a = test_cache_dir("mulligan-src-a");
+        let dir_b = test_cache_dir("mulligan-src-b");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let key = "standard_d5l_mulligan";
+        let db = tokio::sync::RwLock::new(test_card_db(&dir_a));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        let payload_a = sample_mulligan_payload(key, 2, "diamond_to_legend", &day);
+        let payload_b = payload_a.replace("\"m\":5.0", "\"m\":-2.5");
+        let (base_a, seen_a) = spawn_http_sequence(vec![
+            http_ok_json(&payload_a, Some("\"etag-a\"")),
+            http_ok_json(&payload_a, Some("\"etag-a\"")),
+        ]);
+        let (base_b, seen_b) =
+            spawn_http_sequence(vec![http_ok_json(&payload_b, Some("\"etag-b\""))]);
+
+        // 1. Sync from source A -> SQLite holds A (impact 5.0) and is stamped with A.
+        let r_a1 = sync_mulligan_in_dir(
+            &dir_a,
+            &base_a,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &storage,
+            now,
+        )
+        .await;
+        assert!(r_a1.updated && r_a1.error.is_none());
+        assert_eq!(
+            storage
+                .lock()
+                .unwrap()
+                .get_mulligan_scope_source(2, "diamond_to_legend")
+                .unwrap()
+                .as_deref(),
+            Some(source_cache_key(&base_a).as_str())
+        );
+
+        // 2. Switch to source B -> SQLite replaced with B (impact -2.5) and stamped with B.
+        let r_b = sync_mulligan_in_dir(
+            &dir_b,
+            &base_b,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &storage,
+            now + 10,
+        )
+        .await;
+        assert!(r_b.updated && r_b.error.is_none());
+        assert_eq!(seen_b.lock().unwrap().len(), 1);
+        assert_eq!(
+            storage
+                .lock()
+                .unwrap()
+                .get_mulligan_guide("arch:Elemental Mage", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .unwrap()
+                .cards[0]
+                .mulligan_impact,
+            Some(-2.5)
+        );
+        assert_eq!(
+            storage
+                .lock()
+                .unwrap()
+                .get_mulligan_scope_source(2, "diamond_to_legend")
+                .unwrap()
+                .as_deref(),
+            Some(source_cache_key(&base_b).as_str())
+        );
+
+        // 3. Switch back to source A: dir_a STILL has today's mulligan meta + ETag `"etag-a"`,
+        //    but SQLite currently belongs to B -> MUST refetch unconditionally (no If-None-Match)
+        //    and overwrite SQLite back to A's 5.0 row!
+        let r_a2 = sync_mulligan_in_dir(
+            &dir_a,
+            &base_a,
+            2,
+            "diamond_to_legend",
+            false,
+            None,
+            &db,
+            &storage,
+            now + 20,
+        )
+        .await;
+        assert!(r_a2.updated && !r_a2.not_modified && r_a2.error.is_none(), "{r_a2:?}");
+        {
+            let reqs = seen_a.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(
+                !reqs[1].contains("if-none-match"),
+                "must not send If-None-Match when SQLite rows belong to another source: {}",
+                reqs[1]
+            );
+        }
+        assert_eq!(
+            storage
+                .lock()
+                .unwrap()
+                .get_mulligan_guide("arch:Elemental Mage", 2, "diamond_to_legend", "all", "ALL")
+                .unwrap()
+                .unwrap()
+                .cards[0]
+                .mulligan_impact,
+            Some(5.0)
+        );
+        assert_eq!(
+            storage
+                .lock()
+                .unwrap()
+                .get_mulligan_scope_source(2, "diamond_to_legend")
+                .unwrap()
+                .as_deref(),
+            Some(source_cache_key(&base_a).as_str())
+        );
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    fn make_warrior_deck(
+        id: &str,
+        deck_code: &str,
+        hsguru_deck_id: Option<&str>,
+        hsguru_archetype: Option<&str>,
+    ) -> Deck {
+        let cards: Vec<DeckCardEntry> = (1..=15)
+            .map(|i| DeckCardEntry {
+                dbf_id: 2000 + i,
+                count: 2,
+                sideboard_owner: None,
+            })
+            .collect();
+        Deck {
+            id: id.into(),
+            name: "混编战".into(),
+            hero_class: "WARRIOR".into(),
+            format: 2,
+            deck_code: deck_code.into(),
+            cards,
+            created_at: 100,
+            updated_at: 100,
+            hsguru_deck_id: hsguru_deck_id.map(str::to_string),
+            hsguru_archetype: hsguru_archetype.map(str::to_string),
+        }
+    }
+
+    fn make_warrior_meta_item(
+        deck_code: &str,
+        deck_id: Option<&str>,
+        archetype: &str,
+        overlap_cards: u32,
+        games: u32,
+    ) -> MetaDeckItem {
+        let mut cards = Vec::new();
+        let mut remaining = overlap_cards;
+        for i in 1..=15u32 {
+            if remaining == 0 {
+                break;
+            }
+            let take = remaining.min(2);
+            remaining -= take;
+            cards.push(ResolvedDeckCard {
+                is_coin: false,
+                dbf_id: 2000 + i,
+                card_id: format!("W_{i}"),
+                name: format!("Warrior Card {i}"),
+                cost: 2,
+                rarity: "COMMON".into(),
+                card_class: "WARRIOR".into(),
+                count: take,
+                remaining: take as i32,
+                generated: false,
+                text: String::new(),
+                attack: None,
+                health: None,
+                spell_school: None,
+                races: Vec::new(),
+                mechanics: Vec::new(),
+            });
+        }
+        MetaDeckItem {
+            id: deck_code.into(),
+            deck_code: deck_code.into(),
+            name_zh: archetype.into(),
+            raw_name: archetype.into(),
+            hero_class: "WARRIOR".into(),
+            format: 2,
+            winrate: Some(54.0),
+            games: Some(games),
+            avg_turns: Some(8.0),
+            dust_cost: 4800,
+            deck_url: deck_id.map(|id| format!("https://www.hsguru.com/deck/{id}")),
+            hsguru_deck_id: deck_id.map(str::to_string),
+            hsguru_archetype: Some(archetype.into()),
+            total_cards: 30,
+            mana_curve: [0; 8],
+            cards,
+            sideboards: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn is_generic_class_archetype_distinguishes_bare_classes_from_specific_archetypes() {
+        for generic in [
+            "warrior",
+            "Warrior",
+            "  WARRIOR  ",
+            "mage",
+            "Druid",
+            "HUNTER",
+            "paladin",
+            "priest",
+            "rogue",
+            "shaman",
+            "warlock",
+            "Demon Hunter",
+            "  demon   hunter ",
+            "Death Knight",
+            "DEATH KNIGHT",
+            "dh",
+            "DH",
+            "dk",
+            "DK",
+        ] {
+            assert!(
+                is_generic_class_archetype(generic),
+                "expected generic class archetype: {generic:?}"
+            );
+        }
+        for specific in [
+            "Hybrid Warrior",
+            "Control Warrior",
+            "Aggro DH",
+            "Blood DK",
+            "Elemental Mage",
+            "Chef Druid",
+            "Frost Death Knight",
+            "Cliff Dive Demon Hunter",
+            "",
+            "   ",
+        ] {
+            assert!(
+                !is_generic_class_archetype(specific),
+                "must NOT treat specific archetype as generic: {specific:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn match_deck_to_items_deprioritizes_generic_class_even_on_higher_overlap_or_exact_code() {
+        let local = make_warrior_deck("w-1", "AAE_LOCAL_HYBRID", None, None);
+        let generic_29 = make_warrior_meta_item("AAE_GEN_29", Some("43876972"), "Warrior", 29, 523);
+        let hybrid_28 =
+            make_warrior_meta_item("AAE_HYB_28", Some("44001122"), "Hybrid Warrior", 28, 5358);
+        let control_28 =
+            make_warrior_meta_item("AAE_CTL_28", Some("44009999"), "Control Warrior", 28, 900);
+
+        // 28/30 specific Hybrid Warrior strictly beats 29/30 generic Warrior;
+        // on equal 28/30 overlap, higher games (5358 > 900) wins.
+        let matched = match_deck_to_items(&local, [&generic_29, &control_28, &hybrid_28]);
+        assert_eq!(matched.1.as_deref(), Some("Hybrid Warrior"));
+        assert_eq!(matched.0.as_deref(), Some("44001122"));
+
+        // Exact deck_code hit on generic "Warrior" still upgrades archetype to 28/30 "Hybrid Warrior"
+        // while keeping the exact deck_id if available.
+        let exact_generic =
+            make_warrior_meta_item("AAE_LOCAL_HYBRID", Some("43876972"), "Warrior", 30, 523);
+        let matched_exact = match_deck_to_items(&local, [&exact_generic, &hybrid_28]);
+        assert_eq!(matched_exact.0.as_deref(), Some("43876972"));
+        assert_eq!(matched_exact.1.as_deref(), Some("Hybrid Warrior"));
+
+        // When no >=22/30 specific archetype exists in the pool, fall back to generic Warrior.
+        let matched_fallback = match_deck_to_items(&local, [&generic_29]);
+        assert_eq!(matched_fallback.0.as_deref(), Some("43876972"));
+        assert_eq!(matched_fallback.1.as_deref(), Some("Warrior"));
+    }
+
+    #[test]
+    fn mulligan_candidate_fallback_heals_generic_warrior_binding_to_hybrid_warrior() {
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let deck = make_warrior_deck(
+            "d-hybrid-war",
+            "AAE_LOCAL_HYBRID",
+            Some("43876972"),
+            Some("Warrior"),
+        );
+        storage.lock().unwrap().upsert_deck(&deck).unwrap();
+
+        let hybrid_guide = MulliganGuide {
+            source_key: "arch:Hybrid Warrior".into(),
+            deck_id_num: None,
+            archetype: Some("Hybrid Warrior".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats?archetype=Hybrid+Warrior".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 2001,
+                card_id: "W_1".into(),
+                name: "核心起手牌".into(),
+                cost: 2,
+                mulligan_impact: Some(4.8),
+                mulligan_samples: 3200,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: Some(5.1),
+                kept_samples: 2400,
+            }],
+            fetched_at: 1_700_000_000,
+        };
+        storage
+            .lock()
+            .unwrap()
+            .replace_mulligan_guides_for_scope(2, "diamond_to_legend", &[hybrid_guide])
+            .unwrap();
+
+        let generic_29 = make_warrior_meta_item("AAE_GEN_29", Some("43876972"), "Warrior", 29, 523);
+        let hybrid_28 =
+            make_warrior_meta_item("AAE_HYB_28", Some("44001122"), "Hybrid Warrior", 28, 5358);
+        let control_26 =
+            make_warrior_meta_item("AAE_CTL_26", Some("44009999"), "Control Warrior", 26, 900);
+
+        // Fast path skips bare class name "Warrior" and checks only deck:43876972 -> miss.
+        let primary = primary_bound_mulligan_keys(
+            deck.hsguru_deck_id.as_deref(),
+            deck.hsguru_archetype.as_deref(),
+        );
+        assert_eq!(primary, vec!["deck:43876972"]);
+        {
+            let st = storage.lock().unwrap();
+            assert!(st
+                .find_best_mulligan_guide(&primary, 2, "diamond_to_legend", "first", "MAGE")
+                .unwrap()
+                .0
+                .is_none());
+        }
+
+        // Candidate chain puts specific >=22/30 archetypes strictly ahead of generic "Warrior".
+        let candidates = build_mulligan_candidate_keys(
+            &deck,
+            deck.hsguru_deck_id.as_deref(),
+            deck.hsguru_archetype.as_deref(),
+            [&generic_29, &control_26, &hybrid_28],
+        );
+        assert_eq!(
+            candidates,
+            vec![
+                "deck:43876972",
+                "arch:Hybrid Warrior",
+                "arch:Control Warrior",
+                "arch:Warrior",
+            ]
+        );
+
+        let pool = vec![generic_29, control_26, hybrid_28];
+        let game_state = std::sync::Mutex::new(crate::game_state::GameState::default());
+        game_state.lock().unwrap().set_active_deck(Some(deck.clone()));
+
+        let resolved = resolve_deck_mulligan_from_pool_and_persist(
+            &deck,
+            2,
+            "diamond_to_legend",
+            "first",
+            "MAGE",
+            false,
+            &pool,
+            &storage,
+            Some(&game_state),
+        )
+        .unwrap();
+        let guide = resolved.guide.expect("must hit arch:Hybrid Warrior via candidate chain");
+        assert_eq!(guide.source_key, "arch:Hybrid Warrior");
+        assert_eq!(
+            resolved.linked_source_key.as_deref(),
+            Some("arch:Hybrid Warrior")
+        );
+        assert!(resolved.persisted_updated);
+
+        // Persisted deck binding AND in-memory active_deck are auto-healed so future lookups hit 0ms.
+        let saved = storage.lock().unwrap().get_deck(&deck.id).unwrap().unwrap();
+        assert_eq!(saved.hsguru_archetype.as_deref(), Some("Hybrid Warrior"));
+        assert_eq!(saved.hsguru_deck_id.as_deref(), Some("43876972"));
+        assert_eq!(
+            game_state
+                .lock()
+                .unwrap()
+                .active_deck
+                .as_ref()
+                .and_then(|d| d.hsguru_archetype.as_deref()),
+            Some("Hybrid Warrior")
+        );
+        let next_primary = primary_bound_mulligan_keys(
+            saved.hsguru_deck_id.as_deref(),
+            saved.hsguru_archetype.as_deref(),
+        );
+        assert_eq!(next_primary, vec!["deck:43876972", "arch:Hybrid Warrior"]);
+        let fast_hit = storage
+            .lock()
+            .unwrap()
+            .find_best_mulligan_guide(&next_primary, 2, "diamond_to_legend", "first", "MAGE")
+            .unwrap()
+            .0
+            .expect("healed binding must hit on 0ms fast path");
+        assert_eq!(fast_hit.source_key, "arch:Hybrid Warrior");
+    }
+
+    #[test]
+    fn mulligan_candidate_fallback_preserves_existing_specific_archetype_binding() {
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+        let deck = make_warrior_deck(
+            "d-control-war",
+            "AAE_LOCAL_CTL",
+            Some("5555"),
+            Some("Control Warrior"),
+        );
+        storage.lock().unwrap().upsert_deck(&deck).unwrap();
+
+        let hybrid_guide = MulliganGuide {
+            source_key: "arch:Hybrid Warrior".into(),
+            deck_id_num: None,
+            archetype: Some("Hybrid Warrior".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats?archetype=Hybrid+Warrior".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 2001,
+                card_id: "W_1".into(),
+                name: "核心起手牌".into(),
+                cost: 2,
+                mulligan_impact: Some(4.8),
+                mulligan_samples: 3200,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: None,
+                kept_samples: 0,
+            }],
+            fetched_at: 1_700_000_000,
+        };
+        storage
+            .lock()
+            .unwrap()
+            .replace_mulligan_guides_for_scope(2, "diamond_to_legend", &[hybrid_guide])
+            .unwrap();
+
+        let hybrid_28 =
+            make_warrior_meta_item("AAE_HYB_28", Some("44001122"), "Hybrid Warrior", 28, 5358);
+        let pool = vec![hybrid_28];
+        let game_state = std::sync::Mutex::new(crate::game_state::GameState::default());
+        game_state.lock().unwrap().set_active_deck(Some(deck.clone()));
+
+        let resolved = resolve_deck_mulligan_from_pool_and_persist(
+            &deck,
+            2,
+            "diamond_to_legend",
+            "all",
+            "ALL",
+            false,
+            &pool,
+            &storage,
+            Some(&game_state),
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.guide.as_ref().map(|g| g.source_key.as_str()),
+            Some("arch:Hybrid Warrior")
+        );
+        assert!(!resolved.persisted_updated);
+        // Original specific non-generic binding must NOT be overwritten in SQLite or memory.
+        let saved = storage.lock().unwrap().get_deck(&deck.id).unwrap().unwrap();
+        assert_eq!(saved.hsguru_archetype.as_deref(), Some("Control Warrior"));
+        assert_eq!(saved.hsguru_deck_id.as_deref(), Some("5555"));
+        assert_eq!(
+            game_state
+                .lock()
+                .unwrap()
+                .active_deck
+                .as_ref()
+                .and_then(|d| d.hsguru_archetype.as_deref()),
+            Some("Control Warrior")
+        );
+    }
+
+    #[test]
+    fn empty_binding_first_guess_miss_heals_to_matched_guide_and_syncs_memory() {
+        let hybrid_guide = MulliganGuide {
+            source_key: "arch:Hybrid Warrior".into(),
+            deck_id_num: None,
+            archetype: Some("Hybrid Warrior".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats?archetype=Hybrid+Warrior".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 2001,
+                card_id: "W_1".into(),
+                name: "核心起手牌".into(),
+                cost: 2,
+                mulligan_impact: Some(4.8),
+                mulligan_samples: 3200,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: Some(5.1),
+                kept_samples: 2400,
+            }],
+            fetched_at: 1_700_000_000,
+        };
+
+        // Case 1: Empty initial binding. First guess is 29/30 Control Warrior (ID 5555, no guide),
+        // fallback hits 28/30 Hybrid Warrior (has guide). Must persist arch:Hybrid Warrior ONCE,
+        // NOT attach Control Warrior's 5555 deck_id, and sync both SQLite and active_deck!
+        {
+            let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+            let deck = make_warrior_deck("d-empty-fallback", "AAE_EMPTY_1", None, None);
+            storage.lock().unwrap().upsert_deck(&deck).unwrap();
+            storage
+                .lock()
+                .unwrap()
+                .replace_mulligan_guides_for_scope(
+                    2,
+                    "diamond_to_legend",
+                    std::slice::from_ref(&hybrid_guide),
+                )
+                .unwrap();
+
+            let control_29 =
+                make_warrior_meta_item("AAE_CTL_29", Some("5555"), "Control Warrior", 29, 900);
+            let hybrid_28 =
+                make_warrior_meta_item("AAE_HYB_28", Some("44001122"), "Hybrid Warrior", 28, 5358);
+            let pool = vec![control_29, hybrid_28];
+            let game_state = std::sync::Mutex::new(crate::game_state::GameState::default());
+            game_state.lock().unwrap().set_active_deck(Some(deck.clone()));
+
+            let resolved = resolve_deck_mulligan_from_pool_and_persist(
+                &deck,
+                2,
+                "diamond_to_legend",
+                "first",
+                "MAGE",
+                false,
+                &pool,
+                &storage,
+                Some(&game_state),
+            )
+            .unwrap();
+            assert_eq!(
+                resolved.guide.as_ref().map(|g| g.source_key.as_str()),
+                Some("arch:Hybrid Warrior")
+            );
+            assert_eq!(
+                resolved.linked_source_key.as_deref(),
+                Some("arch:Hybrid Warrior")
+            );
+            assert!(resolved.persisted_updated);
+
+            let saved = storage.lock().unwrap().get_deck(&deck.id).unwrap().unwrap();
+            assert_eq!(saved.hsguru_archetype.as_deref(), Some("Hybrid Warrior"));
+            assert_eq!(
+                saved.hsguru_deck_id, None,
+                "must not attach Control Warrior's deck_id to Hybrid Warrior"
+            );
+            let active = game_state.lock().unwrap().active_deck.clone().unwrap();
+            assert_eq!(active.hsguru_archetype.as_deref(), Some("Hybrid Warrior"));
+            assert_eq!(active.hsguru_deck_id, None);
+        }
+
+        // Case 2: Empty initial binding where first guess (Hybrid Warrior, ID 44001122) hits immediately.
+        // Both SQLite and in-memory active_deck must be synced with deck_id + archetype!
+        {
+            let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+            let deck = make_warrior_deck("d-empty-direct", "AAE_EMPTY_2", None, None);
+            storage.lock().unwrap().upsert_deck(&deck).unwrap();
+            storage
+                .lock()
+                .unwrap()
+                .replace_mulligan_guides_for_scope(2, "diamond_to_legend", &[hybrid_guide])
+                .unwrap();
+
+            let hybrid_29 =
+                make_warrior_meta_item("AAE_HYB_29", Some("44001122"), "Hybrid Warrior", 29, 5358);
+            let pool = vec![hybrid_29];
+            let game_state = std::sync::Mutex::new(crate::game_state::GameState::default());
+            game_state.lock().unwrap().set_active_deck(Some(deck.clone()));
+
+            let resolved = resolve_deck_mulligan_from_pool_and_persist(
+                &deck,
+                2,
+                "diamond_to_legend",
+                "all",
+                "ALL",
+                false,
+                &pool,
+                &storage,
+                Some(&game_state),
+            )
+            .unwrap();
+            assert_eq!(
+                resolved.guide.as_ref().map(|g| g.source_key.as_str()),
+                Some("arch:Hybrid Warrior")
+            );
+            assert!(resolved.persisted_updated);
+
+            let saved = storage.lock().unwrap().get_deck(&deck.id).unwrap().unwrap();
+            assert_eq!(saved.hsguru_archetype.as_deref(), Some("Hybrid Warrior"));
+            assert_eq!(saved.hsguru_deck_id.as_deref(), Some("44001122"));
+            let active = game_state.lock().unwrap().active_deck.clone().unwrap();
+            assert_eq!(active.hsguru_archetype.as_deref(), Some("Hybrid Warrior"));
+            assert_eq!(active.hsguru_deck_id.as_deref(), Some("44001122"));
+        }
+    }
+
+    #[tokio::test]
+    async fn generic_binding_without_local_deck_slices_triggers_bootstrap_and_self_heals() {
+        let dir = test_cache_dir("mulligan-generic-bootstrap");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T10:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let day = logical_day_key(now);
+        let db = tokio::sync::RwLock::new(test_card_db(&dir));
+        let storage = std::sync::Mutex::new(crate::storage::Storage::open_in_memory().unwrap());
+
+        let warrior_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![7],
+            cards: (1..=15)
+                .map(|i| DeckCardEntry {
+                    dbf_id: 2000 + i,
+                    count: 2,
+                    sideboard_owner: None,
+                })
+                .collect(),
+        });
+        let make_slice = |slice_key: &str, rank: &str| {
+            serde_json::json!({
+                "schemaVersion": 1,
+                "kind": "decks",
+                "key": slice_key,
+                "format": 2,
+                "rank": rank,
+                "period": "current_patch",
+                "sourceUrl": "https://www.hsguru.com/decks?format=2",
+                "dayKey": day,
+                "updatedAt": 1_700_000_000_i64,
+                "items": [{
+                    "deckCode": warrior_code,
+                    "rawName": "Hybrid Warrior",
+                    "heroClass": "WARRIOR",
+                    "winrate": 56.2,
+                    "games": 5358,
+                    "avgTurns": 8.0,
+                    "dustCost": 5200,
+                    "deckUrl": "https://www.hsguru.com/deck/44001122",
+                    "hsguruDeckId": "44001122",
+                    "hsguruArchetype": "Hybrid Warrior"
+                }]
+            })
+            .to_string()
+        };
+        let manifest_body = serde_json::json!({
+            "schemaVersion": 1,
+            "source": "hsguru",
+            "dayKey": day,
+            "updatedAt": 1_700_000_000_i64,
+            "slices": [
+                {
+                    "key": "standard_d5l_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "diamond_to_legend", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s1",
+                    "path": "/v1/snapshots/standard_d5l_patch_decks.json"
+                },
+                {
+                    "key": "standard_all_patch_decks", "kind": "decks", "format": 2,
+                    "rank": "all", "period": "current_patch", "count": 1,
+                    "updatedAt": 1_700_000_000_i64, "etag": "s2",
+                    "path": "/v1/snapshots/standard_all_patch_decks.json"
+                }
+            ],
+            "mulliganSlices": [{
+                "key": "standard_d5l_mulligan", "format": 2, "rank": "diamond_to_legend",
+                "period": "current_patch", "guideCount": 1,
+                "updatedAt": 1_700_000_000_i64, "etag": "\"m1\"",
+                "path": "/v1/mulligan/standard_d5l_mulligan.json"
+            }]
+        })
+        .to_string();
+        let d5l_decks = make_slice("standard_d5l_patch_decks", "diamond_to_legend");
+        let all_decks = make_slice("standard_all_patch_decks", "all");
+        let (base, seen) = spawn_http_sequence(vec![
+            http_ok_json(&manifest_body, Some("\"manifest-v1\"")),
+            http_ok_json(&d5l_decks, Some("\"s1\"")),
+            http_ok_json(&all_decks, Some("\"s2\"")),
+        ]);
+
+        // Seed today's ALREADY FRESH mulligan cache in SQLite + meta (with arch:Hybrid Warrior),
+        // while local meta_cloud has NO Standard deck slices yet.
+        let hybrid_guide = MulliganGuide {
+            source_key: "arch:Hybrid Warrior".into(),
+            deck_id_num: None,
+            archetype: Some("Hybrid Warrior".into()),
+            format: 2,
+            rank_bracket: "diamond_to_legend".into(),
+            coin_mode: "all".into(),
+            opponent_class: "ALL".into(),
+            source_url: "https://www.hsguru.com/card-stats?archetype=Hybrid+Warrior".into(),
+            cards: vec![MulliganCardStat {
+                dbf_id: 2001,
+                card_id: "W_1".into(),
+                name: "核心起手牌".into(),
+                cost: 2,
+                mulligan_impact: Some(4.8),
+                mulligan_samples: 3200,
+                drawn_impact: None,
+                drawn_samples: 0,
+                not_drawn_impact: None,
+                not_drawn_samples: 0,
+                kept_impact: None,
+                kept_samples: 0,
+            }],
+            fetched_at: now,
+        };
+        storage
+            .lock()
+            .unwrap()
+            .replace_mulligan_guides_for_scope_with_source(
+                2,
+                "diamond_to_legend",
+                &[hybrid_guide],
+                Some(&source_cache_key(&base)),
+            )
+            .unwrap();
+        write_mulligan_meta(
+            &dir,
+            "standard_d5l_mulligan",
+            &MulliganCacheMeta {
+                api_base_url: base.clone(),
+                etag: Some("\"m1\"".into()),
+                updated_at: 1_700_000_000,
+                fetched_at: now,
+                day_key: day.clone(),
+                checked_day: day.clone(),
+                guide_count: 1,
+            },
+        )
+        .unwrap();
+
+        let deck_with_id = make_warrior_deck(
+            "d-gen-with-id",
+            &warrior_code,
+            Some("43876972"),
+            Some("Warrior"),
+        );
+        let deck_without_id =
+            make_warrior_deck("d-gen-no-id", &warrior_code, None, Some("Warrior"));
+        {
+            let st = storage.lock().unwrap();
+            st.upsert_deck(&deck_with_id).unwrap();
+            st.upsert_deck(&deck_without_id).unwrap();
+        }
+        assert!(!has_cached_deck_slices_for_format(&dir, &base, 2));
+
+        // Before bootstrap: both generic-bound decks miss with empty pool, and
+        // should_trigger_mulligan_bootstrap MUST return true for BOTH (with or without old deck_id)!
+        for deck in [&deck_with_id, &deck_without_id] {
+            let before = resolve_deck_mulligan_from_pool_and_persist(
+                deck,
+                2,
+                "diamond_to_legend",
+                "first",
+                "MAGE",
+                false,
+                &[],
+                &storage,
+                None,
+            )
+            .unwrap();
+            assert!(before.guide.is_none());
+            assert!(
+                should_trigger_mulligan_bootstrap(
+                    before.guide.is_some(),
+                    deck.hsguru_archetype.as_deref(),
+                    &before.source_keys,
+                    has_cached_deck_slices_for_format(&dir, &base, 2),
+                ),
+                "generic binding {} must trigger bootstrap when local deck slices are missing",
+                deck.id
+            );
+        }
+        // Negative checks for should_trigger_mulligan_bootstrap:
+        assert!(!should_trigger_mulligan_bootstrap(
+            true,
+            Some("Warrior"),
+            &["arch:Warrior".into()],
+            false
+        ));
+        assert!(!should_trigger_mulligan_bootstrap(
+            false,
+            Some("Warrior"),
+            &["arch:Warrior".into()],
+            true
+        ));
+        assert!(!should_trigger_mulligan_bootstrap(
+            false,
+            Some("Control Warrior"),
+            &["arch:Control Warrior".into()],
+            false
+        ));
+
+        // Run bootstrap: fetches manifest + 2 deck slices (mulligan already fresh -> 0 extra mulligan HTTP).
+        let boot_res = bootstrap_mulligan_scope_gated_in_dir(
+            &dir,
+            &base,
+            2,
+            "diamond_to_legend",
+            &db,
+            &storage,
+            now,
+        )
+        .await
+        .expect("bootstrap must run");
+        assert!(boot_res.not_modified && boot_res.error.is_none(), "{boot_res:?}");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert!(has_cached_deck_slices_for_format(&dir, &base, 2));
+
+        // Re-lookup with freshly cached deck slices: both decks hit arch:Hybrid Warrior & self-heal!
+        let pool = cached_deck_items_async(&dir, 2, &db).await;
+        for deck in [&deck_with_id, &deck_without_id] {
+            let after = resolve_deck_mulligan_from_pool_and_persist(
+                deck,
+                2,
+                "diamond_to_legend",
+                "first",
+                "MAGE",
+                false,
+                &pool,
+                &storage,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                after.guide.as_ref().map(|g| g.source_key.as_str()),
+                Some("arch:Hybrid Warrior")
+            );
+            assert_eq!(
+                after.linked_source_key.as_deref(),
+                Some("arch:Hybrid Warrior")
+            );
+            assert!(after.persisted_updated);
+            let saved = storage.lock().unwrap().get_deck(&deck.id).unwrap().unwrap();
+            assert_eq!(saved.hsguru_archetype.as_deref(), Some("Hybrid Warrior"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn http_get_mulligan_and_conditional_retry_once_on_transient_timeout_or_disconnect() {
+        let fast_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(180))
+            .connect_timeout(Duration::from_millis(180))
+            .build()
+            .unwrap();
+
+        // 1. http_get_mulligan: 1st request times out, silent retry succeeds with 200 OK.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let seen_clone = seen.clone();
+            let body = r#"{"ok":true}"#;
+            let ok_resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"retry-m1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let server = std::thread::spawn(move || {
+                // Attempt 1: accept and stall longer than client's 180ms timeout.
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    seen_clone
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                    std::thread::sleep(Duration::from_millis(320));
+                    drop(stream);
+                }
+                // Attempt 2: return 200 OK immediately.
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    seen_clone
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                    let _ = stream.write_all(ok_resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+
+            let outcome = http_get_mulligan(
+                &fast_client,
+                &format!("http://{addr}/v1/mulligan/standard_d5l_mulligan.json"),
+                Some("\"prev-tag\""),
+            )
+            .await
+            .expect("transient timeout must silently retry once and succeed");
+            match outcome {
+                MulliganHttpOutcome::Modified { body: got, etag } => {
+                    assert_eq!(got, body);
+                    assert_eq!(etag.as_deref(), Some("\"retry-m1\""));
+                }
+                other => panic!("expected Modified after retry, got {other:?}"),
+            }
+            let _ = server.join();
+            let reqs = seen.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(reqs[0].contains("if-none-match: \"prev-tag\""));
+            assert!(reqs[1].contains("if-none-match: \"prev-tag\""));
+        }
+
+        // 2. http_get_conditional: 1st request drops TCP immediately after accept, silent retry succeeds.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let seen_clone = seen.clone();
+            let body = r#"{"schemaVersion":1}"#;
+            let ok_resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"retry-c1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let server = std::thread::spawn(move || {
+                // Attempt 1: accept and drop immediately (simulating transient mid-flight disconnect).
+                if let Ok((stream, _)) = listener.accept() {
+                    seen_clone.lock().unwrap().push("dropped".to_string());
+                    drop(stream);
+                }
+                // Attempt 2: respond 200 OK.
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    seen_clone
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                    let _ = stream.write_all(ok_resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+
+            let outcome = http_get_conditional(
+                &fast_client,
+                &format!("http://{addr}/v1/manifest.json"),
+                Some("\"prev-manifest\""),
+            )
+            .await
+            .expect("transient disconnect must silently retry once and succeed");
+            match outcome {
+                HttpBodyOutcome::Modified { body: got, etag } => {
+                    assert_eq!(got, body);
+                    assert_eq!(etag.as_deref(), Some("\"retry-c1\""));
+                }
+                other => panic!("expected Modified after retry, got {other:?}"),
+            }
+            let _ = server.join();
+            let reqs = seen.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(reqs[1].contains("if-none-match: \"prev-manifest\""));
+        }
+
+        // 3. Non-transient HTTP 502 must NOT trigger a retry.
+        {
+            let (base, seen) = spawn_http_sequence(vec![
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ]);
+            let err = http_get_mulligan(
+                &fast_client,
+                &format!("{base}/v1/mulligan/standard_d5l_mulligan.json"),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains("HTTP 502"), "{err}");
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn mulligan_sync_warn_log_and_client_pool_config_are_sanitized() {
+        assert_eq!(META_HTTP_CONNECT_TIMEOUT_SECS, 8);
+        assert_eq!(META_HTTP_TIMEOUT_SECS, 15);
+        assert_eq!(META_HTTP_RETRY_BACKOFF_MS, 300);
+        // Repeated build_http_client() calls succeed from the shared OnceLock pool.
+        assert!(build_http_client().is_ok());
+        assert!(build_http_client().is_ok());
+
+        let raw_err = format!(
+            "connect failed for {}/v1/mulligan/standard_d5l_mulligan.json and https://hearthlens-data.example.workers.dev and https://custom-meta.example.org:8443/path and http://127.0.0.1:8787",
+            DEFAULT_META_API_BASE_URL
+        );
+        let warn_line = format_mulligan_sync_warn_log("standard_d5l_mulligan", &raw_err);
+        assert!(warn_line.starts_with("sync standard_d5l_mulligan failed: "), "{warn_line}");
+        for forbidden in [
+            DEFAULT_META_API_BASE_URL,
+            "data.hearthlens.cn",
+            "workers.dev",
+            "hearthlens-data",
+            "custom-meta.example.org",
+            "127.0.0.1",
+            "https://",
+            "http://",
+        ] {
+            assert!(
+                !warn_line.to_ascii_lowercase().contains(&forbidden.to_ascii_lowercase()),
+                "warn log leaked {forbidden}: {warn_line}"
+            );
+        }
     }
 
 }

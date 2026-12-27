@@ -1,12 +1,15 @@
 use super::capture::CaptureSchedule;
 use crate::card_db::CardDb;
 use crate::deck_code::decode_deck_string;
-use crate::deck_support::resolve_deck_hero_class;
+use crate::deck_support::{
+    is_neutral_or_empty_class, normalize_hero_class, resolve_deck_hero_class,
+};
 use crate::log_watcher;
 use crate::log_watcher::{
     find_latest_session_dir, DecksLogEntry, DecksLogTailer, LoadingScreenTailer, PowerLogTailer,
 };
 use crate::models::Deck;
+use crate::storage::{compute_deck_signature, Storage};
 use crate::parser::{parse_log_timestamp_secs, parse_power_line, PowerEvent};
 use crate::pending::{flush_pending_matches, submit_match};
 use crate::recording_session::finalize_active_recording;
@@ -241,6 +244,100 @@ fn process_log_line(
     true
 }
 
+/// Merge Decks.log entries into storage, preserving valid existing hero classes when the
+/// current card DB is incomplete (e.g. startup `builtin-seed`) and cannot resolve them.
+/// Returns `(any_saved, selected_deck_id)`.
+fn merge_decks_from_log(
+    entries: Vec<DecksLogEntry>,
+    existing: &mut Vec<Deck>,
+    storage: &Storage,
+    card_db: &CardDb,
+    now: i64,
+) -> (bool, Option<String>) {
+    let mut any_saved = false;
+    let mut selected_id = None;
+
+    for entry in entries {
+        let Ok(decoded) = decode_deck_string(&entry.deck_code) else {
+            continue;
+        };
+        let hero_dbf_id = decoded.heroes.first().copied().unwrap_or(637);
+        // `resolve_deck_hero_class` itself guards against voting on the incomplete
+        // `builtin-seed` card DB: direct hero resolution first, otherwise NEUTRAL.
+        let mut hero_class = resolve_deck_hero_class(hero_dbf_id, &decoded.cards, card_db);
+
+        // Deduplicate by Blizzard Deck ID first, then by exact deck_code
+        let deterministic_id = entry.hs_deck_id.as_ref().map(|hid| format!("hs-{}", hid));
+        let matched_existing = if let Some(ref did) = deterministic_id {
+            existing.iter().find(|d| &d.id == did)
+        } else {
+            None
+        }
+        .or_else(|| existing.iter().find(|d| d.deck_code == entry.deck_code));
+
+        let (id, created_at, hsguru_deck_id, hsguru_archetype) = if let Some(old) = matched_existing {
+            let resolved_neutral = is_neutral_or_empty_class(&hero_class);
+            let old_valid = !is_neutral_or_empty_class(&old.hero_class);
+            // Anti-degradation: never overwrite a valid existing class with NEUTRAL/empty.
+            if resolved_neutral && old_valid {
+                if let Some(normalized) = normalize_hero_class(&old.hero_class) {
+                    hero_class = normalized;
+                }
+            }
+            // Healing a previously NEUTRAL deck changes its signature only because the class
+            // was wrong; inherit existing HSGuru bindings only when the format and full card
+            // list (including sideboard) still match the stored build.
+            let build_matches = compute_deck_signature(&hero_class, old.format, &old.cards)
+                == compute_deck_signature(&hero_class, decoded.format, &decoded.cards);
+            let inherited_binding = !resolved_neutral
+                && !old_valid
+                && build_matches
+                && !(old.hsguru_deck_id.is_none() && old.hsguru_archetype.is_none());
+            let (did, arch) = if inherited_binding {
+                (old.hsguru_deck_id.clone(), old.hsguru_archetype.clone())
+            } else {
+                (None, None)
+            };
+            (old.id.clone(), old.created_at, did, arch)
+        } else {
+            (
+                deterministic_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                now,
+                None,
+                None,
+            )
+        };
+
+        let deck = Deck {
+            id,
+            name: entry.name,
+            hero_class,
+            format: decoded.format,
+            deck_code: entry.deck_code,
+            cards: decoded.cards,
+            created_at,
+            updated_at: now,
+            hsguru_deck_id,
+            hsguru_archetype,
+        };
+
+        if storage.upsert_deck(&deck).is_ok() {
+            any_saved = true;
+            let saved_deck = storage.get_deck(&deck.id).ok().flatten().unwrap_or(deck);
+            if let Some(pos) = existing.iter().position(|d| d.id == saved_deck.id) {
+                existing[pos] = saved_deck.clone();
+            } else {
+                existing.push(saved_deck.clone());
+            }
+            if entry.is_selected && entry.is_live_event {
+                selected_id = Some(saved_deck.id);
+            }
+        }
+    }
+
+    (any_saved, selected_id)
+}
+
 fn sync_decks_from_log(
     entries: Vec<DecksLogEntry>,
     state: &AppState,
@@ -255,65 +352,12 @@ fn sync_decks_from_log(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let mut any_saved = false;
-    let mut selected_id = None;
-
-    let refreshed_decks = {
+    let (any_saved, selected_id, refreshed_decks) = {
         let storage = state.storage.lock().unwrap();
         let mut existing = storage.list_decks().unwrap_or_default();
-
-        for entry in entries {
-            let Ok(decoded) = decode_deck_string(&entry.deck_code) else {
-                continue;
-            };
-            let hero_dbf_id = decoded.heroes.first().copied().unwrap_or(637);
-            let hero_class = resolve_deck_hero_class(hero_dbf_id, &decoded.cards, card_db);
-
-            // Deduplicate by Blizzard Deck ID first, then by exact deck_code
-            let deterministic_id = entry.hs_deck_id.as_ref().map(|hid| format!("hs-{}", hid));
-            let matched_existing = if let Some(ref did) = deterministic_id {
-                existing.iter().find(|d| &d.id == did)
-            } else {
-                None
-            }
-            .or_else(|| existing.iter().find(|d| d.deck_code == entry.deck_code));
-
-            let (id, created_at) = if let Some(old) = matched_existing {
-                (old.id.clone(), old.created_at)
-            } else {
-                (
-                    deterministic_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
-                    now,
-                )
-            };
-
-            let deck = Deck {
-                id,
-                name: entry.name,
-                hero_class,
-                format: decoded.format,
-                deck_code: entry.deck_code,
-                cards: decoded.cards,
-                created_at,
-                updated_at: now,
-                hsguru_deck_id: None,
-                hsguru_archetype: None,
-            };
-
-            if storage.upsert_deck(&deck).is_ok() {
-                any_saved = true;
-                let saved_deck = storage.get_deck(&deck.id).ok().flatten().unwrap_or(deck);
-                if let Some(pos) = existing.iter().position(|d| d.id == saved_deck.id) {
-                    existing[pos] = saved_deck.clone();
-                } else {
-                    existing.push(saved_deck.clone());
-                }
-                if entry.is_selected && entry.is_live_event {
-                    selected_id = Some(saved_deck.id);
-                }
-            }
-        }
-        existing
+        let (any_saved, selected_id) =
+            merge_decks_from_log(entries, &mut existing, &storage, card_db, now);
+        (any_saved, selected_id, existing)
     };
 
     if any_saved {
@@ -335,5 +379,368 @@ fn sync_decks_from_log(
         if state.try_track(app, card_db, Some(&id)).is_err() {
             app_log::warn("decks", "Could not persist tracked deck from log");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deck_code::{encode_deck_string, DecodedDeck};
+    use crate::models::{CardInfo, DeckCardEntry};
+    use std::path::PathBuf;
+
+    fn entry(dbf_id: u32, count: u32) -> DeckCardEntry {
+        DeckCardEntry {
+            dbf_id,
+            count,
+            sideboard_owner: None,
+        }
+    }
+
+    fn card_info(dbf_id: u32, card_id: &str, card_class: &str) -> CardInfo {
+        CardInfo {
+            dbf_id,
+            card_id: card_id.to_string(),
+            name: format!("卡牌 {}", dbf_id),
+            cost: 1,
+            card_class: card_class.to_string(),
+            rarity: "COMMON".to_string(),
+            card_type: "SPELL".to_string(),
+            text: String::new(),
+            attack: None,
+            health: None,
+            durability: None,
+            armor: None,
+            set: "TEST".to_string(),
+            mechanics: vec![],
+            collectible: true,
+            spell_school: None,
+            races: vec![],
+            classes: vec![],
+            referenced_tags: vec![],
+            flavor: None,
+            artist: None,
+            rune_cost: None,
+        }
+    }
+
+    fn full_card_db() -> CardDb {
+        let mut db = CardDb::new(PathBuf::new(), "zhCN");
+        db.source = "hearthstonejson".to_string();
+        db
+    }
+
+    #[test]
+    fn test_sync_decks_from_log_never_degrades_existing_class_to_neutral() {
+        let storage = Storage::open_in_memory().unwrap();
+        // builtin-seed card DB knows none of the deck's unknown cards or hero skin.
+        let card_db = CardDb::new(PathBuf::new(), "zhCN");
+        let cards = vec![entry(888_801, 2), entry(888_802, 2)];
+        let deck_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![999_999],
+            cards: cards.clone(),
+        });
+
+        let existing_deck = Deck {
+            id: "hs-12345".to_string(),
+            name: "暗牧".to_string(),
+            hero_class: "PRIEST".to_string(),
+            format: 2,
+            deck_code: deck_code.clone(),
+            cards: cards.clone(),
+            created_at: 1000,
+            updated_at: 1500,
+            hsguru_deck_id: Some("hsguru-1".to_string()),
+            hsguru_archetype: Some("Shadow Priest".to_string()),
+        };
+        storage.upsert_deck(&existing_deck).unwrap();
+        let mut existing = storage.list_decks().unwrap();
+
+        let log_entry = DecksLogEntry {
+            hs_deck_id: Some("12345".to_string()),
+            name: "暗牧".to_string(),
+            deck_code,
+            is_selected: false,
+            is_live_event: false,
+        };
+        let (any_saved, selected) =
+            merge_decks_from_log(vec![log_entry], &mut existing, &storage, &card_db, 2000);
+        assert!(any_saved);
+        assert!(selected.is_none());
+
+        let saved = storage.get_deck("hs-12345").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "PRIEST");
+        // Signature unchanged => existing HSGuru binding must survive.
+        assert_eq!(saved.hsguru_deck_id.as_deref(), Some("hsguru-1"));
+        assert_eq!(saved.hsguru_archetype.as_deref(), Some("Shadow Priest"));
+    }
+
+    #[test]
+    fn test_sync_decks_from_log_creates_new_deck_with_neutral_when_unresolvable() {
+        let storage = Storage::open_in_memory().unwrap();
+        let card_db = CardDb::new(PathBuf::new(), "zhCN");
+        let cards = vec![entry(888_801, 2)];
+        let deck_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![999_999],
+            cards,
+        });
+        let mut existing = Vec::new();
+        let log_entry = DecksLogEntry {
+            hs_deck_id: Some("999".to_string()),
+            name: "未知套牌".to_string(),
+            deck_code,
+            is_selected: false,
+            is_live_event: false,
+        };
+        let (any_saved, _) =
+            merge_decks_from_log(vec![log_entry], &mut existing, &storage, &card_db, 3000);
+        assert!(any_saved);
+        let saved = storage.get_deck("hs-999").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "NEUTRAL");
+    }
+
+    // Regression: the 30-card Hunter deck from the review report. Hero `HERO_05a=2826`
+    // is unknown to both the seed DB and the static table; seed card `69603` is
+    // mislabelled MAGE in `builtin-seed`, which must never cause a class overwrite.
+    const HUNTER_SKIN_DECK_CODE: &str =
+        "AAECAYoWAA+pnwSqnwTjnwTknwS7oAS/oASJ1ATg+AWD5gaE5gaukgevkgeq3wfu+Qeh/QcA";
+
+    #[test]
+    fn test_builtin_seed_never_votes_misjudged_hunter_skin_and_full_db_heals() {
+        let storage = Storage::open_in_memory().unwrap();
+        let seed_db = CardDb::new(PathBuf::new(), "zhCN");
+        assert_eq!(seed_db.source, "builtin-seed");
+
+        let decoded = decode_deck_string(HUNTER_SKIN_DECK_CODE).unwrap();
+        assert_eq!(decoded.heroes, vec![2826]);
+        assert!(decoded.cards.iter().any(|c| c.dbf_id == 69603));
+
+        // Existing valid HUNTER deck with both HSGuru bindings.
+        let existing_deck = Deck {
+            id: "hs-77".to_string(),
+            name: "猎人皮肤套牌".to_string(),
+            hero_class: "HUNTER".to_string(),
+            format: decoded.format,
+            deck_code: HUNTER_SKIN_DECK_CODE.to_string(),
+            cards: decoded.cards.clone(),
+            created_at: 1000,
+            updated_at: 1500,
+            hsguru_deck_id: Some("hsguru-hunter".to_string()),
+            hsguru_archetype: Some("Secret Hunter".to_string()),
+        };
+        storage.upsert_deck(&existing_deck).unwrap();
+        let mut existing = storage.list_decks().unwrap();
+
+        let existing_entry = DecksLogEntry {
+            hs_deck_id: Some("77".to_string()),
+            name: "猎人皮肤套牌".to_string(),
+            deck_code: HUNTER_SKIN_DECK_CODE.to_string(),
+            is_selected: false,
+            is_live_event: false,
+        };
+        // New deck using the same Hunter skin hero and mislabelled seed card, but a distinct
+        // list so it does not deduplicate against the existing deck_code above.
+        let mut new_cards = decoded.cards.clone();
+        new_cards.push(entry(123_456, 1));
+        let new_code = encode_deck_string(&DecodedDeck {
+            format: decoded.format,
+            heroes: vec![2826],
+            cards: new_cards,
+        });
+        let new_entry = DecksLogEntry {
+            hs_deck_id: Some("78".to_string()),
+            name: "猎人新套牌".to_string(),
+            deck_code: new_code,
+            is_selected: false,
+            is_live_event: false,
+        };
+        merge_decks_from_log(
+            vec![existing_entry, new_entry],
+            &mut existing,
+            &storage,
+            &seed_db,
+            2000,
+        );
+
+        let saved = storage.get_deck("hs-77").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "HUNTER", "seed DB must not vote to MAGE");
+        assert_eq!(saved.hsguru_deck_id.as_deref(), Some("hsguru-hunter"));
+        assert_eq!(saved.hsguru_archetype.as_deref(), Some("Secret Hunter"));
+
+        let created = storage.get_deck("hs-78").unwrap().unwrap();
+        assert_eq!(created.hero_class, "NEUTRAL");
+
+        // Full card DB arrives -> NEUTRAL deck self-heals to HUNTER.
+        let mut full_db = full_card_db();
+        full_db.insert_card_for_test(card_info(2826, "HERO_05a", "HUNTER"));
+        let repaired = crate::deck_support::repair_neutral_decks_in_storage(&storage, &full_db);
+        assert_eq!(repaired, vec![("hs-78".to_string(), "HUNTER".to_string())]);
+        assert_eq!(
+            storage.get_deck("hs-78").unwrap().unwrap().hero_class,
+            "HUNTER"
+        );
+        // Already-valid deck stays untouched.
+        assert_eq!(
+            storage.get_deck("hs-77").unwrap().unwrap().hero_class,
+            "HUNTER"
+        );
+    }
+
+    #[test]
+    fn test_builtin_seed_still_applies_reliable_hero_class_change() {
+        let storage = Storage::open_in_memory().unwrap();
+        let seed_db = CardDb::new(PathBuf::new(), "zhCN");
+        let cards = vec![entry(613, 2)];
+        let old_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![813],
+            cards: cards.clone(),
+        });
+        let new_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![637],
+            cards,
+        });
+        let existing_deck = Deck {
+            id: "hs-88".to_string(),
+            name: "换英雄".to_string(),
+            hero_class: "PRIEST".to_string(),
+            format: 2,
+            deck_code: old_code,
+            cards: vec![entry(613, 2)],
+            created_at: 1000,
+            updated_at: 1500,
+            hsguru_deck_id: Some("hsguru-old".to_string()),
+            hsguru_archetype: Some("Old Archetype".to_string()),
+        };
+        storage.upsert_deck(&existing_deck).unwrap();
+        let mut existing = storage.list_decks().unwrap();
+        let log_entry = DecksLogEntry {
+            hs_deck_id: Some("88".to_string()),
+            name: "换英雄".to_string(),
+            deck_code: new_code,
+            is_selected: false,
+            is_live_event: false,
+        };
+        merge_decks_from_log(vec![log_entry], &mut existing, &storage, &seed_db, 2000);
+        let saved = storage.get_deck("hs-88").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "MAGE");
+        // Class change invalidates stale HSGuru bindings.
+        assert_eq!(saved.hsguru_deck_id, None);
+        assert_eq!(saved.hsguru_archetype, None);
+    }
+
+    fn neutral_deck_with_binding(cards: Vec<DeckCardEntry>, format: u32) -> Deck {
+        let code = encode_deck_string(&DecodedDeck {
+            format,
+            heroes: vec![813],
+            cards: cards.clone(),
+        });
+        Deck {
+            id: "hs-1".to_string(),
+            name: "暗牧".to_string(),
+            hero_class: "NEUTRAL".to_string(),
+            format,
+            deck_code: code,
+            cards,
+            created_at: 1000,
+            updated_at: 1500,
+            hsguru_deck_id: Some("hsguru-1".to_string()),
+            hsguru_archetype: Some("Shadow Priest".to_string()),
+        }
+    }
+
+    #[test]
+    fn test_merge_heal_inherits_hsguru_only_when_build_matches() {
+        let full_db = full_card_db();
+
+        // Same format + full card list -> bindings preserved.
+        let storage = Storage::open_in_memory().unwrap();
+        storage
+            .upsert_deck(&neutral_deck_with_binding(vec![entry(613, 2)], 2))
+            .unwrap();
+        let mut existing = storage.list_decks().unwrap();
+        let same_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![813],
+            cards: vec![entry(613, 2)],
+        });
+        merge_decks_from_log(
+            vec![DecksLogEntry {
+                hs_deck_id: Some("1".to_string()),
+                name: "暗牧".to_string(),
+                deck_code: same_code,
+                is_selected: false,
+                is_live_event: false,
+            }],
+            &mut existing,
+            &storage,
+            &full_db,
+            2000,
+        );
+        let saved = storage.get_deck("hs-1").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "PRIEST");
+        assert_eq!(saved.hsguru_deck_id.as_deref(), Some("hsguru-1"));
+        assert_eq!(saved.hsguru_archetype.as_deref(), Some("Shadow Priest"));
+
+        // Card swap -> bindings cleared.
+        let storage = Storage::open_in_memory().unwrap();
+        storage
+            .upsert_deck(&neutral_deck_with_binding(vec![entry(613, 2)], 2))
+            .unwrap();
+        let mut existing = storage.list_decks().unwrap();
+        let swapped_code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![813],
+            cards: vec![entry(69707, 2)],
+        });
+        merge_decks_from_log(
+            vec![DecksLogEntry {
+                hs_deck_id: Some("1".to_string()),
+                name: "暗牧".to_string(),
+                deck_code: swapped_code,
+                is_selected: false,
+                is_live_event: false,
+            }],
+            &mut existing,
+            &storage,
+            &full_db,
+            2000,
+        );
+        let saved = storage.get_deck("hs-1").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "PRIEST");
+        assert_eq!(saved.hsguru_deck_id, None);
+        assert_eq!(saved.hsguru_archetype, None);
+
+        // Format change -> bindings cleared.
+        let storage = Storage::open_in_memory().unwrap();
+        storage
+            .upsert_deck(&neutral_deck_with_binding(vec![entry(613, 2)], 2))
+            .unwrap();
+        let mut existing = storage.list_decks().unwrap();
+        let wild_code = encode_deck_string(&DecodedDeck {
+            format: 1,
+            heroes: vec![813],
+            cards: vec![entry(613, 2)],
+        });
+        merge_decks_from_log(
+            vec![DecksLogEntry {
+                hs_deck_id: Some("1".to_string()),
+                name: "暗牧".to_string(),
+                deck_code: wild_code,
+                is_selected: false,
+                is_live_event: false,
+            }],
+            &mut existing,
+            &storage,
+            &full_db,
+            2000,
+        );
+        let saved = storage.get_deck("hs-1").unwrap().unwrap();
+        assert_eq!(saved.hero_class, "PRIEST");
+        assert_eq!(saved.hsguru_deck_id, None);
+        assert_eq!(saved.hsguru_archetype, None);
     }
 }

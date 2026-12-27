@@ -38,6 +38,7 @@ import type {
   MetaSliceResponse,
   MouseWheelEvent,
   MulliganLookupResult,
+  MulliganSyncResult,
   RecorderStatus,
   RecordingInfo,
   RecordingListItem,
@@ -187,6 +188,16 @@ export const api = {
       coinMode: options?.coinMode ?? "all",
       opponentClass: options?.opponentClass ?? "ALL",
     }),
+  syncMulliganForScope: (
+    format: number,
+    rankBracket?: string | null,
+    force = false
+  ) =>
+    invoke<MulliganSyncResult>("sync_mulligan_for_scope", {
+      format,
+      rankBracket: rankBracket ?? null,
+      force,
+    }),
   getBnetStatus: () => invoke<BnetStatusSnapshot>("get_bnet_status"),
   listBnetAccounts: () => invoke<BnetAccount[]>("list_bnet_accounts"),
   saveCurrentBnetAccount: (options?: {
@@ -331,6 +342,8 @@ export const events = {
     listen<FpsMetrics>("fps-metrics-updated", (e) => cb(e.payload)),
   onMetaActionToast: (cb: (toast: MetaActionToast) => void): Promise<UnlistenFn> =>
     listen<MetaActionToast>("meta-action-toast", (e) => cb(e.payload)),
+  onMulliganUpdated: (cb: (result: MulliganSyncResult) => void): Promise<UnlistenFn> =>
+    listen<MulliganSyncResult>("mulligan-updated", (e) => cb(e.payload)),
   onBnetAccountsUpdated: (cb: () => void): Promise<UnlistenFn> =>
     listen("bnet-accounts-updated", () => cb()),
   onNavigateMainTab: (cb: (tab: string) => void): Promise<UnlistenFn> =>

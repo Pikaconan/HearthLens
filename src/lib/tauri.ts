@@ -45,6 +45,8 @@ import type {
   RecordingStorageSummary,
   ResolvedDeckCard,
   ReviewableMatchItem,
+  StreamOverlayConfig,
+  StreamOverlayState,
 } from "../types/tracker";
 
 // All windows use the revision committed by SQLite. Within a window keep
@@ -99,8 +101,9 @@ export const api = {
   listCounterDefinitions: () =>
     invoke<CounterDefinition[]>("list_counter_definitions"),
   patchSettings: (
-    patch: Omit<Partial<AppSettings>, "layout"> & {
+    patch: Omit<Partial<AppSettings>, "layout" | "streamOverlay"> & {
       layout?: Partial<AppSettings["layout"]>;
+      streamOverlay?: Partial<StreamOverlayConfig>;
     }
   ) => writeSettings(() => invoke<AppSettings>("patch_settings", { patch })),
   manageOverlayProfile: (action: "save" | "replace" | "apply" | "delete", name: string) =>
@@ -297,6 +300,22 @@ export const api = {
     invoke<MatchAiReview | null>("get_match_ai_review", { matchId }),
   listReviewableMatches: (limit = 5) =>
     invoke<ReviewableMatchItem[]>("list_reviewable_matches", { limit }),
+
+  getStreamOverlayState: () =>
+    invoke<StreamOverlayState>("get_stream_overlay_state"),
+  resetStreamOverlaySession: () =>
+    invoke<StreamOverlayState>("reset_stream_overlay_session"),
+  setStreamOverlayMockMode: (enabled: boolean) =>
+    invoke<StreamOverlayState>("set_stream_overlay_mock_mode", { enabled }),
+  captureStreamOverlayRankBadge: () =>
+    invoke<StreamOverlayState>("capture_stream_overlay_rank_badge"),
+  setStreamOverlayCameraProbe: (active: boolean) =>
+    invoke<void>("set_stream_overlay_camera_probe", { active }),
+  pickStreamMediaFile: (kind: string) =>
+    invoke<string | null>("pick_stream_media_file", { kind }),
+  importStreamMediaFile: (kind: string, sourcePath: string) =>
+    invoke<string>("import_stream_media_file", { kind, sourcePath }),
+  clearStreamMediaFile: () => invoke<void>("clear_stream_media_file"),
 };
 
 export function installFrontendErrorLogging(windowTag: string): void {
@@ -350,6 +369,8 @@ export const events = {
     listen<string>("navigate-main-tab", (e) => cb(e.payload), { target: "main" }),
   onHearthPilotState: (cb: (state: HearthPilotState) => void): Promise<UnlistenFn> =>
     listen<HearthPilotState>("hearthpilot-state-updated", (e) => cb(e.payload)),
+  onStreamOverlayState: (cb: (state: StreamOverlayState) => void): Promise<UnlistenFn> =>
+    listen<StreamOverlayState>("stream-overlay-state-updated", (e) => cb(e.payload)),
 };
 
 export function recordingStreamUrl(recordingId: string): string {

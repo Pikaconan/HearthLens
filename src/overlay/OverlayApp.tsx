@@ -2,8 +2,10 @@ import { openingHand } from "../lib/openingHand";
 import { subscribeGame } from "../lib/gameSubscription";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { appLocalDataDir } from "@tauri-apps/api/path";
 import { Lock, RotateCcw } from "lucide-react";
 import { api, events } from "../lib/tauri";
+import { subscribeOverlayVisibility } from "../lib/streamOverlay";
 import {
   normalizeMulliganRank,
   resolveEffectiveMulliganFormat,
@@ -33,6 +35,7 @@ import {
   type OverlayLayout,
   type PanelPosition,
   type RecorderStatus,
+  type StreamOverlayState,
 } from "../types/tracker";
 import { type HoverMeta, type HoverItem } from "./targets";
 import { type RefreshNote, MulliganPanel } from "./MulliganPanel";
@@ -44,6 +47,7 @@ import { BoardPanels } from "./BoardPanels";
 import { HearthPilotPanel } from "./HearthPilotPanel";
 import { AiAdvisorPanel } from "./AiAdvisorPanel";
 import { HoverPreview } from "./HoverPreview";
+import { LiveCardPanel } from "./LiveCardPanel";
 
 export const OverlayApp: React.FC = () => {
   const [state, setState] = useState<GameStateSnapshot | null>(null);
@@ -51,6 +55,9 @@ export const OverlayApp: React.FC = () => {
   const [recorderStatus, setRecorderStatus] = useState<RecorderStatus | null>(null);
   const [fpsMetrics, setFpsMetrics] = useState<FpsMetrics | null>(null);
   const [hpState, setHpState] = useState<HearthPilotState | null>(null);
+  const [liveState, setLiveState] = useState<StreamOverlayState | null>(null);
+  const [overlayWindowVisible, setOverlayWindowVisible] = useState(false);
+  const [managedMediaDir, setManagedMediaDir] = useState("");
   const [hovered, setHovered] = useState<HoverItem | null>(null);
   const [cachedRenderSrc, setCachedRenderSrc] = useState<Record<string, string>>({});
   const [relatedCards, setRelatedCards] = useState<CardInfo[]>([]);
@@ -712,6 +719,68 @@ export const OverlayApp: React.FC = () => {
     };
   }, [syncInteractiveHotspot, refreshActiveDeckStats, refreshActiveDeckFormat]);
 
+  // Only fetch/subscribe live-card state while the native live overlay is enabled:
+  // disabled means zero requests and zero listeners.
+  const streamOverlayEnabled = Boolean(settings?.streamOverlayEnabled);
+  useEffect(() => {
+    if (!streamOverlayEnabled) {
+      setLiveState(null);
+      return;
+    }
+    let active = true;
+    api
+      .getStreamOverlayState()
+      .then((next) => {
+        if (active) setLiveState(next);
+      })
+      .catch(() => {});
+    const unlistenPromise = events.onStreamOverlayState((next) => {
+      if (active) setLiveState(next);
+    });
+    return () => {
+      active = false;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [streamOverlayEnabled]);
+
+  // Resolve the trusted app-local managed media directory only while the plugin is enabled.
+  useEffect(() => {
+    if (!streamOverlayEnabled) {
+      setManagedMediaDir("");
+      return;
+    }
+    let active = true;
+    void appLocalDataDir()
+      .then((dir) => {
+        if (!active) return;
+        const base = dir.replace(/\\/g, "/").replace(/\/+$/, "");
+        setManagedMediaDir(base ? `${base}/cache/stream_overlay_media` : "");
+      })
+      .catch(() => {
+        if (active) setManagedMediaDir("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [streamOverlayEnabled]);
+
+  // Track actual native overlay window visibility so the live camera is never
+  // mounted or captured while the overlay window is hidden (background/minimized/idle).
+  useEffect(() => {
+    if (!streamOverlayEnabled) {
+      setOverlayWindowVisible(false);
+      return;
+    }
+    setOverlayWindowVisible(false);
+    return subscribeOverlayVisibility(
+      {
+        onOverlayVisibilityChanged: (cb) => events.onOverlayVisibilityChanged(cb),
+        getOverlayVisible: () => api.getOverlayVisible(),
+      },
+      setOverlayWindowVisible
+    );
+  }, [streamOverlayEnabled]);
+
   // Keep optimistic coordinates separate from authoritative settings. A theme
   // event or an earlier drag acknowledgement cannot replace a newer edit.
   const pending = useRef<Partial<OverlayLayout>>({});
@@ -957,6 +1026,10 @@ export const OverlayApp: React.FC = () => {
     x: Math.max(16, window.innerWidth - 380),
     y: 180,
   };
+  const defaultLiveCardPos: PanelPosition = {
+    x: 8,
+    y: -1,
+  };
 
   const baseLayout: Required<OverlayLayout> = settings?.layout
     ? {
@@ -971,6 +1044,7 @@ export const OverlayApp: React.FC = () => {
         mulliganGuide: settings.layout.mulliganGuide ?? defaultMulliganGuidePos,
         hearthpilotPanel: settings.layout.hearthpilotPanel ?? defaultHearthPilotPos,
         aiAdvisorPanel: settings.layout.aiAdvisorPanel ?? defaultAiAdvisorPos,
+        liveCard: settings.layout.liveCard ?? defaultLiveCardPos,
       }
     : {
         playerDeck: { x: Math.max(16, window.innerWidth - 260), y: 40 },
@@ -987,6 +1061,7 @@ export const OverlayApp: React.FC = () => {
         mulliganGuide: defaultMulliganGuidePos,
         hearthpilotPanel: defaultHearthPilotPos,
         aiAdvisorPanel: defaultAiAdvisorPos,
+        liveCard: defaultLiveCardPos,
       };
 
   const layout = { ...baseLayout, ...draft };
@@ -1044,6 +1119,10 @@ export const OverlayApp: React.FC = () => {
       aiAdvisorPanel: {
         x: Math.max(16, window.innerWidth - 380),
         y: 180,
+      },
+      liveCard: {
+        x: 8,
+        y: -1,
       },
     };
     pending.current = defaultLayout;
@@ -1156,6 +1235,14 @@ export const OverlayApp: React.FC = () => {
         recorderStatus={recorderStatus}
         fpsMetrics={fpsMetrics}
         showGameplayPanels={showGameplayPanels}
+      />
+      <LiveCardPanel
+        controls={controls}
+        settings={settings}
+        liveState={liveState}
+        showGameplayPanels={showGameplayPanels}
+        overlayWindowVisible={overlayWindowVisible}
+        managedMediaDir={managedMediaDir}
       />
       <PlayerPanel {...trackingPanels} activeDeckStats={activeDeckStats} />
       <OpponentPanel {...trackingPanels} />

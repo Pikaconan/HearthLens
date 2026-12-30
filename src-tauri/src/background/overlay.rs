@@ -16,15 +16,26 @@ pub(super) fn spawn(app_win: AppHandle) {
         loop {
             tick_count = tick_count.wrapping_add(1);
             let state = app_win.state::<AppState>();
-            let (auto_follow, locked, fps_mon_enabled, fps_mon_always) = {
+            let (
+                auto_follow,
+                locked,
+                fps_mon_enabled,
+                fps_mon_always,
+                stream_overlay_enabled,
+                stream_overlay_always_visible,
+            ) = {
                 let s = state.settings.lock().unwrap();
                 (
                     s.auto_follow_hearthstone,
                     s.overlay_locked,
                     s.fps_monitor_enabled,
                     s.fps_monitor_always_visible,
+                    s.stream_overlay_enabled,
+                    s.stream_overlay.always_visible,
                 )
             };
+            let stream_overlay_mock =
+                stream_overlay_enabled && state.stream_overlay.is_mock_mode();
 
             if let Some(overlay) = app_win.get_webview_window("overlay") {
                 // Drain pass-through Win32 mouse wheel events and forward relative coordinates to overlay
@@ -112,12 +123,15 @@ pub(super) fn spawn(app_win: AppHandle) {
 
                             let hs_or_overlay_active = rect.is_foreground || overlay_focused;
                             let show_fps_standalone = fps_mon_enabled && fps_mon_always;
+                            let show_live_card_standalone = stream_overlay_enabled
+                                && (stream_overlay_always_visible || stream_overlay_mock);
                             let should_show = !rect.is_minimized
                                 && (!locked
                                     || (hs_or_overlay_active
                                         && (in_game
                                             || scene == "GAMEPLAY"
-                                            || show_fps_standalone)));
+                                            || show_fps_standalone
+                                            || show_live_card_standalone)));
 
                             if last_rect != Some(rect) && !rect.is_minimized {
                                 let _ = overlay.set_position(PhysicalPosition::new(rect.x, rect.y));

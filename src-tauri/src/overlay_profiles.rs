@@ -20,6 +20,8 @@ pub struct OverlayProfile {
     show_discover_pool: bool,
     show_related_cards: bool,
     show_mulligan_guide: bool,
+    #[serde(default)]
+    stream_overlay_enabled: Option<bool>,
 }
 
 impl OverlayProfile {
@@ -39,6 +41,7 @@ impl OverlayProfile {
             show_discover_pool: settings.show_discover_pool,
             show_related_cards: settings.show_related_cards,
             show_mulligan_guide: settings.show_mulligan_guide,
+            stream_overlay_enabled: Some(settings.stream_overlay_enabled),
         }
     }
 
@@ -56,6 +59,9 @@ impl OverlayProfile {
         settings.show_discover_pool = self.show_discover_pool;
         settings.show_related_cards = self.show_related_cards;
         settings.show_mulligan_guide = self.show_mulligan_guide;
+        if let Some(enabled) = self.stream_overlay_enabled {
+            settings.stream_overlay_enabled = enabled;
+        }
         // Invalidate pending drag writes from the previous layout, even across windows.
         settings.layout_epoch = settings.layout_epoch.saturating_add(1);
     }
@@ -102,7 +108,9 @@ mod tests {
         prefs.overlay_scale = 1.25;
         prefs.overlay_theme = "light".into();
         prefs.show_counters = false;
+        prefs.stream_overlay_enabled = true;
         update(&mut prefs, "save", "  双屏  ").unwrap();
+        prefs.stream_overlay_enabled = false;
         prefs.layout.turn_timer.x = 401.0;
         prefs.overlay_scale = 0.9;
         prefs.overlay_theme = "dark".into();
@@ -119,6 +127,7 @@ mod tests {
         assert_eq!(reloaded.overlay_scale, 1.25);
         assert_eq!(reloaded.overlay_theme, "light");
         assert!(!reloaded.show_counters && !reloaded.overlay_locked && reloaded.recording_enabled);
+        assert!(reloaded.stream_overlay_enabled);
         assert_eq!(reloaded.active_deck_id.as_deref(), Some("selected"));
         assert_eq!(reloaded.favorite_deck_ids, ["selected"]);
     }
@@ -140,5 +149,31 @@ mod tests {
         assert_eq!(prefs.overlay_blur, 4.0);
         assert!(update(&mut prefs, "apply", "A").is_err());
         assert_eq!(prefs.layout_epoch, 1);
+    }
+
+    #[test]
+    fn old_profiles_without_stream_overlay_flag_do_not_toggle_it() {
+        let mut prefs = AppSettings::default();
+        prefs.stream_overlay_enabled = true;
+        update(&mut prefs, "save", "Legacy").unwrap();
+        let mut raw = serde_json::to_value(&prefs.overlay_profiles[0]).unwrap();
+        raw.as_object_mut().unwrap().remove("streamOverlayEnabled");
+        let old_profile: OverlayProfile = serde_json::from_value(raw).unwrap();
+        assert!(old_profile.stream_overlay_enabled.is_none());
+        let mut prefs2 = AppSettings::default();
+        prefs2.stream_overlay_enabled = true;
+        old_profile.restore(&mut prefs2);
+        assert!(prefs2.stream_overlay_enabled);
+        assert_eq!(prefs2.layout.live_card.x, 8.0);
+        assert_eq!(prefs2.layout.live_card.y, -1.0);
+    }
+
+    #[test]
+    fn old_layout_json_defaults_live_card_position() {
+        let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
+        raw["layout"].as_object_mut().unwrap().remove("liveCard");
+        let parsed: AppSettings = serde_json::from_value(raw).unwrap();
+        assert_eq!(parsed.layout.live_card.x, 8.0);
+        assert_eq!(parsed.layout.live_card.y, -1.0);
     }
 }

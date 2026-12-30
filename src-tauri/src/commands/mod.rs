@@ -9,3 +9,4 @@ pub(crate) mod overlay;
 pub(crate) mod plugins;
 pub(crate) mod recordings;
 pub(crate) mod settings;
+pub(crate) mod stream_overlay;

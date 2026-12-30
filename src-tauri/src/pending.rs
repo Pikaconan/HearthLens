@@ -283,6 +283,10 @@ pub(crate) fn submit_match(
     if result.is_ok() {
         queue.data.timelines.remove(&rec.id);
         let _ = app.emit("matches-updated", &rec);
+        drop(queue);
+        if state.stream_overlay.is_enabled() {
+            state.stream_overlay.record_match(&rec);
+        }
     } else {
         queue.data.matches.retain(|m| m.id != rec.id);
         queue.data.matches.push(rec);

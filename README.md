@@ -4,6 +4,17 @@
 
 ---
 
+## 下载与安装
+
+- **高速直链（推荐 · 自动最新版）**：https://data.hearthlens.cn/dl/latest
+- **蓝奏云网盘（国内免登录满速）**：https://wwbvt.lanzout.com/b01jtt2xuf （提取码：`hnoo`）
+- **QQ 交流群文件**：群号 `1128868170`（群文件同步更新绿色单文件）
+- **GitHub Releases**：https://github.com/Pikaconan/HearthLens/releases
+
+绿色单文件免安装，下载后双击即可运行，不写 Windows 注册表。
+
+---
+
 ## 核心功能
 
 ### 1. 实时透明浮窗与智能显隐
@@ -47,11 +58,12 @@
 - **卡牌图鉴（2026 圣甲虫年标准轮换）**：独立侧边栏页面支持标准 / 狂野切换（狂野保留重印版本）与「包含衍生 / 不可收集牌」开关，右上角提供「同步最新卡牌」按钮一键刷新；提供空格多词模糊搜索、常驻职业与法力多选、可折叠多维筛选（扩展包 / 稀有度 / 类型 / 种族 / 派系 / 关键字 / 死骑符文 / 攻血范围）、高清卡图网格与列表双视图、键盘翻页、返回顶部及完整单卡详情弹窗（高清原图、风味文本、画师、关联衍生牌跳转、发现池预览与我的卡组引用直达）。
 - **战网个人双号免密切换**：仅通过安全读写战网官方 `Battle.net.config`（不存储密码、不读取内存、首次修改自动备份为 `.hearthlens.bak`（兼容保留已有 `.hsbuddy.bak` 备份）），支持个人自有账号最多保存 **2 个**（支持同邮箱国服与国际服分别保存）、自动区服同步、昵称与邮箱脱敏展示、炉石运行中安全确认与「登录新账号」自动清理战网登录态。
 
-### 8. 扩展插件（双卡中心：HearthPilot 与 AI 军师/战后复盘）
-- **零打包、低耦合、关闭零开销**：左侧导航栏「扩展插件」页面升级为同级极简双卡中心，所有插件独立部署在用户本机目录，HearthLens 本体不打包任何 Python / PyTorch / .NET 运行时或模型权重；关闭插件时 0 子进程、0 轮询开销。
+### 8. 扩展插件（三卡中心：HearthPilot、AI 军师/战后复盘与直播浮窗）
+- **零打包、低耦合、关闭零开销**：左侧导航栏「扩展插件」页面升级为同级极简三卡中心，所有插件按需启用，HearthLens 本体不打包任何 Python / PyTorch / .NET 运行时或模型权重；关闭插件时 0 子进程、0 抓帧、0 端口、0 轮询开销。
 - **插件一 — HearthPilot（只读建议模式）**：内置无头桥接脚本直接调用用户本地 HearthPilot 的 `client/` 模块（零改动原仓库、不弹出原生 Tkinter 窗口、不包含自动打牌与内存读写）。提供 GitHub 引导、一键 5 项环境体检（含 CUDA 加速检测与缺失项修复命令）、高级自定义 venv/Conda Python 与设备选择、以及离线 `Power.log` 回放测试。
 - **HearthPilot 游戏内建议浮窗**：默认自动同步 HearthLens 当前追踪卡组（同时保留 HearthPilot 预设 Profile 切换），以 HearthLens 原生可拖拽透明浮窗完整呈现对手卡组推断、预估胜率（含局面直评）、斩杀提醒、换牌/发现抉择与回合打法推荐（含 Top 3 候选与胜率差）。开启后随《炉石传说》进程自动预热与回收，非标准模式（狂野等）自动静默暂停并隐藏。
 - **插件二 — AI 军师与战后复盘助手（BYOK 通用大模型）**：支持 DeepSeek / OpenAI / Gemini / 本地 Ollama 快捷预设与自定义 OpenAI 兼容端点（自带 API Key，本地 Ollama 可留空）。局内提供独立透明浮窗，按需一键询问当前打法或起手留牌，**零自动请求、零自动烧 Token**；战后可一键生成结构化复盘报告并本地缓存，保留最近 50 局脱敏时间轴（SQLite schema v1 → v2 自动迁移）。全程 100% 纯官方日志只读，出站前剥离战网昵称、自定义卡组名、邮箱与本地路径，API Key 全链路脱敏。
+- **插件三 — 直播浮窗（原生零端口 · 段位 / 战绩 / 镜头与虚拟形象）**：面向炉石直播与录屏场景的原生左下角游戏内浮窗（默认宽 `356px`、左下贴底自动锚定、实心不透明底板彻底遮挡底层战网昵称与好友按钮，支持切换毛玻璃与自定义宽度/拖拽/命名方案持久化）。集成段位低频 GDI 自动抓帧（支持负 `X` 偏移居中与退对局定格防穿帮）或手动数字、本场/今日/当前卡组自动战绩与连胜、可选极简标语，以及 4 模式底部媒体源（关闭 / 物理与虚拟摄像头 / 本地 MP4·WebM 循环视频 / PNG·GIF·WebP 虚拟形象），严格按需仅对本应用源放行摄像头权限并在隐藏/关闭时立刻释放硬件。
 
 ### 9. 极简外观、单实例、关于炉镜与日志诊断
 - **全局浅色 / 深色 / 随系统主题**：主窗口与 Windows 原生标题栏联动换肤，透明浮窗支持独立浅色/深色/跟随主界面设置。
@@ -77,7 +89,7 @@ hearthlens/
 ├── src/                        # 前端 React + TypeScript
 │   ├── App.tsx                 # 主窗口布局、主题切换、侧边栏与首次启动引导
 │   ├── components/             # 卡组库、卡牌图鉴、环境卡组、战绩统计、战网账号、扩展插件、AI 复盘弹窗、计数器开关弹窗、回放播放器、系统设置、关于炉镜
-│   ├── overlay/                # 浮窗入口、牌库与对手面板、计时和场攻、留牌建议、HearthPilot / AI 军师浮窗、悬停预览
+│   ├── overlay/                # 浮窗入口、牌库与对手面板、计时和场攻、留牌建议、HearthPilot / AI 军师 / 直播浮窗（LiveCardPanel）、悬停预览
 │   ├── lib/                    # Tauri 命令/事件封装、AI 军师预设、计数器过滤、留牌文案与段位工具、主题工具
 │   └── types/                  # TypeScript 数据类型定义
 ├── tests/                      # 前端 Node 单测与回归测试（含 AI 军师、计数器开关、界面布局等）
@@ -89,6 +101,8 @@ hearthlens/
 │   │   ├── card_browser.rs     # 卡牌图鉴内存查询、多维筛选与单卡详情组装
 │   │   ├── ai_advisor.rs       # AI 军师与战后复盘（BYOK 通用大模型、出站脱敏、复盘缓存）
 │   │   ├── hearthpilot.rs      # HearthPilot 外部插件进程管理、环境体检与 Job Object 回收
+│   │   ├── stream_overlay.rs   # 原生直播浮窗状态管理、三口径战绩、低频 GDI 段位抓帧定格与受管媒体缓存
+│   │   ├── win_icon.rs         # Windows 主窗口原生 DPI 32bpp 图标加载（LoadImageW PE 32512）
 │   │   ├── deck_support.rs     # 卡组职业判定与导入预览
 │   │   ├── game_updates.rs     # 主窗口对局摘要与追踪切换
 │   │   ├── pending.rs          # 战绩与录像的待写入队列、异常恢复和文件清理重试
@@ -202,7 +216,7 @@ HearthLens（包含绿色单文件版 `hearthlens.exe`）**不会在程序所在
 
 | 目录 | 触发时机 | 说明 |
 | :--- | :--- | :--- |
-| `%LocalAppData%\com.hearthlens.tracker\` | 启动即生成 | SQLite 数据库（`hearthlens.db`）、运行日志（`logs\hearthlens.log`）、卡牌缓存与云端环境分片缓存（`cache\`、`cache\meta_cloud\`）、可选插件桥接脚本（`plugins\`）、主窗口 WebView2 运行时数据（`EBWebView\`） |
+| `%LocalAppData%\com.hearthlens.tracker\` | 启动即生成 | SQLite 数据库（`hearthlens.db`）、运行日志（`logs\hearthlens.log`）、卡牌缓存、云端环境分片与直播浮窗受管媒体缓存（`cache\`、`cache\meta_cloud\`、`cache\stream_overlay_media\`）、可选插件桥接脚本（`plugins\`）、主窗口 WebView2 运行时数据（`EBWebView\`） |
 | `%LocalAppData%\com.hearthlens.tracker\pending_persist_queue.json` | 写入或清理需重试时 | 待处理战绩和录像信息。处理完成后自动清理，损坏的队列保留为 `pending_persist_queue.invalid-*` |
 | `%UserProfile%\Videos\HearthLens\` | 仅开启录屏并打对局时生成 | 对局 `.mp4` 录像文件（若在设置中修改了录像目录，则位于自定义目录）；数据库中已登记的旧 `Videos\HSBuddy\*.mp4` 路径继续原生可读、可播、可管理 |
 | `%LocalAppData%\Blizzard\Hearthstone\` | 仅点击「一键配置炉石日志」时写入 | 合并写入炉石官方 `log.config`（首次修改前自动备份原文件为 `log.config.hearthlens.bak`） |

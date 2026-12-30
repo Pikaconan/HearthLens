@@ -246,7 +246,92 @@
       justify-content: center;
       flex-wrap: wrap;
       gap: 14px;
-      margin-bottom: 52px;
+      margin-bottom: 16px;
+    }
+
+    .hero-mirrors {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      max-width: 860px;
+      margin: 0 auto 44px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .hero-mirrors-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--text-tertiary);
+    }
+
+    .hero-mirror {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+      max-width: 100%;
+    }
+
+    html[data-theme="dark"] .hero-mirror {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+
+    .hero-mirror a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .hero-mirror a:hover {
+      text-decoration: underline;
+    }
+
+    .hero-mirror-meta {
+      color: var(--text-secondary);
+    }
+
+    .hero-mirror-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      letter-spacing: 0.02em;
+    }
+
+    .mirror-copy-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.45;
+      cursor: pointer;
+      transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease, transform 0.15s ease;
+    }
+
+    .mirror-copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .mirror-copy-btn:active {
+      transform: scale(0.96);
     }
 
     .btn-primary {
@@ -802,6 +887,7 @@
     /* Responsive */
     @media (max-width: 960px) {
       .specs-strip { grid-template-columns: repeat(2, 1fr); }
+      .hero-mirrors { margin-bottom: 36px; }
       .col-8, .col-7, .col-6, .col-5, .col-4 { grid-column: span 12; }
       .hud-canvas { grid-template-columns: 1fr; }
       .arch-grid { grid-template-columns: 1fr; }
@@ -921,11 +1007,27 @@
       </h1>
       <p>
         HearthLens（炉镜）是一款面向 Windows 平台《炉石传说》的现代开源记牌器。
-        零内存读取、不注入进程，集双向透明记牌、起手留牌建议、全量卡牌图鉴、41 项可自定义机制计数器、GPU 零拷贝录屏、驴子网环境卡组、战网双号切换与 HearthPilot / AI 军师双扩展插件于一身。
+        零内存读取、不注入进程，集双向透明记牌、起手留牌建议、全量卡牌图鉴、41 项可自定义机制计数器、GPU 零拷贝录屏、驴子网环境卡组、战网双号切换与 HearthPilot / AI 军师 / 直播浮窗三扩展插件于一身。
       </p>
       <div class="hero-cta">
-        <a href="https://github.com/Pikaconan/HearthLens/releases" target="_blank" rel="noopener noreferrer" class="btn-primary">下载 Windows 客户端</a>
+        <a href="https://data.hearthlens.cn/dl/latest" target="_blank" rel="noopener noreferrer" class="btn-primary">下载 Windows 客户端</a>
         <a href="#hud" class="btn-secondary">探索浮窗 HUD</a>
+      </div>
+
+      <div class="hero-mirrors" aria-label="备用下载通道">
+        <span class="hero-mirrors-label">备用通道</span>
+        <span class="hero-mirror">
+          <a href="https://wwbvt.lanzout.com/b01jtt2xuf" target="_blank" rel="noopener noreferrer">蓝奏云网盘（国内满速）</a>
+          <span class="hero-mirror-meta">提取码 <code class="hero-mirror-code">hnoo</code></span>
+          <button type="button" class="mirror-copy-btn" data-copy="hnoo" data-label="复制提取码">复制提取码</button>
+        </span>
+        <span class="hero-mirror">
+          <span class="hero-mirror-meta">QQ 群文件 <code class="hero-mirror-code">1128868170</code></span>
+          <button type="button" class="mirror-copy-btn" data-copy="1128868170" data-label="复制群号">复制群号</button>
+        </span>
+        <span class="hero-mirror">
+          <a href="https://github.com/Pikaconan/HearthLens/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+        </span>
       </div>
 
       <div class="specs-strip">
@@ -956,7 +1058,7 @@
         <div class="section-tag">核心亮点</div>
         <h2 class="section-title">为实战打磨的每一处细节。</h2>
         <p class="section-desc">
-          从牌库、坟场、对手已知牌库与起手留牌建议，到 41 项可自定义机制计数、GPU 零拷贝录屏、驴子网环境卡组、战网双号切换与双扩展插件，一切都以克制优雅的方式呈现。
+          从牌库、坟场、对手已知牌库与起手留牌建议，到 41 项可自定义机制计数、GPU 零拷贝录屏、驴子网环境卡组、战网双号切换与三扩展插件，一切都以克制优雅的方式呈现。
         </p>
       </div>
 
@@ -1302,10 +1404,10 @@
         </div>
 
         <div class="card col-4">
-          <div class="card-badge">扩展插件 · HearthPilot 与 AI 军师双卡中心</div>
-          <h3>无头只读对接 + BYOK AI 军师与战后复盘。</h3>
+          <div class="card-badge">扩展插件 · 三卡中心（AI 军师 / HearthPilot / 直播浮窗）</div>
+          <h3>AI 军师、无头推演与原生左下角直播浮窗。</h3>
           <p>
-            不打包重型运行时、关闭零开销；插件中心升级为同级极简双卡：<strong>HearthPilot</strong> 指引本机部署并一键完成 5 项环境体检与离线日志回放，对局内实时展示回合建议、换牌、发现抉择、斩杀提示与预估胜率；<strong>AI 军师与战后复盘助手（BYOK）</strong>支持 DeepSeek / OpenAI / Gemini / 本地 Ollama 预设与自定义兼容端点，局内浮窗按需一键问打法/留牌（零自动烧 Token），战后一键生成结构化复盘并本地缓存最近 50 局脱敏时间轴；全程纯官方日志只读，剥离战网昵称与自定义卡组名，API Key 全链路脱敏。
+            不打包重型运行时、关闭零开销；插件中心升级为同级极简三卡：<strong>AI 军师与战后复盘助手（BYOK）</strong>支持 DeepSeek / OpenAI / Gemini / 本地 Ollama 按需问打法与战后复盘（零自动烧 Token、API Key 全链路脱敏）；<strong>HearthPilot</strong> 指引本机部署并一键完成 5 项环境体检与离线日志回放，局内呈现回合建议与胜率推演；<strong>直播浮窗（零端口原生）</strong>贴左下底边实心不透明遮挡底层战网昵称与按钮，集成段位 GDI 定格抓帧/手动排名、本场/今日/卡组自动战绩与连胜，以及摄像头/虚拟镜头、本地 MP4·WebM 循环与 PNG·GIF 虚拟形象。
           </p>
         </div>
 

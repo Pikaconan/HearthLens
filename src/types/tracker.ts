@@ -550,6 +550,7 @@ export interface OverlayLayout {
   mulliganGuide?: PanelPosition;
   hearthpilotPanel?: PanelPosition;
   aiAdvisorPanel?: PanelPosition;
+  liveCard?: PanelPosition;
 }
 
 export type RecordingQuality = "ultra60" | "native60" | "1080p60";
@@ -557,6 +558,63 @@ export type RecordingCodec = "h264" | "hevc";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type OverlayThemeMode = "dark" | "light" | "follow";
+
+export type StreamOverlayRankMode = "auto_capture" | "manual";
+export type StreamOverlayStatsScope = "session" | "today" | "active_deck";
+export type StreamOverlayCameraAspect = "4:3" | "16:9";
+export type StreamOverlayMediaMode = "off" | "camera" | "video" | "image";
+export type StreamOverlayMediaFit = "cover" | "contain";
+
+export interface StreamOverlayConfig {
+  alwaysVisible: boolean;
+  rankMode: StreamOverlayRankMode | string;
+  manualRank: number;
+  manualRankLabel: string;
+  rankCaptureX: number;
+  rankCaptureY: number;
+  rankCaptureSize: number;
+  statsScope: StreamOverlayStatsScope | string;
+  streamerName: string;
+  tagline: string;
+  cardWidth: number;
+  opaqueBackground: boolean;
+  mediaMode: StreamOverlayMediaMode | string;
+  mediaFilePath: string;
+  mediaFit: StreamOverlayMediaFit | string;
+  cameraEnabled: boolean;
+  cameraMirror: boolean;
+  cameraDeviceId: string;
+  cameraAspect: StreamOverlayCameraAspect | string;
+}
+
+export interface StreamOverlayState {
+  enabled: boolean;
+  mockMode: boolean;
+  inGame: boolean;
+  scene: string;
+  playerClass: string;
+  activeDeckId?: string | null;
+  activeDeckName?: string | null;
+  rankMode: string;
+  manualRank: number;
+  manualRankLabel: string;
+  rankBadgeDataUri?: string | null;
+  rankBadgeUpdatedAt?: number | null;
+  statsScope: string;
+  wins: number;
+  losses: number;
+  ties: number;
+  winRate: number;
+  winStreak: number;
+  sessionWins: number;
+  sessionLosses: number;
+  sessionTies: number;
+  sessionStreak: number;
+  streamerName: string;
+  tagline: string;
+  mediaFilePath?: string;
+  lastError?: string | null;
+}
 
 export interface AppSettings {
   favoriteDeckIds?: string[];
@@ -616,6 +674,8 @@ export interface AppSettings {
   aiAdvisorReviewModel?: string;
   aiAdvisorExtraPrompt?: string;
   aiAdvisorIncludeMeta?: boolean;
+  streamOverlayEnabled?: boolean;
+  streamOverlay?: StreamOverlayConfig;
   layout: OverlayLayout;
 }
 

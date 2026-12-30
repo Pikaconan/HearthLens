@@ -17,6 +17,7 @@ export interface PanelControls {
 interface DraggablePanelProps extends PanelControls {
   panelKey: keyof OverlayLayout;
   title: string;
+  opaque?: boolean;
   children: React.ReactNode;
 }
 
@@ -27,6 +28,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   positionLocked,
   scale,
   title,
+  opaque = false,
   onMove,
   onDragEnd,
   onDragStateChange,
@@ -36,9 +38,11 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   const pos = layout[panelKey];
   const [dragging, setDragging] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
+  const bottomAnchored = pos.y < 0;
 
   useEffect(() => {
     return () => {
@@ -75,11 +79,14 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     e.stopPropagation();
 
     cleanupRef.current?.();
+    const rect = panelRef.current?.getBoundingClientRect();
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       origX: pos.x,
-      origY: pos.y,
+      // Bottom-anchored panels (y < 0) switch to normal top coordinates from the
+      // current visual top so dragging starts without a jump.
+      origY: bottomAnchored && rect ? rect.top : pos.y,
     };
     let dragActivated = !isLiveDrag;
     if (dragActivated) {
@@ -131,17 +138,24 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
 
   const liveDragEnabled = locked && !positionLocked;
 
+  const setPanelNode = (node: HTMLDivElement | null) => {
+    panelRef.current = node;
+    if (liveDragEnabled) {
+      registerInteractiveTarget?.(`drag-${panelKey}`)?.(node);
+    }
+  };
+
   return (
     <div
-      ref={liveDragEnabled ? registerInteractiveTarget?.(`drag-${panelKey}`) : undefined}
+      ref={setPanelNode}
       onMouseDown={liveDragEnabled ? (e) => startDrag(e, true) : undefined}
       style={{
         left: `${pos.x}px`,
-        top: `${pos.y}px`,
+        ...(bottomAnchored ? { bottom: "8px" } : { top: `${pos.y}px` }),
         transform: `scale(${scale})`,
-        transformOrigin: "top left",
+        transformOrigin: bottomAnchored ? "bottom left" : "top left",
       }}
-      className={`fixed rounded-2xl glass-panel text-slate-100 transition-shadow ${
+      className={`fixed rounded-2xl ${opaque ? "opaque-panel" : "glass-panel"} text-slate-100 transition-shadow ${
         !locked
           ? "ring-2 ring-[#2997ff]/70 cursor-move"
           : dragging

@@ -778,6 +778,10 @@ fn default_ai_advisor_panel_pos() -> PanelPosition {
     PanelPosition { x: 620.0, y: 180.0 }
 }
 
+fn default_live_card_pos() -> PanelPosition {
+    PanelPosition { x: 8.0, y: -1.0 }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayLayout {
@@ -805,6 +809,8 @@ pub struct OverlayLayout {
     pub hearthpilot_panel: PanelPosition,
     #[serde(default = "default_ai_advisor_panel_pos")]
     pub ai_advisor_panel: PanelPosition,
+    #[serde(default = "default_live_card_pos")]
+    pub live_card: PanelPosition,
 }
 
 impl Default for OverlayLayout {
@@ -824,6 +830,7 @@ impl Default for OverlayLayout {
             mulligan_guide: default_mulligan_guide_pos(),
             hearthpilot_panel: default_hearthpilot_panel_pos(),
             ai_advisor_panel: default_ai_advisor_panel_pos(),
+            live_card: default_live_card_pos(),
         }
     }
 }
@@ -958,6 +965,10 @@ pub struct AppSettings {
     pub ai_advisor_extra_prompt: String,
     #[serde(default = "default_true")]
     pub ai_advisor_include_meta: bool,
+    #[serde(default)]
+    pub stream_overlay_enabled: bool,
+    #[serde(default)]
+    pub stream_overlay: crate::stream_overlay::StreamOverlayConfig,
     pub layout: OverlayLayout,
 }
 
@@ -1015,6 +1026,8 @@ impl Default for AppSettings {
             ai_advisor_review_model: String::new(),
             ai_advisor_extra_prompt: String::new(),
             ai_advisor_include_meta: true,
+            stream_overlay_enabled: false,
+            stream_overlay: crate::stream_overlay::StreamOverlayConfig::default(),
             layout: OverlayLayout::default(),
         }
     }

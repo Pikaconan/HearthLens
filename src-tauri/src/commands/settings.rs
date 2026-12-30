@@ -61,6 +61,26 @@ fn apply_settings_patch(
             }
             continue;
         }
+        if k == "stream_overlay_enabled" {
+            base_obj.insert("streamOverlayEnabled".to_string(), v.clone());
+            continue;
+        }
+        if k == "streamOverlay" || k == "stream_overlay" {
+            if let Some(patch_stream) = v.as_object() {
+                let base_stream = base_obj
+                    .entry("streamOverlay".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if !base_stream.is_object() {
+                    *base_stream = serde_json::json!({});
+                }
+                if let Some(base_stream_obj) = base_stream.as_object_mut() {
+                    for (sk, sv) in patch_stream {
+                        base_stream_obj.insert(sk.clone(), sv.clone());
+                    }
+                }
+            }
+            continue;
+        }
         // Process secrets separately so malformed key values cannot be
         // interpolated into serde diagnostics.
         if k != "aiAdvisorApiKey" && k != "aiAdvisorHasApiKey" {
@@ -85,7 +105,35 @@ fn apply_settings_patch(
     };
     parsed.ai_advisor_has_api_key = !parsed.ai_advisor_api_key.is_empty();
     normalize_counter_settings(&mut parsed);
+    let stream_patch = patch_obj
+        .get("streamOverlay")
+        .or_else(|| patch_obj.get("stream_overlay"))
+        .and_then(|value| value.as_object());
+    if let Some(stream_patch) = stream_patch {
+        let media_mode_patched =
+            stream_patch.contains_key("mediaMode") || stream_patch.contains_key("media_mode");
+        let camera_patched = stream_patch
+            .get("cameraEnabled")
+            .or_else(|| stream_patch.get("camera_enabled"))
+            .and_then(|value| value.as_bool());
+        if !media_mode_patched {
+            if let Some(camera_enabled) = camera_patched {
+                crate::stream_overlay::apply_legacy_camera_toggle(
+                    &mut parsed.stream_overlay,
+                    camera_enabled,
+                );
+            }
+        }
+    }
+    normalize_stream_overlay_settings(&mut parsed);
     Ok(parsed)
+}
+
+/// Normalize stream overlay settings at every persistence boundary (unknown themes
+/// fall back to `hearthlens_dark`, numeric ranges and text lengths are clamped).
+pub(crate) fn normalize_stream_overlay_settings(settings: &mut AppSettings) {
+    settings.stream_overlay =
+        crate::stream_overlay::normalize_stream_overlay_config(settings.stream_overlay.clone());
 }
 
 /// Normalize disabled counter ids against the authoritative catalog.
@@ -113,9 +161,15 @@ pub(crate) async fn patch_settings(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<AppSettings, String> {
-    let (merged, theme_changed, lock_changed, hp_disabled, ai_disabled) = {
+    let cache_root = crate::app_data_root(&app).join("cache");
+    let (merged, prev_media_path, theme_changed, lock_changed, hp_disabled, ai_disabled) = {
         let mut guard = state.settings.lock().unwrap();
-        let next = apply_settings_patch(&guard, &patch)?;
+        let prev_media_path = guard.stream_overlay.media_file_path.clone();
+        let mut next = apply_settings_patch(&guard, &patch)?;
+        crate::stream_overlay::sanitize_stream_overlay_media_path(
+            &mut next.stream_overlay,
+            &cache_root,
+        );
         let theme_changed = next.theme_mode != guard.theme_mode;
         let lock_changed = next.overlay_locked != guard.overlay_locked;
         let hp_disabled = guard.hearthpilot_enabled && !next.hearthpilot_enabled;
@@ -125,8 +179,35 @@ pub(crate) async fn patch_settings(
             .lock()
             .unwrap()
             .commit_settings(&mut guard, next)?;
-        (next, theme_changed, lock_changed, hp_disabled, ai_disabled)
+        (
+            next,
+            prev_media_path,
+            theme_changed,
+            lock_changed,
+            hp_disabled,
+            ai_disabled,
+        )
     };
+    if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
+        // Re-check the latest authoritative reference while holding the settings lock so an
+        // out-of-order concurrent commit (A->B then B->A) can never delete a restored file.
+        let cleanup_result = {
+            let guard = state.settings.lock().unwrap();
+            let latest_media_path = guard.stream_overlay.media_file_path.clone();
+            if latest_media_path == prev_media_path {
+                Ok(())
+            } else {
+                crate::stream_overlay::cleanup_replaced_managed_media(
+                    &cache_root,
+                    &prev_media_path,
+                    &latest_media_path,
+                )
+            }
+        };
+        if let Err(err) = cleanup_result {
+            crate::app_log::warn("stream_overlay", &format!("清理旧媒体缓存失败：{err}"));
+        }
+    }
 
     if hp_disabled {
         state.hearthpilot.lock().unwrap().stop(Some(&app));
@@ -139,6 +220,10 @@ pub(crate) async fn patch_settings(
         state.game_state.lock().unwrap().clear_timeline();
     }
 
+    state
+        .stream_overlay
+        .apply_settings(merged.stream_overlay_enabled, &merged.stream_overlay);
+    crate::seed_stream_overlay_snapshot(&state).await;
     if theme_changed {
         apply_main_window_theme(&app, &merged.theme_mode);
     }
@@ -168,6 +253,10 @@ pub(crate) async fn manage_overlay_profile(
             .unwrap()
             .commit_settings(&mut guard, next)?
     };
+    state
+        .stream_overlay
+        .apply_settings(saved.stream_overlay_enabled, &saved.stream_overlay);
+    crate::seed_stream_overlay_snapshot(&state).await;
     let _ = app.emit("overlay-settings-updated", &saved);
     Ok(saved)
 }
@@ -181,8 +270,10 @@ pub(crate) async fn save_settings(
     // B3: `active_deck_id` is exclusively owned by deck-selection commands (`set_active_deck`,
     // `delete_deck`, `Decks.log`, `meta_import_deck`). Never let a stale theme/layout settings
     // snapshot overwrite the authoritative `active_deck_id`.
-    let (merged, ai_disabled) = {
+    let cache_root = crate::app_data_root(&app).join("cache");
+    let (merged, prev_media_path, ai_disabled) = {
         let mut guard = state.settings.lock().unwrap();
+        let prev_media_path = guard.stream_overlay.media_file_path.clone();
         let mut next = settings;
         next.active_deck_id = guard.active_deck_id.clone();
         next.overlay_profiles.clone_from(&guard.overlay_profiles);
@@ -197,14 +288,39 @@ pub(crate) async fn save_settings(
         };
         next.ai_advisor_has_api_key = !next.ai_advisor_api_key.is_empty();
         normalize_counter_settings(&mut next);
+        normalize_stream_overlay_settings(&mut next);
+        crate::stream_overlay::sanitize_stream_overlay_media_path(
+            &mut next.stream_overlay,
+            &cache_root,
+        );
         let ai_disabled = guard.ai_advisor_enabled && !next.ai_advisor_enabled;
         let next = state
             .storage
             .lock()
             .unwrap()
             .commit_settings(&mut guard, next)?;
-        (next, ai_disabled)
+        (next, prev_media_path, ai_disabled)
     };
+    if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
+        // Re-check the latest authoritative reference while holding the settings lock so an
+        // out-of-order concurrent commit (A->B then B->A) can never delete a restored file.
+        let cleanup_result = {
+            let guard = state.settings.lock().unwrap();
+            let latest_media_path = guard.stream_overlay.media_file_path.clone();
+            if latest_media_path == prev_media_path {
+                Ok(())
+            } else {
+                crate::stream_overlay::cleanup_replaced_managed_media(
+                    &cache_root,
+                    &prev_media_path,
+                    &latest_media_path,
+                )
+            }
+        };
+        if let Err(err) = cleanup_result {
+            crate::app_log::warn("stream_overlay", &format!("清理旧媒体缓存失败：{err}"));
+        }
+    }
 
     if ai_disabled {
         let mut mgr = state.ai_advisor.lock().unwrap();
@@ -213,6 +329,10 @@ pub(crate) async fn save_settings(
         drop(mgr);
         state.game_state.lock().unwrap().clear_timeline();
     }
+    state
+        .stream_overlay
+        .apply_settings(merged.stream_overlay_enabled, &merged.stream_overlay);
+    crate::seed_stream_overlay_snapshot(&state).await;
     apply_main_window_theme(&app, &merged.theme_mode);
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_ignore_cursor_events(merged.overlay_locked);
@@ -264,6 +384,158 @@ mod tests {
         assert_eq!(patched.theme_mode, "light");
         assert_eq!(patched.locale, "zhCN");
         assert_eq!(patched.meta_api_base_url, "https://old-temp.example.com");
+    }
+
+    #[test]
+    fn stream_overlay_patch_deep_merges_fields_and_normalizes() {
+        let created = apply_settings_patch(
+            &AppSettings::default(),
+            &serde_json::json!({
+                "streamOverlayEnabled": true,
+                "streamOverlay": {
+                    "alwaysVisible": true,
+                    "rankMode": "manual",
+                    "manualRank": 321,
+                    "manualRankLabel": "  传说第 321  ",
+                    "streamerName": "  测试主播  ",
+                    "tagline": "  零端口直播  ",
+                    "statsScope": "today",
+                    "cameraEnabled": true,
+                    "cameraAspect": "16:9",
+                    "theme": "minimal",
+                    "port": 30123
+                }
+            }),
+        )
+        .unwrap();
+        assert!(created.stream_overlay_enabled);
+        assert!(created.stream_overlay.always_visible);
+        assert_eq!(created.stream_overlay.rank_mode, "manual");
+        assert_eq!(created.stream_overlay.manual_rank, 321);
+        assert_eq!(created.stream_overlay.manual_rank_label, "传说第 321");
+        assert_eq!(created.stream_overlay.streamer_name, "测试主播");
+        assert_eq!(created.stream_overlay.tagline, "零端口直播");
+        assert_eq!(created.stream_overlay.stats_scope, "today");
+        assert!(created.stream_overlay.camera_enabled);
+        assert_eq!(created.stream_overlay.media_mode, "camera");
+        assert_eq!(created.stream_overlay.camera_aspect, "16:9");
+
+        // Partial nested patch must not clobber sibling fields; removed legacy keys are ignored.
+        let updated = apply_settings_patch(
+            &created,
+            &serde_json::json!({
+                "streamOverlay": {
+                    "rankMode": "auto_capture",
+                    "manualRank": 999999,
+                    "rankCaptureX": 99.0,
+                    "statsScope": "active_deck",
+                    "streamerName": "",
+                    "cameraMirror": false,
+                    "cameraDeviceId": "d".repeat(400),
+                    "theme": "hearthlens_light",
+                    "rankModeUnknown": "cutout"
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(updated.stream_overlay.rank_mode, "auto_capture");
+        assert_eq!(updated.stream_overlay.manual_rank, 99999);
+        assert_eq!(updated.stream_overlay.rank_capture_x, 0.40);
+        assert_eq!(updated.stream_overlay.stats_scope, "active_deck");
+        assert_eq!(updated.stream_overlay.streamer_name, "");
+        assert!(!updated.stream_overlay.camera_mirror);
+        assert_eq!(updated.stream_overlay.camera_device_id.chars().count(), 256);
+        assert!(updated.stream_overlay.always_visible);
+        assert_eq!(updated.stream_overlay.tagline, "零端口直播");
+        assert!(updated.stream_overlay.camera_enabled);
+        assert_eq!(updated.stream_overlay.media_mode, "camera");
+        assert_eq!(updated.stream_overlay.camera_aspect, "16:9");
+        assert!(updated.stream_overlay_enabled);
+
+        // Toggling the top-level switch keeps the nested configuration intact.
+        let disabled = apply_settings_patch(
+            &updated,
+            &serde_json::json!({ "streamOverlayEnabled": false }),
+        )
+        .unwrap();
+        assert!(!disabled.stream_overlay_enabled);
+        assert_eq!(disabled.stream_overlay.stats_scope, "active_deck");
+
+        // Unknown scope/mode values fall back safely; numeric ranges clamp.
+        let clamped = apply_settings_patch(
+            &disabled,
+            &serde_json::json!({
+                "streamOverlay": {
+                    "rankMode": "cutout",
+                    "statsScope": "weird",
+                    "manualRank": 0,
+                    "rankCaptureY": 0.0,
+                    "rankCaptureSize": 9.0,
+                    "cameraAspect": "1:1"
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(clamped.stream_overlay.rank_mode, "auto_capture");
+        assert_eq!(clamped.stream_overlay.stats_scope, "session");
+        assert_eq!(clamped.stream_overlay.manual_rank, 1);
+        assert_eq!(clamped.stream_overlay.rank_capture_y, 0.5);
+        assert_eq!(clamped.stream_overlay.rank_capture_size, 0.25);
+        assert_eq!(clamped.stream_overlay.camera_aspect, "4:3");
+
+        // mediaMode and legacy cameraEnabled stay in lockstep in both patch directions.
+        let video = apply_settings_patch(
+            &clamped,
+            &serde_json::json!({ "streamOverlay": { "mediaMode": "video", "cameraEnabled": true } }),
+        )
+        .unwrap();
+        assert_eq!(video.stream_overlay.media_mode, "video");
+        assert!(!video.stream_overlay.camera_enabled);
+        let image = apply_settings_patch(
+            &clamped,
+            &serde_json::json!({ "streamOverlay": { "mediaMode": "image" } }),
+        )
+        .unwrap();
+        assert_eq!(image.stream_overlay.media_mode, "image");
+        assert!(!image.stream_overlay.camera_enabled);
+        let kept_image = apply_settings_patch(
+            &image,
+            &serde_json::json!({ "streamOverlay": { "cameraEnabled": false } }),
+        )
+        .unwrap();
+        assert_eq!(kept_image.stream_overlay.media_mode, "image");
+        assert!(!kept_image.stream_overlay.camera_enabled);
+        let legacy_on = apply_settings_patch(
+            &kept_image,
+            &serde_json::json!({ "streamOverlay": { "cameraEnabled": true } }),
+        )
+        .unwrap();
+        assert_eq!(legacy_on.stream_overlay.media_mode, "camera");
+        assert!(legacy_on.stream_overlay.camera_enabled);
+        let legacy_off = apply_settings_patch(
+            &legacy_on,
+            &serde_json::json!({ "streamOverlay": { "cameraEnabled": false } }),
+        )
+        .unwrap();
+        assert_eq!(legacy_off.stream_overlay.media_mode, "off");
+        assert!(!legacy_off.stream_overlay.camera_enabled);
+
+        let appearance = apply_settings_patch(
+            &legacy_off,
+            &serde_json::json!({
+                "streamOverlay": {
+                    "cardWidth": 999,
+                    "opaqueBackground": false,
+                    "mediaFit": "contain",
+                    "mediaFilePath": " C:\\bad\u{0000}path "
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(appearance.stream_overlay.card_width, 440);
+        assert!(!appearance.stream_overlay.opaque_background);
+        assert_eq!(appearance.stream_overlay.media_fit, "contain");
+        assert_eq!(appearance.stream_overlay.media_file_path, "");
     }
 
     #[test]

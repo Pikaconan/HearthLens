@@ -29,6 +29,8 @@ pub mod related_cards;
 mod replay;
 pub mod secret_engine;
 pub mod storage;
+pub mod stream_overlay;
+mod win_icon;
 
 use crate::background::spawn_background_tasks;
 use crate::card_db::CardDb;
@@ -62,6 +64,7 @@ pub struct AppState {
     pub meta_decks: Arc<Mutex<MetaDecksSnapshot>>,
     pub hearthpilot: Arc<Mutex<HearthPilotManager>>,
     pub ai_advisor: Arc<Mutex<AiAdvisorManager>>,
+    pub stream_overlay: Arc<crate::stream_overlay::StreamOverlayManager>,
 }
 
 impl AppState {
@@ -87,18 +90,37 @@ impl AppState {
         let mut last = self.published_summary.lock().unwrap();
         let snap = self.game_state.lock().unwrap().snapshot(db);
         let _ = app.emit_to("overlay", "game-state-updated", &snap);
-        if last
-            .publish_change(&snap, |summary| {
-                app.emit_to("main", "game-summary-updated", summary)
-            })
-            .is_err()
-        {
+        let publish_result = last.publish_change(&snap, |summary| {
+            app.emit_to("main", "game-summary-updated", summary)
+        });
+        drop(last);
+        if self.stream_overlay.is_enabled() {
+            self.stream_overlay.sync_game(&snap);
+        }
+        if publish_result.is_err() {
             app_log::warn(
                 "game_state",
                 "Game summary delivery failed. Will retry on next update.",
             );
         }
     }
+}
+
+/// Seed the stream overlay with the current live game/deck snapshot after it has
+/// been enabled at runtime or restored on startup. Callers must already have
+/// released settings/storage locks; the card_db read guard and game_state mutex
+/// are dropped before syncing into stream_overlay.
+pub(crate) async fn seed_stream_overlay_snapshot(state: &AppState) {
+    if !state.stream_overlay.is_enabled() {
+        return;
+    }
+    let db = state.card_db.read().await;
+    let snap = {
+        let gs = state.game_state.lock().unwrap();
+        gs.snapshot(&db)
+    };
+    drop(db);
+    state.stream_overlay.sync_game(&snap);
 }
 
 pub(crate) fn app_data_root(app: &AppHandle) -> PathBuf {
@@ -180,6 +202,10 @@ pub fn run() {
         }
     };
     let mut settings = storage.load_settings();
+    crate::stream_overlay::sanitize_stream_overlay_media_path(
+        &mut settings.stream_overlay,
+        &root.join("cache"),
+    );
     // Always start in safe click-through locked mode so overlay never blocks desktop on startup
     settings.overlay_locked = true;
     let card_db = CardDb::new(cache_dir, &settings.locale);
@@ -285,8 +311,10 @@ pub fn run() {
     };
 
     let startup_theme_mode = settings.theme_mode.clone();
+    let stream_overlay_config = settings.stream_overlay.clone();
+    let storage = Arc::new(Mutex::new(storage));
     let state = AppState {
-        storage: Arc::new(Mutex::new(storage)),
+        storage: storage.clone(),
         card_db: Arc::new(tokio::sync::RwLock::new(card_db)),
         published_summary: Mutex::new(gs.summary()),
         game_state: Arc::new(Mutex::new(gs)),
@@ -299,12 +327,42 @@ pub fn run() {
         meta_decks: Arc::new(Mutex::new(MetaDecksSnapshot::default())),
         hearthpilot: Arc::new(Mutex::new(HearthPilotManager::default())),
         ai_advisor: Arc::new(Mutex::new(AiAdvisorManager::default())),
+        stream_overlay: Arc::new(crate::stream_overlay::StreamOverlayManager::new(
+            stream_overlay_config,
+            storage,
+        )),
     };
+    state
+        .stream_overlay
+        .set_media_cache_root(root.join("cache"));
     // Immediately flush any persisted pending writes from a previous crashed/locked exit
     flush_pending_matches(&state, None);
 
     let app = tauri::Builder::default()
         .manage(state)
+        .on_permission_request(|webview, kind| {
+            let app_handle = webview.app_handle();
+            let state = app_handle.state::<AppState>();
+            let (stream_overlay_enabled, camera_enabled) = {
+                let settings = state.settings.lock().unwrap();
+                (
+                    settings.stream_overlay_enabled,
+                    settings.stream_overlay.camera_enabled
+                        && settings.stream_overlay.media_mode == "camera",
+                )
+            };
+            let probe_allowed = state.stream_overlay.is_camera_probe_allowed();
+            let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+            crate::stream_overlay::evaluate_webview_permission_with_dev(
+                &url,
+                webview.label(),
+                kind,
+                stream_overlay_enabled,
+                camera_enabled,
+                probe_allowed,
+                cfg!(debug_assertions),
+            )
+        })
         .register_asynchronous_uri_scheme_protocol("hsreplay", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -313,15 +371,27 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    let app = window.app_handle();
-                    if let Ok(mut hp) = app.state::<AppState>().hearthpilot.lock() {
-                        hp.stop(None);
+                match event {
+                    tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                        #[cfg(windows)]
+                        if let Ok(hwnd) = window.hwnd() {
+                            win_icon::apply_main_window_icon(hwnd.0 as isize, Some(*scale_factor));
+                        }
+                        #[cfg(not(windows))]
+                        let _ = scale_factor;
                     }
-                    if let Some(overlay) = app.get_webview_window("overlay") {
-                        let _ = overlay.destroy();
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        let app = window.app_handle();
+                        if let Ok(mut hp) = app.state::<AppState>().hearthpilot.lock() {
+                            hp.stop(None);
+                        }
+                        app.state::<AppState>().stream_overlay.shutdown();
+                        if let Some(overlay) = app.get_webview_window("overlay") {
+                            let _ = overlay.destroy();
+                        }
+                        app.exit(0);
                     }
-                    app.exit(0);
+                    _ => {}
                 }
             }
         })
@@ -331,9 +401,26 @@ pub fn run() {
                 let _ = main_win.show();
                 let _ = main_win.unminimize();
                 let _ = main_win.set_focus();
+                #[cfg(windows)]
+                if let Ok(hwnd) = main_win.hwnd() {
+                    win_icon::apply_main_window_icon(hwnd.0 as isize, None);
+                }
             }
 
             spawn_background_tasks(app.handle().clone());
+            let state = app.state::<AppState>();
+            state.stream_overlay.attach_app(app.handle().clone());
+            let (enabled, config) = {
+                let settings = state.settings.lock().unwrap();
+                (
+                    settings.stream_overlay_enabled,
+                    settings.stream_overlay.clone(),
+                )
+            };
+            state.stream_overlay.apply_settings(enabled, &config);
+            if enabled && state.stream_overlay.is_enabled() {
+                tauri::async_runtime::block_on(seed_stream_overlay_snapshot(&state));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -419,12 +506,21 @@ pub fn run() {
             commands::plugins::generate_match_ai_review,
             commands::plugins::get_match_ai_review,
             commands::plugins::list_reviewable_matches,
+            commands::stream_overlay::get_stream_overlay_state,
+            commands::stream_overlay::reset_stream_overlay_session,
+            commands::stream_overlay::set_stream_overlay_mock_mode,
+            commands::stream_overlay::capture_stream_overlay_rank_badge,
+            commands::stream_overlay::set_stream_overlay_camera_probe,
+            commands::stream_overlay::pick_stream_media_file,
+            commands::stream_overlay::import_stream_media_file,
+            commands::stream_overlay::clear_stream_media_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building HearthLens Tauri application");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            win_icon::cleanup_main_window_icons();
             app_log::info("shutdown", "HearthLens exiting cleanly");
             let state = app_handle.state::<AppState>();
             if let Ok(mut hp) = state.hearthpilot.lock() {
@@ -433,6 +529,7 @@ pub fn run() {
             if let Ok(mut mon) = state.fps_monitor.lock() {
                 mon.stop();
             }
+            state.stream_overlay.shutdown();
             // B2/B4: Flush any pending match writes and finalize recording using the shared
             // one-shot path so `pending_stop_match` links cleanly even on immediate app exit.
             flush_pending_matches(&state, None);

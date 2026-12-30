@@ -15,7 +15,7 @@ test("plugins page peer cards use restrained floating-vs-recessed selection", ()
   );
   assert.match(cards, /rounded-xl border \$\{[\s\S]{0,80}?border-\[var\(--accent-border\)\] bg-\[var\(--accent-soft\)\] text-\[var\(--accent\)\]/);
   assert.match(cards, /rounded-md bg-\[var\(--accent-soft\)\] px-1\.5 py-0\.5 text-\[10px\] font-medium text-\[var\(--accent-text\)\]/);
-  assert.equal((cards.match(/>\s*当前\s*</g) ?? []).length, 2);
+  assert.equal((cards.match(/>\s*当前\s*</g) ?? []).length, 3);
   // Unselected: clearly recessed with neutral icon container and secondary title.
   assert.match(
     cards,
@@ -25,7 +25,7 @@ test("plugins page peer cards use restrained floating-vs-recessed selection", ()
   assert.match(cards, /text-\[var\(--text-secondary\)\]/);
   // Tags stay uniformly neutral (no blue selected tag variant).
   const tagClasses = cards.match(/className="rounded-full border border-\[var\(--border\)\] bg-\[var\(--bg-subtle\)\] px-2 py-0\.5 text-\[10px\] font-medium text-\[var\(--text-secondary\)\]"/g) ?? [];
-  assert.equal(tagClasses.length, 2, "both tag groups must use neutral styling");
+  assert.equal(tagClasses.length, 3, "all tag groups must use neutral styling");
   // Heavy decorations removed.
   assert.equal(cards.includes("ring-2"), false);
   assert.equal(cards.includes("当前配置中"), false);

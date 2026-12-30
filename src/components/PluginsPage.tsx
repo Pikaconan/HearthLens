@@ -15,6 +15,7 @@ import {
   FolderOpen,
   KeyRound,
   Play,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -44,8 +45,11 @@ import {
   type HearthPilotEnvCheck,
   type HearthPilotState,
   type ReviewableMatchItem,
+  type StreamOverlayState,
 } from "../types/tracker";
+import { resolveStreamOverlayBadge } from "../lib/streamOverlay";
 import { AiReviewModal } from "./AiReviewModal";
+import { StreamOverlayPluginDetail } from "./StreamOverlayPluginDetail";
 
 const HP_REPO_URL = "https://github.com/AmazingAmbudance/HearthPilot";
 const HP_RELEASES_URL = "https://github.com/AmazingAmbudance/HearthPilot/releases";
@@ -894,7 +898,11 @@ function resolveHpStatus(enabled: boolean, hpState: HearthPilotState | null) {
 
 const PLUGIN_TAB_AI = "ai" as const;
 const PLUGIN_TAB_HP = "hp" as const;
-type PluginTab = typeof PLUGIN_TAB_AI | typeof PLUGIN_TAB_HP;
+const PLUGIN_TAB_STREAM = "stream" as const;
+type PluginTab =
+  | typeof PLUGIN_TAB_AI
+  | typeof PLUGIN_TAB_HP
+  | typeof PLUGIN_TAB_STREAM;
 
 interface AiAdvisorDetailProps {
   settings: AppSettings | null;
@@ -1505,9 +1513,11 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
 }) => {
   const [selected, setSelected] = useState<PluginTab | null>(null);
   const [hpState, setHpState] = useState<HearthPilotState | null>(null);
+  const [streamState, setStreamState] = useState<StreamOverlayState | null>(null);
 
   const aiEnabled = Boolean(settings?.aiAdvisorEnabled);
   const hpEnabled = Boolean(settings?.hearthpilotEnabled);
+  const streamEnabled = Boolean(settings?.streamOverlayEnabled);
 
   useEffect(() => {
     let active = true;
@@ -1526,14 +1536,40 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
     };
   }, []);
 
-  // Default selection: the single enabled plugin; when both or none are
-  // enabled, prefer the AI advisor plugin.
+  useEffect(() => {
+    let active = true;
+    if (!streamEnabled) {
+      setStreamState(null);
+      return;
+    }
+    api
+      .getStreamOverlayState()
+      .then((st) => {
+        if (active) setStreamState(st);
+      })
+      .catch(() => {});
+    const unlisten = events.onStreamOverlayState((st) => {
+      if (active) setStreamState(st);
+    });
+    return () => {
+      active = false;
+      void unlisten.then((fn) => fn());
+    };
+  }, [streamEnabled]);
+
+  // Default selection: select the only enabled plugin; when multiple or none
+  // are enabled, prefer the AI advisor plugin.
   useEffect(() => {
     if (selected !== null || !settings) return;
-    if (aiEnabled && !hpEnabled) setSelected(PLUGIN_TAB_AI);
-    else if (hpEnabled && !aiEnabled) setSelected(PLUGIN_TAB_HP);
-    else setSelected(PLUGIN_TAB_AI);
-  }, [settings, selected, aiEnabled, hpEnabled]);
+    const enabledCount = [aiEnabled, hpEnabled, streamEnabled].filter(Boolean).length;
+    if (enabledCount === 1) {
+      if (aiEnabled && !hpEnabled) setSelected(PLUGIN_TAB_AI);
+      else if (hpEnabled && !aiEnabled) setSelected(PLUGIN_TAB_HP);
+      else setSelected(PLUGIN_TAB_STREAM);
+    } else {
+      setSelected(PLUGIN_TAB_AI);
+    }
+  }, [settings, selected, aiEnabled, hpEnabled, streamEnabled]);
 
   const aiBadge = aiEnabled
     ? {
@@ -1547,6 +1583,15 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
         dot: "bg-slate-400",
       };
   const hpBadge = resolveHpStatus(hpEnabled, hpState);
+  const streamBadge = resolveStreamOverlayBadge(streamState, streamEnabled);
+  const streamBadgeCls =
+    streamBadge.tone === "ok"
+      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300"
+      : streamBadge.tone === "err"
+        ? "border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300"
+        : streamBadge.tone === "warn"
+          ? "border-amber-500/35 bg-amber-500/12 text-amber-600 dark:text-amber-300"
+          : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-tertiary)]";
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -1561,7 +1606,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
       </div>
 
       {/* Peer plugin selector cards */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <button
           type="button"
           onClick={() => setSelected(PLUGIN_TAB_AI)}
@@ -1691,6 +1736,71 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
             接入开源 PyTorch + FasterStone 本地博弈推演引擎，在浮窗内本地输出回合打法、留牌、发现抉择与胜率推演。
           </p>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setSelected(PLUGIN_TAB_STREAM)}
+          aria-pressed={selected === PLUGIN_TAB_STREAM}
+          className={`rounded-2xl border p-4 text-left transition-all duration-200 cursor-pointer ${
+            selected === PLUGIN_TAB_STREAM
+              ? "border-[var(--accent)]/75 bg-[var(--bg-elevated)] shadow-[var(--shadow-hover)] ring-1 ring-[var(--accent-border)]"
+              : "border-[var(--border)] bg-[var(--bg-subtle)]/40 opacity-60 hover:opacity-90 hover:bg-[var(--bg-elevated)]/70 hover:border-[var(--border-strong)] shadow-none"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                  selected === PLUGIN_TAB_STREAM
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-tertiary)]"
+                }`}
+              >
+                <Radio className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h2
+                    className={`truncate text-sm font-bold ${
+                      selected === PLUGIN_TAB_STREAM
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    直播浮窗
+                  </h2>
+                  {selected === PLUGIN_TAB_STREAM && (
+                    <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
+                      当前
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">
+                  Native Overlay · Zero Port
+                </div>
+              </div>
+            </div>
+            <span
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${streamBadgeCls}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${streamBadge.dotClass}`} />
+              {streamBadge.text}
+            </span>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {["原生浮窗", "零端口开销", "段位·战绩·镜头"].map((tag) => (
+              <span
+                key={tag}
+                className="rounded-full border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+          <p className="mt-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+            游戏内原生透明浮窗展示段位徽章、自动战绩与可选摄像头，继承炉镜毛玻璃主题，零端口、关闭零开销。
+          </p>
+        </button>
       </div>
 
       {/* Selected plugin detail panel */}
@@ -1702,6 +1812,13 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
           settings={settings}
           hearthstoneRunning={hearthstoneRunning}
           onSettingsChanged={onSettingsChanged}
+        />
+      )}
+      {selected === PLUGIN_TAB_STREAM && (
+        <StreamOverlayPluginDetail
+          settings={settings}
+          onSettingsChanged={onSettingsChanged}
+          onStateChange={setStreamState}
         />
       )}
     </div>

@@ -19,82 +19,57 @@
 
 ### 桌面主界面（随 GitHub 亮/暗主题自动切换）
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/01-deck-library.png" />
-        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/01-deck-library.png" />
-        <img alt="HearthLens 卡组库（亮/暗主题）" src="assets/screenshots/light/01-deck-library.png" width="100%" />
-      </picture>
-      <br /><b>卡组库</b> — 在已保存的卡组中选择一套，查看法力曲线和卡牌列表。
-    </td>
-    <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/03-meta-decks.png" />
-        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/03-meta-decks.png" />
-        <img alt="HearthLens 环境卡组（亮/暗主题）" src="assets/screenshots/light/03-meta-decks.png" width="100%" />
-      </picture>
-      <br /><b>环境卡组</b> — 按模式、分段和补丁筛选环境卡组，比较胜率与场次。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/02-card-gallery.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/02-card-gallery.jpg" />
-        <img alt="HearthLens 卡牌图鉴（亮/暗主题）" src="assets/screenshots/light/02-card-gallery.jpg" width="100%" />
-      </picture>
-      <br /><b>卡牌图鉴</b> — 按职业、费用和关键词筛选卡牌，查看高清卡图与效果。
-    </td>
-    <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/04-match-stats.png" />
-        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/04-match-stats.png" />
-        <img alt="HearthLens 战绩统计（亮/暗主题）" src="assets/screenshots/light/04-match-stats.png" width="100%" />
-      </picture>
-      <br /><b>战绩统计</b> — 查看先后手胜率、对局用时和近七天战绩趋势。
-    </td>
-  </tr>
-</table>
-
-<details>
-<summary>展开查看系统设置（外观主题与 GPU 零拷贝录屏配置）</summary>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/01-deck-library.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/01-deck-library.png" />
+    <img alt="HearthLens 卡组库（亮/暗主题）" src="assets/screenshots/light/01-deck-library.png" width="100%" />
+  </picture>
+  <br /><b>卡组库</b> — 在已保存的卡组中选择一套，查看法力曲线和卡牌列表。
+</p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/07-settings.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/07-settings.png" />
-    <img alt="HearthLens 系统设置（亮/暗主题）" src="assets/screenshots/light/07-settings.png" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/02-card-gallery.jpg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/02-card-gallery.jpg" />
+    <img alt="HearthLens 卡牌图鉴（亮/暗主题）" src="assets/screenshots/light/02-card-gallery.jpg" width="100%" />
   </picture>
-  <br /><b>系统设置</b> — 选择外观主题，为对局录像设置画质和编码格式。
+  <br /><b>卡牌图鉴</b> — 按职业、费用和关键词筛选卡牌，查看高清卡图与效果。
 </p>
 
-</details>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/03-meta-decks.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/03-meta-decks.png" />
+    <img alt="HearthLens 环境卡组（亮/暗主题）" src="assets/screenshots/light/03-meta-decks.png" width="100%" />
+  </picture>
+  <br /><b>环境卡组</b> — 按模式、分段和补丁筛选环境卡组，比较胜率与场次。
+</p>
 
-### 游戏内实机与复盘
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/04-match-stats.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/04-match-stats.png" />
+    <img alt="HearthLens 战绩统计（亮/暗主题）" src="assets/screenshots/light/04-match-stats.png" width="100%" />
+  </picture>
+  <br /><b>战绩统计</b> — 查看先后手胜率、对局用时和近七天战绩趋势。
+</p>
+
+### 游戏内实机
 
 <p align="center">
   <img alt="HearthLens 实时透明浮窗全景" src="assets/screenshots/live-tracker.jpg" width="100%" />
   <br /><b>实时透明浮窗全景</b> — 对局中同时查看双向牌库、回合计时、机制计数器与双方场攻。
 </p>
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img alt="HearthLens 发现池悬停/锁定预览" src="assets/screenshots/discover-pool.jpg" width="100%" />
-      <br /><b>发现池预览</b> — 悬停或双击锁定发现牌，查看当前职业与模式的完整候选池。
-    </td>
-    <td width="50%" align="center">
-      <img alt="HearthLens 实时双方场攻计算" src="assets/screenshots/board-attack.jpg" width="100%" />
-      <br /><b>实时双方场攻</b> — 独立场攻浮窗，随随从入场、攻击与风怒逐次动态更新。
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img alt="HearthLens 发现池悬停/锁定预览" src="assets/screenshots/discover-pool.jpg" width="100%" />
+  <br /><b>发现池预览</b> — 悬停或双击锁定发现牌，查看当前职业与模式的完整候选池。
+</p>
 
 <p align="center">
-  <img alt="HearthLens GPU 零拷贝逐回合时间轴录像复盘" src="assets/screenshots/turn-replay.jpg" width="100%" />
-  <br /><b>逐回合时间轴录像复盘</b> — GPU 零拷贝 4K 60fps 录屏，点击时间轴回合节点跳转回放。
+  <img alt="HearthLens 实时双方场攻计算" src="assets/screenshots/board-attack.jpg" width="100%" />
+  <br /><b>实时双方场攻</b> — 独立场攻浮窗，随随从入场、攻击与风怒逐次动态更新。
 </p>
 
 ---
@@ -180,7 +155,7 @@ hearthlens/
 │   ├── lib/                    # Tauri 命令/事件封装、AI 军师预设、计数器过滤、留牌文案与段位工具、主题工具、全局快捷键解析与录制（hotkey.ts）、浮窗自适应布局映射/Clamp（overlayLayout.ts）
 │   └── types/                  # TypeScript 数据类型定义
 ├── tests/                      # 前端 Node 单测与回归测试（含 AI 军师、计数器开关、界面布局等）
-├── assets/screenshots/         # README 精选界面预览截图（桌面主界面亮/暗主题与游戏实机/复盘）
+├── assets/screenshots/         # README 精选界面预览截图（桌面主界面亮/暗主题与游戏内实机）
 ├── src-tauri/                  # 后端 Rust
 │   ├── src/
 │   │   ├── lib.rs              # 启动与退出、应用状态、Tauri 命令注册

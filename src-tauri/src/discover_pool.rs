@@ -42,11 +42,15 @@ impl Default for PoolRule {
     }
 }
 
-/// Curated explicit rule table for 40+ popular Standard & Wild Discover / random-generation cards.
+/// Curated explicit rule table for verified Discover / random-generation cards.
+///
+/// Every entry here was checked against the local HearthstoneJSON cache. Do not
+/// add guessed card IDs: non-Discover / non-random cards (for example Prince
+/// Renathal `REV_018` / `CORE_REV_018`) must never be treated as Discover sources.
 fn explicit_rule_for_card(card_id: &str) -> Option<PoolRule> {
     let base = card_id.strip_prefix("CORE_").unwrap_or(card_id);
     match card_id {
-        // Mage / Rogue Discover staples
+        // Wand Thief (SCH_350): Discover a Mage spell.
         "SCH_350" => Some(PoolRule {
             rule_label: "法师法术".into(),
             card_type: Some("SPELL"),
@@ -54,47 +58,25 @@ fn explicit_rule_for_card(card_id: &str) -> Option<PoolRule> {
             fixed_class: Some("MAGE"),
             ..Default::default()
         }),
-        "UNG_941" | "CORE_UNG_941" | "ETC_206" | "TTN_476" | "REV_000" | "BAR_541" | "RLK_542"
-        | "WW_422" | "VAC_508" | "GDB_305" => Some(PoolRule {
-            rule_label: "本职业法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            ..Default::default()
-        }),
-        "TID_707" => Some(PoolRule {
-            rule_label: "≤3费本职业法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            max_cost: Some(3),
-            ..Default::default()
-        }),
-        "RLK_543" => Some(PoolRule {
-            rule_label: "本职业奥秘".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            mechanic: Some("SECRET"),
-            ..Default::default()
-        }),
+        // Primordial Glyph (UNG_941 / CORE_UNG_941), Infinitize the Maxitude
+        // (ETC_206), Suspicious Alchemist (REV_000), Runed Orb (BAR_541),
+        // Ghost Writer (ETC_088): Discover a spell from your class.
+        "UNG_941" | "CORE_UNG_941" | "ETC_206" | "REV_000" | "BAR_541" | "ETC_088" => {
+            Some(PoolRule {
+                rule_label: "本职业法术".into(),
+                card_type: Some("SPELL"),
+                include_neutral: false,
+                ..Default::default()
+            })
+        }
+        // Scarab Keychain (TOY_006): Discover a 2-Cost card.
         "TOY_006" => Some(PoolRule {
             rule_label: "2费卡牌".into(),
             exact_cost: Some(2),
             include_neutral: true,
             ..Default::default()
         }),
-        "WW_331" => Some(PoolRule {
-            rule_label: "1费随从".into(),
-            card_type: Some("MINION"),
-            exact_cost: Some(1),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "TSC_020" | "RLK_834" | "RLK_018" => Some(PoolRule {
-            rule_label: "亡灵随从".into(),
-            card_type: Some("MINION"),
-            race: Some("UNDEAD"),
-            include_neutral: true,
-            ..Default::default()
-        }),
+        // Frost Strike (RLK_025): Discover a Frost Rune card (Death Knight spell).
         "RLK_025" => Some(PoolRule {
             rule_label: "冰霜法术".into(),
             card_type: Some("SPELL"),
@@ -102,125 +84,19 @@ fn explicit_rule_for_card(card_id: &str) -> Option<PoolRule> {
             spell_school: Some("FROST"),
             ..Default::default()
         }),
-        "RLK_066" => Some(PoolRule {
-            rule_label: "鲜血/本职业牌".into(),
-            include_neutral: false,
-            ..Default::default()
-        }),
-        "BAR_065" | "SW_059" | "RLK_833" | "REV_906" | "ETC_088" => Some(PoolRule {
-            rule_label: "本职业法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            ..Default::default()
-        }),
-        "WW_001" | "WW_818" | "AV_258" | "DRG_229" | "TID_001" | "TOY_380" => Some(PoolRule {
+        // Bronze Explorer (DRG_229): Discover a Dragon.
+        "DRG_229" => Some(PoolRule {
             rule_label: "龙牌".into(),
             card_type: Some("MINION"),
             race: Some("DRAGON"),
             include_neutral: true,
             ..Default::default()
         }),
-        "TTN_737" | "BOT_251" | "TOY_606" | "TSC_632" => Some(PoolRule {
-            rule_label: "机械随从".into(),
-            card_type: Some("MINION"),
-            race: Some("MECH"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "UNG_813" | "WW_426" | "GDB_302" => Some(PoolRule {
-            rule_label: "元素随从".into(),
-            card_type: Some("MINION"),
-            race: Some("ELEMENTAL"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "AV_137" | "REV_336" | "WW_092" => Some(PoolRule {
-            rule_label: "亡语随从".into(),
-            card_type: Some("MINION"),
-            mechanic: Some("DEATHRATTLE"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "LOE_029" | "UNG_937" | "DAL_086" | "BAR_074" | "TTN_922" => Some(PoolRule {
-            rule_label: "嘲讽随从".into(),
-            card_type: Some("MINION"),
-            mechanic: Some("TAUNT"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "ETC_338" | "REV_018" => Some(PoolRule {
-            rule_label: "传说随从".into(),
-            card_type: Some("MINION"),
-            rarity: Some("LEGENDARY"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "WW_411" | "VAC_332" | "REV_938" => Some(PoolRule {
+        // Stick Up (WW_411): Discover a Quickdraw card from another class.
+        "WW_411" => Some(PoolRule {
             rule_label: "其他职业卡牌".into(),
             other_class_only: true,
             include_neutral: false,
-            ..Default::default()
-        }),
-        "DED_002" | "TID_713" | "VAC_926" => Some(PoolRule {
-            rule_label: "野兽随从".into(),
-            card_type: Some("MINION"),
-            race: Some("BEAST"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "TTN_858" | "VAC_941" => Some(PoolRule {
-            rule_label: "神圣法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            spell_school: Some("HOLY"),
-            ..Default::default()
-        }),
-        "YOG_516" | "TTN_487" => Some(PoolRule {
-            rule_label: "暗影法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            spell_school: Some("SHADOW"),
-            ..Default::default()
-        }),
-        "ETC_375" | "WW_815" => Some(PoolRule {
-            rule_label: "自然法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            spell_school: Some("NATURE"),
-            ..Default::default()
-        }),
-        "TTN_477" | "VAC_440" => Some(PoolRule {
-            rule_label: "火焰法术".into(),
-            card_type: Some("SPELL"),
-            include_neutral: false,
-            spell_school: Some("FIRE"),
-            ..Default::default()
-        }),
-        "TID_704" | "TSC_059" => Some(PoolRule {
-            rule_label: "武器牌".into(),
-            card_type: Some("WEAPON"),
-            include_neutral: false,
-            ..Default::default()
-        }),
-        "VAC_959" | "TOY_800" => Some(PoolRule {
-            rule_label: "恶魔随从".into(),
-            card_type: Some("MINION"),
-            race: Some("DEMON"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "TSC_069" | "VAC_512" => Some(PoolRule {
-            rule_label: "纳迦随从".into(),
-            card_type: Some("MINION"),
-            race: Some("NAGA"),
-            include_neutral: true,
-            ..Default::default()
-        }),
-        "VAC_933" | "TOY_505" => Some(PoolRule {
-            rule_label: "海盗随从".into(),
-            card_type: Some("MINION"),
-            race: Some("PIRATE"),
-            include_neutral: true,
             ..Default::default()
         }),
         _ if base == "UNG_941" => Some(PoolRule {
@@ -673,5 +549,42 @@ mod tests {
         }
         assert_eq!(gs.game_format, "CASUAL");
         assert!(!gs.is_standard_card_pool(), "GT_CASUAL + FT_WILD must use Wild pool");
+    }
+
+    #[test]
+    fn test_prince_renathal_is_not_a_discover_source() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_disc_renathal"), "zhCN");
+        for (dbf_id, card_id) in [(79767, "REV_018"), (111689, "CORE_REV_018")] {
+            db.insert_card_for_test(crate::models::CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: "雷纳索尔王子".to_string(),
+                cost: 3,
+                card_class: "NEUTRAL".to_string(),
+                rarity: "LEGENDARY".to_string(),
+                card_type: "MINION".to_string(),
+                text: "你的套牌容量和初始生命值为40。".to_string(),
+                attack: Some(3),
+                health: Some(4),
+                set: "REVENDRETH".to_string(),
+                mechanics: Vec::new(),
+                collectible: true,
+                spell_school: None,
+                races: Vec::new(),
+                classes: Vec::new(),
+                referenced_tags: Vec::new(),
+                ..Default::default()
+            });
+        }
+        for card_id in ["REV_018", "CORE_REV_018"] {
+            assert!(
+                query_discover_pool(card_id, "MAGE", true, &db).is_none(),
+                "{card_id} (Prince Renathal) must never produce a Discover pool"
+            );
+            assert!(query_discover_pool(card_id, "MAGE", false, &db).is_none());
+        }
+        // Sanity: the curated table no longer maps Renathal to legendary minions.
+        assert!(explicit_rule_for_card("REV_018").is_none());
+        assert!(explicit_rule_for_card("CORE_REV_018").is_none());
     }
 }

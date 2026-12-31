@@ -90,7 +90,12 @@ test("overlay panels preserve interactions, visibility and per-turn values", asy
     await page.mouse.move(135, 75);
     await page.mouse.up();
     await page.waitForFunction(() => window.layoutPatches.length, null, { timeout: 3000 });
-    assert.deepEqual(await page.evaluate(() => window.layoutPatches), [{ layout: { turnTimer: { x: 130, y: 70 } } }]);
+    const patches = await page.evaluate(() => window.layoutPatches);
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].layoutEpoch, 0);
+    assert.equal(patches[0].layout.referenceWidth, 1280);
+    assert.equal(patches[0].layout.referenceHeight, 720);
+    assert.deepEqual(patches[0].layout.turnTimer, { x: 103, y: 57 });
     await page.keyboard.press("Escape");
     await page.getByText("拖拽移动", { exact: true }).first().waitFor({ state: "hidden", timeout: 2000 });
     assert.equal(await count("拖拽移动"), 0);
@@ -187,9 +192,11 @@ test("overlay flushes two drags on Esc, keeps reset after a delayed save and rep
     await drag("我方牌库", 20, 20);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => window.revision >= 4, null, { timeout: 3000 });
-    assert.deepEqual(await page.evaluate(() => Object.assign({}, ...window.layoutPatches.map(p => p.layout))), {
-      turnTimer: { x: 120, y: 50 }, playerDeck: { x: 200, y: 45 },
-    });
+    const mergedDragPatch = await page.evaluate(() => Object.assign({}, ...window.layoutPatches.map(p => p.layout)));
+    assert.deepEqual(mergedDragPatch.turnTimer, { x: 93, y: 37 });
+    assert.deepEqual(mergedDragPatch.playerDeck, { x: 200, y: 37 });
+    assert.equal(mergedDragPatch.referenceWidth, 1280);
+    assert.equal(mergedDragPatch.referenceHeight, 720);
     await settingsEvent(page, { ...unlocked, revision: 8 });
     await page.evaluate(() => {
       window.delayWrite = new Promise((resolve) => { window.releaseWrite = resolve; });
@@ -290,6 +297,51 @@ test("deck filters, favorites and linked matchup records preserve the deck ID", 
   });
 });
 
+test("epoch=0 delayed drag response cannot overwrite a newer epoch=1 layout", async () => {
+  const prefs = {
+    ...unlocked,
+    overlayScale: 1,
+    overlayOpacity: 0.8,
+    overlayBlur: 12,
+    overlayTheme: "dark",
+    recordingMaxCount: 10,
+    overlayProfiles: [],
+    layoutEpoch: 0,
+  };
+  await replay({ ...fixture(), scenarios: [] }, async (page) => {
+    await settingsEvent(page, prefs);
+    await page.evaluate(() => {
+      window.delayWrite = new Promise((resolve) => {
+        window.releaseWrite = resolve;
+      });
+    });
+    await page.getByText("回合计时与机制计数", { exact: true }).first()
+      .dispatchEvent("mousedown", { clientX: 10, clientY: 10 }, { timeout: 3000 });
+    await page.mouse.move(50, 20);
+    await page.mouse.up();
+    await page.waitForFunction(() => window.layoutPatches.length > 0, null, { timeout: 3000 });
+    assert.equal(await page.evaluate(() => window.layoutPatches[0].layoutEpoch), 0);
+
+    // Profile switches to epoch=1 while the epoch=0 save response is still delayed.
+    await settingsEvent(page, {
+      ...prefs,
+      revision: 8,
+      layoutEpoch: 1,
+      layout: { ...prefs.layout, turnTimer: { x: 400, y: 130 } },
+    });
+    await page.waitForTimeout(50);
+    await page.evaluate(() => window.releaseWrite());
+    await page.waitForTimeout(100);
+    // turnTimer (x=400 @1920 reference) maps to left=267px at 1280x720.
+    const style = await page
+      .getByText("回合计时与机制计数", { exact: true })
+      .first()
+      .evaluate((el) => el.closest(".fixed")?.getAttribute("style") ?? "");
+    assert.match(style, /left: 267px/);
+    assert.equal(await page.evaluate(() => window.layoutPatches.length), 1);
+  });
+});
+
 test("overlay profiles handle duplicate names, write failures and stale pending drags", async () => {
   const prefs = { ...unlocked, overlayScale: 1, overlayOpacity: 0.8, overlayBlur: 12,
     overlayTheme: "dark", recordingMaxCount: 10, overlayProfiles: [], layoutEpoch: 0 };
@@ -308,9 +360,11 @@ test("overlay profiles handle duplicate names, write failures and stale pending 
     assert.equal(await page.evaluate(() => window.layoutPatches.length), 0);
     await drag();
     await page.waitForFunction(() => window.layoutPatches.length > 0, null, { timeout: 3000 });
-    assert.deepEqual(await page.evaluate(() => window.layoutPatches[0]), {
-      layoutEpoch: 1, layout: { turnTimer: { x: 440, y: 140 } },
-    });
+    const staleGuardPatch = await page.evaluate(() => window.layoutPatches[0]);
+    assert.equal(staleGuardPatch.layoutEpoch, 1);
+    assert.equal(staleGuardPatch.layout.referenceWidth, 1280);
+    assert.equal(staleGuardPatch.layout.referenceHeight, 720);
+    assert.deepEqual(staleGuardPatch.layout.turnTimer, { x: 307, y: 97 });
   }, async (page) => {
     page.setDefaultTimeout(10000);
     await settingsEvent(page, prefs);

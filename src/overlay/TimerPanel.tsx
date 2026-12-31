@@ -1,6 +1,7 @@
 import { Flame, Timer } from "lucide-react";
 import { filterEnabledCounters } from "../lib/counters";
 import { type GameStateSnapshot, type MechanicCounter } from "../types/tracker";
+import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import { DraggablePanel, type PanelControls } from "./DraggablePanel";
 import { type OverlayTargets } from "./targets";
 
@@ -158,7 +159,16 @@ export function TimerPanel({
             ) : (
               <div
                 ref={registerScrollContainer("timer-counters")}
-                className={`grid gap-1.5 max-h-[240px] overflow-y-auto overscroll-contain pr-0.5 ${
+                style={{
+                  maxHeight: buildPanelAvailableMaxHeightCss(
+                    controls.layout.turnTimer.y,
+                    controls.viewportHeight ?? window.innerHeight,
+                    controls.scale,
+                    undefined,
+                    58
+                  ),
+                }}
+                className={`grid gap-1.5 overflow-y-auto overscroll-contain pr-0.5 ${
                   hasBothSides ? "grid-cols-2" : "grid-cols-1"
                 }`}
               >

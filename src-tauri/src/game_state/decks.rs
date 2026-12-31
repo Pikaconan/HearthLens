@@ -1,7 +1,7 @@
 //! Read-only deck reconciliation, known positions, duplicates and sideboards.
 use super::{
-    is_chainbreaker_hogger_card_id, is_chainbreaker_hogger_dbf, is_chainbreaker_hogger_info,
-    is_coin_card, GameState,
+    fabled_card_kind_for_card_id, is_chainbreaker_hogger_card_id, is_chainbreaker_hogger_dbf,
+    is_chainbreaker_hogger_info, is_coin_card, FabledCardKind, GameState,
 };
 use crate::card_db::CardDb;
 use crate::models::{DeckStatusSummary, DuplicateCardEntry, ResolvedDeckCard, SideboardGroup};
@@ -124,36 +124,236 @@ impl GameState {
                     card.remaining = (card.remaining - 1).max(0);
                 }
             }
+
+            // Fabled (奇闻) start-of-game correction:
+            // - King Llane (TIME_875t) leaves its owner's deck for the opponent's deck
+            //   (real Power.log creates a new empty-CardID entity in the target deck).
+            // - Broxigar (TIME_020) vanishes into SETASIDE / REMOVEDFROMGAME.
+            // Source owner distinguishes our own bundle entities from an enemy
+            // King Llane token shuffled into our deck (mirror matches).
+            let entity_owner = |eid: i32, ent: &super::Entity| {
+                self.entity_fabled_source_owner(eid, ent)
+                    .unwrap_or_else(|| ent.effective_initial_controller())
+            };
+            let local_king_in_deck = self.entities.iter().any(|(&eid, e)| {
+                e.controller == local_pid
+                    && e.zone == "DECK"
+                    && e.fabled_kind(card_db) == Some(FabledCardKind::KingLlane)
+                    && entity_owner(eid, e) == local_pid
+            });
+            let local_brox_in_deck = self.entities.iter().any(|(&eid, e)| {
+                e.controller == local_pid
+                    && e.zone == "DECK"
+                    && e.fabled_kind(card_db) == Some(FabledCardKind::Broxigar)
+                    && entity_owner(eid, e) == local_pid
+            });
+            let mut deducted_fabled_king = false;
+            let mut deducted_fabled_brox = false;
+            for (&eid, ent) in &self.entities {
+                let kind = ent.fabled_kind(card_db).or_else(|| {
+                    self.fabled_deck_identities
+                        .get(&eid)
+                        .and_then(|cid| fabled_card_kind_for_card_id(cid, card_db))
+                });
+                let Some(kind) = kind else {
+                    continue;
+                };
+                if matches!(kind, FabledCardKind::BroxigarPortal) {
+                    continue;
+                }
+                if entity_owner(eid, ent) != local_pid {
+                    continue;
+                }
+                if deducted_entities.contains(&eid) {
+                    if kind == FabledCardKind::KingLlane {
+                        deducted_fabled_king = true;
+                    } else {
+                        deducted_fabled_brox = true;
+                    }
+                    continue;
+                }
+                let card_id = if ent.card_id.is_empty() {
+                    self.fabled_deck_identities
+                        .get(&eid)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    ent.fabled_card_id(kind, card_db).to_string()
+                };
+                if card_id.is_empty() {
+                    continue;
+                }
+                let transformed_away = ent.transformed
+                    && !ent.original_card_id.is_empty()
+                    && !ent.card_id.is_empty()
+                    && ent.card_id != ent.original_card_id;
+                let left_local_deck =
+                    ent.zone != "DECK" || ent.controller != local_pid || transformed_away;
+                if !left_local_deck {
+                    continue;
+                }
+                match kind {
+                    FabledCardKind::KingLlane => {
+                        if deducted_fabled_king {
+                            continue;
+                        }
+                        if let Some(card) = player_deck_map.get_mut(&(card_id.clone(), false)) {
+                            card.remaining = (card.remaining - 1).max(0);
+                            deducted_entities.insert(eid);
+                            deducted_fabled_king = true;
+                        }
+                    }
+                    FabledCardKind::Broxigar => {
+                        if deducted_fabled_brox {
+                            continue;
+                        }
+                        if let Some(card) = player_deck_map.get_mut(&(card_id.clone(), false)) {
+                            card.remaining = (card.remaining - 1).max(0);
+                            deducted_entities.insert(eid);
+                            deducted_fabled_brox = true;
+                        }
+                    }
+                    FabledCardKind::BroxigarPortal => {}
+                }
+            }
+            let fabled_entry_key = |kind: FabledCardKind| -> Option<String> {
+                player_deck_map.keys().find_map(|(cid, generated)| {
+                    (!*generated
+                        && fabled_card_kind_for_card_id(cid, card_db) == Some(kind))
+                        .then(|| cid.clone())
+                })
+            };
+            let king_entry_key = fabled_entry_key(FabledCardKind::KingLlane);
+            let brox_entry_key = fabled_entry_key(FabledCardKind::Broxigar);
+            if !deducted_fabled_king && !local_king_in_deck {
+                if let Some(key_cid) = king_entry_key {
+                    if self.fabled_king_bundle_owners.contains(&local_pid)
+                        || self.fabled_removed_cards.iter().any(|(pid, cid)| {
+                            *pid == local_pid
+                                && fabled_card_kind_for_card_id(cid, card_db)
+                                    == Some(FabledCardKind::KingLlane)
+                        })
+                    {
+                        if let Some(card) = player_deck_map.get_mut(&(key_cid, false)) {
+                            card.remaining = (card.remaining - 1).max(0);
+                        }
+                    }
+                }
+            }
+            if !deducted_fabled_brox && !local_brox_in_deck {
+                if let Some(key_cid) = brox_entry_key {
+                    if self.fabled_broxigar_bundle_owners.contains(&local_pid)
+                        || self.fabled_removed_cards.iter().any(|(pid, cid)| {
+                            *pid == local_pid
+                                && fabled_card_kind_for_card_id(cid, card_db)
+                                    == Some(FabledCardKind::Broxigar)
+                        })
+                    {
+                        if let Some(card) = player_deck_map.get_mut(&(key_cid, false)) {
+                            card.remaining = (card.remaining - 1).max(0);
+                        }
+                    }
+                }
+            }
         }
 
         // Add any shuffled / generated / transformed cards currently in local player's DECK
+        let mut fabled_deck_seen: HashMap<String, usize> = HashMap::new();
         for (&eid, ent) in &self.entities {
             let transformed_in_deck = ent.transformed
                 && !ent.original_card_id.is_empty()
                 && !ent.card_id.is_empty()
                 && ent.card_id != ent.original_card_id;
             let is_hogger_copy = self.is_hogger_created_entity(local_pid, eid);
+            let fabled_kind = ent.fabled_kind(card_db).or_else(|| {
+                self.fabled_deck_identities
+                    .get(&eid)
+                    .and_then(|cid| fabled_card_kind_for_card_id(cid, card_db))
+            });
+            let effective_card_id = if !ent.card_id.is_empty() {
+                ent.card_id.clone()
+            } else if let Some(cid) = self.fabled_deck_identities.get(&eid) {
+                cid.clone()
+            } else if let Some(kind) = fabled_kind {
+                ent.fabled_card_id(kind, card_db).to_string()
+            } else {
+                String::new()
+            };
             if ent.controller == local_pid
                 && ent.zone == "DECK"
-                && !ent.card_id.is_empty()
-                && (ent.has_any_creator()
+                && !effective_card_id.is_empty()
+                && fabled_kind.is_some()
+            {
+                let seen = fabled_deck_seen
+                    .entry(effective_card_id.clone())
+                    .or_insert(0);
+                *seen += 1;
+                let base_remaining = player_deck_map
+                    .get(&(effective_card_id.clone(), false))
+                    .map(|card| card.remaining)
+                    .unwrap_or(0);
+                // The active-deck base entry already counts the matching deck
+                // entity; only genuinely extra copies become generated entries.
+                if base_remaining > 0 && (*seen as i32) <= base_remaining {
+                    continue;
+                }
+            }
+            let fabled_add_override = matches!(
+                fabled_kind,
+                Some(FabledCardKind::KingLlane)
+                    | Some(FabledCardKind::Broxigar)
+                    | Some(FabledCardKind::BroxigarPortal)
+            );
+            if ent.controller == local_pid
+                && ent.zone == "DECK"
+                && !effective_card_id.is_empty()
+                && (fabled_add_override
+                    || ent.has_any_creator()
                     || is_hogger_copy
                     || !ent.initial_in_deck
                     || transformed_in_deck
                     || self.active_deck.is_none())
             {
-                let info = card_db.get_by_id(&ent.card_id);
-                let is_gen = ent.has_any_creator()
-                    || is_hogger_copy
-                    || !ent.initial_in_deck
-                    || transformed_in_deck;
+                let info = card_db.get_by_id(&effective_card_id);
+                let is_gen = match fabled_kind {
+                    Some(FabledCardKind::KingLlane) => {
+                        // Our own King Llane is a real deck card (never mislabel it as
+                        // generated); an opponent's King shuffled into our deck is
+                        // generated/shuffled-in, not part of our active deck.
+                        let own = if let Some(owner) = ent
+                            .fabled_source_owner
+                            .or_else(|| self.fabled_entity_source_owners.get(&eid).copied())
+                        {
+                            owner == local_pid
+                        } else {
+                            ent.effective_initial_controller() == local_pid
+                                || self.sog_triggers.iter().any(
+                                    |(pid, trigger_eid, trigger_cid)| {
+                                        *pid == local_pid
+                                            && (*trigger_eid == Some(eid)
+                                                || fabled_card_kind_for_card_id(trigger_cid, card_db)
+                                                    == Some(FabledCardKind::KingLlane))
+                                    },
+                                )
+                        };
+                        !own
+                    }
+                    Some(FabledCardKind::Broxigar) => false,
+                    Some(FabledCardKind::BroxigarPortal) => true,
+                    None => {
+                        ent.has_any_creator()
+                            || is_hogger_copy
+                            || !ent.initial_in_deck
+                            || transformed_in_deck
+                    }
+                };
                 let item = player_deck_map
-                    .entry((ent.card_id.clone(), is_gen))
+                    .entry((effective_card_id.clone(), is_gen))
                     .or_insert_with(|| {
                         ResolvedDeckCard::from_card_info(
                             0,
-                            ent.card_id.clone(),
-                            ent.card_id.clone(),
+                            effective_card_id.clone(),
+                            effective_card_id.clone(),
                             info,
                             0,
                             0,
@@ -342,6 +542,45 @@ impl GameState {
         (player_deck, player_deck_count)
     }
 
+    fn opponent_base_card_consumed(&self, opp_pid: i32, cid: &str) -> bool {
+        if cid.is_empty() {
+            return false;
+        }
+        if self
+            .fabled_consumed_cards
+            .iter()
+            .any(|(pid, consumed_cid, _)| *pid == opp_pid && consumed_cid == cid)
+        {
+            return true;
+        }
+        self.entities.values().any(|e| {
+            if e.controller != opp_pid {
+                return false;
+            }
+            let matches = e.card_id.eq_ignore_ascii_case(cid)
+                || e.original_card_id.eq_ignore_ascii_case(cid)
+                || e.remembered_card_id.eq_ignore_ascii_case(cid)
+                || self
+                    .fabled_deck_identities
+                    .get(&e.id)
+                    .is_some_and(|known| known.eq_ignore_ascii_case(cid));
+            if !matches {
+                return false;
+            }
+            // Only the original deck copy consumes an inferred Fabled companion;
+            // generated/copied cards must not double-consume or double-count it.
+            let is_base_deck_card = e.initial_in_deck && !e.has_any_creator();
+            if !is_base_deck_card {
+                return false;
+            }
+            self.opponent_played_entities.contains_key(&e.id)
+                || matches!(
+                    e.zone.as_str(),
+                    "PLAY" | "GRAVEYARD" | "SECRET" | "REMOVEDFROMGAME"
+                )
+        })
+    }
+
     pub(super) fn compute_opponent_known_deck(
         &self,
         opp_pid: i32,
@@ -352,6 +591,15 @@ impl GameState {
 
         for e in self.entities.values() {
             if e.controller != opp_pid {
+                continue;
+            }
+            // Fabled cards and their tokens are reconciled separately below.
+            if e.fabled_kind(card_db).is_some()
+                || self
+                    .fabled_deck_identities
+                    .get(&e.id)
+                    .is_some_and(|cid| fabled_card_kind_for_card_id(cid, card_db).is_some())
+            {
                 continue;
             }
             let Some(ref cid) = e.sog_revealed_card_id else {
@@ -380,6 +628,9 @@ impl GameState {
 
         for (pid, eid_opt, cid) in &self.sog_triggers {
             if *pid != opp_pid || cid.is_empty() {
+                continue;
+            }
+            if fabled_card_kind_for_card_id(cid, card_db).is_some() {
                 continue;
             }
             if let Some(eid) = eid_opt {
@@ -452,6 +703,119 @@ impl GameState {
                 0,
                 cid.clone(),
                 cid.clone(),
+                info,
+                remaining as u32,
+                remaining,
+                false,
+            ));
+        }
+
+        // ---- Fabled (奇闻) reconciliation ----
+        // Real Power.log observations:
+        // 1. King Llane moves from owner's deck into opponent's deck by creating a
+        //    brand-new hidden entity (CardID="", target CONTROLLER) while the original
+        //    bundle card goes to SETASIDE.
+        // 2. The other two bundle cards remain hidden entities in the owner's deck.
+        // 3. Broxigar itself goes SETASIDE; Axe + First Portal stay in owner's deck.
+        let mut fabled_counts: HashMap<String, usize> = HashMap::new();
+        let mut add_fabled_count = |cid: &str| {
+            if !cid.is_empty() {
+                let entry = fabled_counts.entry(cid.to_string()).or_insert(0);
+                if *entry < 1 {
+                    *entry = 1;
+                }
+            }
+        };
+
+        // Entity-based tracking for transferred King Llane tokens and Argus portals.
+        for e in self.entities.values() {
+            let kind = e.fabled_kind(card_db).or_else(|| {
+                self.fabled_deck_identities
+                    .get(&e.id)
+                    .and_then(|cid| fabled_card_kind_for_card_id(cid, card_db))
+            });
+            let Some(kind) = kind else {
+                continue;
+            };
+            let cid = if e.card_id.is_empty() {
+                self.fabled_deck_identities
+                    .get(&e.id)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                e.fabled_card_id(kind, card_db).to_string()
+            };
+            if cid.is_empty() {
+                continue;
+            }
+            if e.controller != opp_pid {
+                continue;
+            }
+            let consumed = self.opponent_played_entities.contains_key(&e.id)
+                || self
+                    .fabled_consumed_cards
+                    .iter()
+                    .any(|(pid, consumed_cid, _)| *pid == opp_pid && consumed_cid == &cid)
+                || matches!(
+                    e.zone.as_str(),
+                    "PLAY" | "GRAVEYARD" | "SECRET" | "REMOVEDFROMGAME"
+                );
+            match kind {
+                FabledCardKind::KingLlane => {
+                    // King Llane returns to DECK after its battlecry; display is driven by
+                    // the tracked entity's live zone/controller, never a permanent
+                    // "played once" flag. While hidden in opponent HAND it stays in
+                    // opponent_known_deck (without revealing identity in opponent_hand)
+                    // until played/destroyed/removed.
+                    if matches!(e.zone.as_str(), "DECK" | "HAND") {
+                        add_fabled_count(&cid);
+                    }
+                }
+                FabledCardKind::Broxigar => {
+                    let removed = self.fabled_removed_cards.iter().any(|(pid, removed_cid)| {
+                        *pid == opp_pid
+                            && fabled_card_kind_for_card_id(removed_cid, card_db)
+                                == Some(FabledCardKind::Broxigar)
+                    });
+                    // Broxigar body is only shown transiently before it disappears.
+                    if !removed && !consumed && e.zone == "DECK" {
+                        add_fabled_count(&cid);
+                    }
+                }
+                FabledCardKind::BroxigarPortal => {
+                    if !consumed && matches!(e.zone.as_str(), "DECK" | "HAND") {
+                        add_fabled_count(&cid);
+                    }
+                }
+            }
+        }
+
+        // Deduce the other two cards of each opponent-owned Fabled bundle.
+        if self.fabled_king_bundle_owners.contains(&opp_pid) {
+            for cid in super::KING_LLANE_COMPANION_IDS {
+                if !self.opponent_base_card_consumed(opp_pid, cid) {
+                    add_fabled_count(cid);
+                }
+            }
+        }
+        if self.fabled_broxigar_bundle_owners.contains(&opp_pid) {
+            for cid in super::BROXIGAR_COMPANION_IDS {
+                if !self.opponent_base_card_consumed(opp_pid, cid) {
+                    add_fabled_count(cid);
+                }
+            }
+        }
+
+        for (cid, count) in fabled_counts {
+            let info = card_db.get_by_id(&cid);
+            let remaining = count.min(1) as i32;
+            if remaining <= 0 || out.iter().any(|c| c.card_id == cid) {
+                continue;
+            }
+            out.push(ResolvedDeckCard::from_card_info(
+                0,
+                cid.clone(),
+                cid,
                 info,
                 remaining as u32,
                 remaining,

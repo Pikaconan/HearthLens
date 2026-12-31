@@ -15,6 +15,90 @@
 
 ---
 
+## 界面预览
+
+### 桌面主界面（随 GitHub 亮/暗主题自动切换）
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/01-deck-library.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/01-deck-library.png" />
+        <img alt="HearthLens 卡组库（亮/暗主题）" src="assets/screenshots/light/01-deck-library.png" width="100%" />
+      </picture>
+      <br /><b>卡组库</b> — 在已保存的卡组中选择一套，查看法力曲线和卡牌列表。
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/03-meta-decks.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/03-meta-decks.png" />
+        <img alt="HearthLens 环境卡组（亮/暗主题）" src="assets/screenshots/light/03-meta-decks.png" width="100%" />
+      </picture>
+      <br /><b>环境卡组</b> — 按模式、分段和补丁筛选环境卡组，比较胜率与场次。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/02-card-gallery.jpg" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/02-card-gallery.jpg" />
+        <img alt="HearthLens 卡牌图鉴（亮/暗主题）" src="assets/screenshots/light/02-card-gallery.jpg" width="100%" />
+      </picture>
+      <br /><b>卡牌图鉴</b> — 按职业、费用和关键词筛选卡牌，查看高清卡图与效果。
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/04-match-stats.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/04-match-stats.png" />
+        <img alt="HearthLens 战绩统计（亮/暗主题）" src="assets/screenshots/light/04-match-stats.png" width="100%" />
+      </picture>
+      <br /><b>战绩统计</b> — 查看先后手胜率、对局用时和近七天战绩趋势。
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>展开查看系统设置（外观主题与 GPU 零拷贝录屏配置）</summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/07-settings.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/light/07-settings.png" />
+    <img alt="HearthLens 系统设置（亮/暗主题）" src="assets/screenshots/light/07-settings.png" width="100%" />
+  </picture>
+  <br /><b>系统设置</b> — 选择外观主题，为对局录像设置画质和编码格式。
+</p>
+
+</details>
+
+### 游戏内实机与复盘
+
+<p align="center">
+  <img alt="HearthLens 实时透明浮窗全景" src="assets/screenshots/live-tracker.jpg" width="100%" />
+  <br /><b>实时透明浮窗全景</b> — 对局中同时查看双向牌库、回合计时、机制计数器与双方场攻。
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img alt="HearthLens 发现池悬停/锁定预览" src="assets/screenshots/discover-pool.jpg" width="100%" />
+      <br /><b>发现池预览</b> — 悬停或双击锁定发现牌，查看当前职业与模式的完整候选池。
+    </td>
+    <td width="50%" align="center">
+      <img alt="HearthLens 实时双方场攻计算" src="assets/screenshots/board-attack.jpg" width="100%" />
+      <br /><b>实时双方场攻</b> — 独立场攻浮窗，随随从入场、攻击与风怒逐次动态更新。
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img alt="HearthLens GPU 零拷贝逐回合时间轴录像复盘" src="assets/screenshots/turn-replay.jpg" width="100%" />
+  <br /><b>逐回合时间轴录像复盘</b> — GPU 零拷贝 4K 60fps 录屏，点击时间轴回合节点跳转回放。
+</p>
+
+---
+
 ## 核心功能
 
 ### 1. 实时透明浮窗与智能显隐
@@ -24,6 +108,9 @@
 - **实时场攻计算器**：独立敌我场攻浮窗，准确区分休眠、冻结、突袭/冲锋、风怒、发射台与本回合可攻击状态；当前行动方回合排除睡眠随从并随每次攻击动态更新。
 - **实时任意位置拖拽与浮窗方案**：默认可直接按住任意浮窗区域（拖动超 `3px` 触发）实时调整位置，松手自动保存并交还焦点给炉石；在「系统设置 → 透明浮窗与性能监测」中支持开启**锁定浮窗位置**恢复完全鼠标穿透，也可保存、应用、覆盖或删除多套命名浮窗方案。
 - **场景自适应与防遮挡**：自动跟随炉石窗口位置并仅在对局场景显示，切出游戏自动隐藏；仅在游戏运行时允许进入全屏布局编辑模式，解锁后自动切至游戏画面避免其他窗口遮挡。
+- **全局快捷键临时隐藏 / 恢复**：默认 `Ctrl+Shift+H` 一键隐藏或恢复全部浮窗（含直播浮窗与子面板），支持在系统设置启用/可视化录制/恢复默认/清空；隐藏瞬间若处于解锁编辑态会自动锁回鼠标穿透并广播状态，主窗口同步显示隐藏提示条与「立即恢复」，新一局对局开始（`CREATE_GAME`）自动解除隐藏；快捷键冲突/占用时界面给出明确中文错误且自动回滚旧热键。
+- **自适应游戏窗口缩放与防越界布局**：可开启「自适应游戏窗口缩放」，按 `clamp(视口高度/1080, 0.65, 1.35) × 整体缩放` 实时缩放；浮窗坐标按可选基准视口（旧配置回退 `1920×1080`）做左右/居中/底锚映射与实测面板尺寸 Clamp，覆盖 `1024×768` 至 `3440×1440`，可滚动面板动态限高，敌我场攻与录像条自动避让牌库/回合计时器，`layoutEpoch` 严格校验防止旧布局延迟写回覆盖新方案。
+- **奇闻卡双向牌库与实战联动**：支持「莱恩国王 / 布洛克斯加」双向牌库追踪与敌方奇闻同伴推导（半兽人迦罗娜/弑君者/塞纳留斯之斧/第一道阿古斯传送门），不误推复制/高弗雷展示实体；还原真实日志中新建空 `CardID` 隐藏实体与 ZONE/CONTROLLER 任意顺序，覆盖莱恩国王战吼洗回牌库循环、迦罗娜消灭手牌国王清零、满手爆牌 vs 高弗雷空间返回联动、镜像局双向独立记账、断线重连与真实 `GAME_RESET` 回溯防手牌泄露。
 
 ### 2. 起手留牌建议（HSGuru / 驴子网云端联动）
 - **对局内 0ms 留牌浮窗与云端静默缓存**：对接 HearthLens-Data 云端 6 组留牌分片（标准 / 狂野 × 传说前 1000 / 钻五至传说 / 全分段，含综合 / 先手 / 后手），通过 `ETag / 304` 条件同步并原子落盘本地 SQLite；启动全量卡库就绪后自动静默预热，进入换牌（`MULLIGAN`）阶段 0ms 秒显每张候选手牌的**起手胜率影响**与**主动留牌影响**（含样本局数），断网离线亦可正常查阅，我方确认换牌后立即收起。
@@ -40,7 +127,7 @@
 
 ### 4. 奥秘推测与悬停发现池预览
 - **奥秘排除引擎**：根据对局内攻击、施法、打出随从及特定随从限制（如「火光之龙菲莱克」仅释放火焰法术）实时排除不可能触发的奥秘候选，支持标准/狂野卡池自动识别、狂野重印奥秘去重及限高滚轮下拉。
-- **出牌前发现池悬停预览**：出牌前悬停我方手牌/牌库中的发现牌，或悬停对手「发现衍生」未知手牌时，自动展开当前职业与模式下的完整候选卡池与命中率估算，同时预览衍生关联牌。
+- **出牌前发现池悬停预览**：出牌前悬停我方手牌/牌库中的发现牌，或悬停对手「发现衍生」未知手牌时，自动展开当前职业与模式下的完整候选卡池与命中率估算，同时预览衍生关联牌。已对照本地卡库逐条校验发现规则表，清理误条目并修复雷纳索尔王子（`REV_018` / `CORE_REV_018`）等非发现/随机牌被误判为发现源的问题。
 
 ### 5. GPU 零拷贝纯净录屏与帧率监测
 - **纯净游戏画面录制**：基于 Windows Graphics Capture（WGC）+ **D3D11/DXGI GPU 零拷贝硬件编码** + 进程独占音频（WASAPI Process Loopback），大幅降低 CPU 占用，录制画面**不包含记牌器浮窗**；默认关闭，首次启动弹窗引导并提示 GPU/磁盘占用。
@@ -90,9 +177,10 @@ hearthlens/
 │   ├── App.tsx                 # 主窗口布局、主题切换、侧边栏与首次启动引导
 │   ├── components/             # 卡组库、卡牌图鉴、环境卡组、战绩统计、战网账号、扩展插件、AI 复盘弹窗、计数器开关弹窗、回放播放器、系统设置、关于炉镜
 │   ├── overlay/                # 浮窗入口、牌库与对手面板、计时和场攻、留牌建议、HearthPilot / AI 军师 / 直播浮窗（LiveCardPanel）、悬停预览
-│   ├── lib/                    # Tauri 命令/事件封装、AI 军师预设、计数器过滤、留牌文案与段位工具、主题工具
+│   ├── lib/                    # Tauri 命令/事件封装、AI 军师预设、计数器过滤、留牌文案与段位工具、主题工具、全局快捷键解析与录制（hotkey.ts）、浮窗自适应布局映射/Clamp（overlayLayout.ts）
 │   └── types/                  # TypeScript 数据类型定义
 ├── tests/                      # 前端 Node 单测与回归测试（含 AI 军师、计数器开关、界面布局等）
+├── assets/screenshots/         # README 精选界面预览截图（桌面主界面亮/暗主题与游戏实机/复盘）
 ├── src-tauri/                  # 后端 Rust
 │   ├── src/
 │   │   ├── lib.rs              # 启动与退出、应用状态、Tauri 命令注册
@@ -114,10 +202,11 @@ hearthlens/
 │   │   ├── parser.rs           # Power.log 事件解析器
 │   │   ├── game_state.rs       # 对局事件、职业锁定、区域迁移和断线重连
 │   │   ├── game_state/         # 回溯处理、牌库与场攻计算、浮窗快照、AI 上下文时间轴
-│   │   ├── overlay_profiles.rs # 命名浮窗方案与布局切换
+│   │   ├── overlay_profiles.rs # 命名浮窗方案与布局切换（含可选 overlay_auto_scale 兼容）
 │   │   ├── counters/           # 41 项机制计数器权威目录与分类引擎（catalog 及各类实现）
 │   │   ├── secret_engine.rs    # 奥秘候选与动作排除引擎
-│   │   ├── discover_pool.rs    # 发现池规则与候选推理
+│   │   ├── discover_pool.rs    # 发现池规则与候选推理（已校验清理误条目，修复雷纳索尔王子误判）
+│   │   ├── hotkey.rs           # 全局快捷键平台模块（Win32 RegisterHotKey 独立消息泵 + 串行回调 worker、热更新/冲突中文错误、非 Windows 桩）
 │   │   ├── related_cards.rs    # 衍生牌与备牌关联解析
 │   │   ├── deck_code.rs        # 炉石卡组代码编解码（含备牌）
 │   │   ├── card_db.rs          # HearthstoneJSON 卡牌库缓存与中英词典

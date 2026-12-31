@@ -33,10 +33,19 @@ import {
   type HearthPilotState,
   type MulliganLookupResult,
   type OverlayLayout,
+  type OverlayPanelKey,
+  type OverlayPanelLayout,
   type PanelPosition,
   type RecorderStatus,
   type StreamOverlayState,
 } from "../types/tracker";
+import {
+  OVERLAY_PANEL_KEYS,
+  buildDefaultOverlayLayout,
+  computeEffectiveOverlayScale,
+  resolveOverlayLayout,
+  type OverlayPanelSize,
+} from "../lib/overlayLayout";
 import { type HoverMeta, type HoverItem } from "./targets";
 import { type RefreshNote, MulliganPanel } from "./MulliganPanel";
 import { TimerPanel } from "./TimerPanel";
@@ -52,6 +61,13 @@ import { LiveCardPanel } from "./LiveCardPanel";
 export const OverlayApp: React.FC = () => {
   const [state, setState] = useState<GameStateSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 1920,
+    height: typeof window !== "undefined" ? window.innerHeight : 1080,
+  }));
+  const [measuredPanelSizes, setMeasuredPanelSizes] = useState<
+    Partial<Record<OverlayPanelKey, OverlayPanelSize>>
+  >({});
   const [recorderStatus, setRecorderStatus] = useState<RecorderStatus | null>(null);
   const [fpsMetrics, setFpsMetrics] = useState<FpsMetrics | null>(null);
   const [hpState, setHpState] = useState<HearthPilotState | null>(null);
@@ -96,6 +112,15 @@ export const OverlayApp: React.FC = () => {
   const deckStatsReqSeqRef = useRef(0);
   const activeDeckIdRef = useRef<string | null>(null);
   activeDeckIdRef.current = state?.activeDeckId ?? null;
+
+  // Recompute effective scale, anchor mapping and viewport clamping on every resize.
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const refreshActiveDeckStats = useCallback((deckIdOverride?: string | null) => {
     const targetDeckId =
@@ -786,7 +811,11 @@ export const OverlayApp: React.FC = () => {
   const pending = useRef<Partial<OverlayLayout>>({});
   const [draft, setDraft] = useState<Partial<OverlayLayout>>({});
   const timer = useRef<number | undefined>(undefined);
-  const inFlight = useRef<{ patch: Partial<OverlayLayout>; saved: Promise<AppSettings> } | null>(null);
+  const inFlight = useRef<{
+    patch: Partial<OverlayLayout>;
+    epoch: number;
+    saved: Promise<AppSettings>;
+  } | null>(null);
   const layoutEpoch = settings?.layoutEpoch ?? 0;
   const draftEpoch = useRef(layoutEpoch);
   useLayoutEffect(() => {
@@ -803,14 +832,26 @@ export const OverlayApp: React.FC = () => {
     const patch = pending.current;
     if (!Object.keys(patch).length) return;
     try {
-      if (inFlight.current?.patch !== patch) {
+      const requestFlight = inFlight.current;
+      if (!requestFlight || requestFlight.patch !== patch) {
         const epoch = draftEpoch.current;
         inFlight.current = {
           patch,
-          saved: api.patchSettings({ layout: patch, ...(epoch ? { layoutEpoch: epoch } : {}) }),
+          epoch,
+          saved: api.patchSettings({ layout: patch, layoutEpoch: epoch }),
         };
       }
-      const saved = await inFlight.current.saved;
+      const flight = inFlight.current!;
+      const saved = await flight.saved;
+      if (draftEpoch.current !== flight.epoch) {
+        // A profile switch happened while this epoch=0/older write was in flight.
+        // The backend rejected it; never roll the newer layout back.
+        if (pending.current === patch) {
+          pending.current = {};
+          setDraft({});
+        }
+        return;
+      }
       setSettings(saved);
       if (pending.current === patch) {
         pending.current = {};
@@ -818,8 +859,17 @@ export const OverlayApp: React.FC = () => {
         setSaveError(false);
       }
     } catch {
-      // A superseded drag no longer needs a retry.
-      if (pending.current !== patch) return;
+      // A superseded drag or stale layout epoch no longer needs a retry/alert.
+      if (
+        pending.current !== patch ||
+        (inFlight.current && inFlight.current.epoch !== draftEpoch.current)
+      ) {
+        if (pending.current === patch) {
+          pending.current = {};
+          setDraft({});
+        }
+        return;
+      }
       setSaveError(true);
       throw new Error("布局保存失败");
     } finally {
@@ -836,18 +886,10 @@ export const OverlayApp: React.FC = () => {
     };
   }, [flushLayout]);
 
-  const handlePanelMove = (key: keyof OverlayLayout, pos: PanelPosition) => {
-    // A drag may still own the mouse after a different profile was applied.
-    if (draftEpoch.current !== layoutEpoch) return;
-    pending.current = { ...pending.current, [key]: pos };
-    setDraft(pending.current);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => { void flushLayout().catch(() => {}); }, 250);
-  };
-
   const locked = settings?.overlayLocked ?? true;
   const positionLocked = settings?.overlayPositionLocked ?? false;
-  const scale = settings?.overlayScale ?? 1.0;
+  const overlayBaseScale = settings?.overlayScale ?? 1.0;
+  const overlayAutoScale = settings?.overlayAutoScale ?? true;
   const opacity = settings?.overlayOpacity ?? 0.78;
   const blur = settings?.overlayBlur ?? 14;
 
@@ -989,49 +1031,22 @@ export const OverlayApp: React.FC = () => {
     mulliganRev,
   ]);
 
-  const defaultPlayerAtkPos: PanelPosition = {
-    x: Math.max(16, window.innerWidth - 380),
-    y: Math.max(200, Math.round(window.innerHeight * 0.66)),
-  };
-  const defaultOpponentAtkPos: PanelPosition = {
-    x: Math.max(16, window.innerWidth - 380),
-    y: Math.max(100, Math.round(window.innerHeight * 0.22)),
-  };
-  const defaultRecIndicatorPos: PanelPosition = {
-    x: Math.max(16, Math.round(window.innerWidth / 2 - 260)),
-    y: 14,
-  };
+  const defaultPlayerAtkPos: PanelPosition = { x: 1540, y: 713 };
+  const defaultOpponentAtkPos: PanelPosition = { x: 1540, y: 238 };
+  const defaultRecIndicatorPos: PanelPosition = { x: 610, y: 14 };
   const defaultFpsMonitorPos: PanelPosition = { x: 16, y: 14 };
-  const defaultPlayerCountersPos: PanelPosition = {
-    x: 272,
-    y: Math.max(240, Math.round(window.innerHeight * 0.74)),
-  };
-  const defaultOpponentCountersPos: PanelPosition = {
-    x: 272,
-    y: Math.max(80, Math.round(window.innerHeight * 0.14)),
-  };
-  const defaultDiscoverPoolPos: PanelPosition = {
-    x: 272,
-    y: Math.max(140, Math.round(window.innerHeight * 0.26)),
-  };
-  const defaultMulliganGuidePos: PanelPosition = {
-    x: Math.max(16, Math.round(window.innerWidth / 2 - 210)),
-    y: Math.max(96, Math.round(window.innerHeight * 0.16)),
-  };
-  const defaultHearthPilotPos: PanelPosition = {
-    x: 268,
-    y: Math.max(120, Math.round(window.innerHeight * 0.22)),
-  };
-  const defaultAiAdvisorPos: PanelPosition = {
-    x: Math.max(16, window.innerWidth - 380),
-    y: 180,
-  };
+  const defaultPlayerCountersPos: PanelPosition = { x: 272, y: 799 };
+  const defaultOpponentCountersPos: PanelPosition = { x: 272, y: 151 };
+  const defaultDiscoverPoolPos: PanelPosition = { x: 272, y: 281 };
+  const defaultMulliganGuidePos: PanelPosition = { x: 828, y: 173 };
+  const defaultHearthPilotPos: PanelPosition = { x: 268, y: 238 };
+  const defaultAiAdvisorPos: PanelPosition = { x: 1540, y: 180 };
   const defaultLiveCardPos: PanelPosition = {
     x: 8,
     y: -1,
   };
 
-  const baseLayout: Required<OverlayLayout> = settings?.layout
+  const baseLayout: OverlayLayout = settings?.layout
     ? {
         ...settings.layout,
         playerAttack: settings.layout.playerAttack ?? defaultPlayerAtkPos,
@@ -1047,10 +1062,10 @@ export const OverlayApp: React.FC = () => {
         liveCard: settings.layout.liveCard ?? defaultLiveCardPos,
       }
     : {
-        playerDeck: { x: Math.max(16, window.innerWidth - 260), y: 40 },
+        playerDeck: { x: 1664, y: 40 },
         opponentPanel: { x: 16, y: 40 },
-        secretPanel: { x: 268, y: 40 },
-        turnTimer: { x: Math.max(16, Math.round(window.innerWidth / 2 - 104)), y: 14 },
+        secretPanel: { x: 272, y: 40 },
+        turnTimer: { x: 846, y: 14 },
         playerAttack: defaultPlayerAtkPos,
         opponentAttack: defaultOpponentAtkPos,
         recordingIndicator: defaultRecIndicatorPos,
@@ -1062,9 +1077,72 @@ export const OverlayApp: React.FC = () => {
         hearthpilotPanel: defaultHearthPilotPos,
         aiAdvisorPanel: defaultAiAdvisorPos,
         liveCard: defaultLiveCardPos,
+        referenceWidth: 1920,
+        referenceHeight: 1080,
       };
 
-  const layout = { ...baseLayout, ...draft };
+  const effectiveScale = computeEffectiveOverlayScale(
+    viewport.height,
+    overlayBaseScale,
+    overlayAutoScale
+  );
+  const resolvedLayout = resolveOverlayLayout(baseLayout, {
+    viewportWidth: viewport.width,
+    viewportHeight: viewport.height,
+    overlayScale: overlayBaseScale,
+    overlayAutoScale,
+    panelSizes: measuredPanelSizes,
+  });
+  const layout: OverlayPanelLayout = { ...resolvedLayout.layout };
+  for (const key of OVERLAY_PANEL_KEYS) {
+    const draftPos = draft[key];
+    if (draftPos && Number.isFinite(draftPos.x) && Number.isFinite(draftPos.y)) {
+      layout[key] = draftPos;
+    }
+  }
+
+  const handlePanelMove = (key: OverlayPanelKey, pos: PanelPosition) => {
+    // A drag may still own the mouse after a different profile was applied.
+    if (draftEpoch.current !== layoutEpoch) return;
+    const nextPanelLayout: OverlayPanelLayout = { ...layout, [key]: pos };
+    const fullPatch: Partial<OverlayLayout> = {
+      ...nextPanelLayout,
+      referenceWidth: viewport.width,
+      referenceHeight: viewport.height,
+    };
+    // Coordinates and reference viewport are written back atomically in a
+    // single layout patch; stale layoutEpoch writes are rejected by the backend.
+    pending.current = fullPatch;
+    setDraft(fullPatch);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => { void flushLayout().catch(() => {}); }, 250);
+  };
+
+  const handlePanelMeasure = useCallback(
+    (key: OverlayPanelKey, width: number, height: number) => {
+      if (
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        return;
+      }
+      setMeasuredPanelSizes((prev) => {
+        const current = prev[key];
+        if (
+          current &&
+          Math.abs(current.width - width) < 0.5 &&
+          Math.abs(current.height - height) < 0.5
+        ) {
+          return prev;
+        }
+        return { ...prev, [key]: { width, height } };
+      });
+    },
+    []
+  );
+
   const handleLockNow = useCallback(async () => {
     try {
       await flushLayout();
@@ -1078,57 +1156,24 @@ export const OverlayApp: React.FC = () => {
 
   const handleResetLayout = useCallback(async () => {
     if (!settings) return;
-    const defaultLayout: OverlayLayout = {
-      playerDeck: { x: Math.max(16, window.innerWidth - 264), y: 40 },
-      opponentPanel: { x: 16, y: 40 },
-      secretPanel: { x: 272, y: 40 },
-      turnTimer: { x: Math.max(16, Math.round(window.innerWidth / 2 - 104)), y: 14 },
-      playerAttack: {
-        x: Math.max(16, window.innerWidth - 380),
-        y: Math.max(200, Math.round(window.innerHeight * 0.66)),
-      },
-      opponentAttack: {
-        x: Math.max(16, window.innerWidth - 380),
-        y: Math.max(100, Math.round(window.innerHeight * 0.22)),
-      },
-      recordingIndicator: {
-        x: Math.max(16, Math.round(window.innerWidth / 2 - 260)),
-        y: 14,
-      },
-      fpsMonitor: { x: 16, y: 14 },
-      playerCounters: {
-        x: 272,
-        y: Math.max(240, Math.round(window.innerHeight * 0.74)),
-      },
-      opponentCounters: {
-        x: 272,
-        y: Math.max(80, Math.round(window.innerHeight * 0.14)),
-      },
-      discoverPool: {
-        x: 272,
-        y: Math.max(140, Math.round(window.innerHeight * 0.26)),
-      },
-      mulliganGuide: {
-        x: Math.max(16, Math.round(window.innerWidth / 2 - 210)),
-        y: Math.max(96, Math.round(window.innerHeight * 0.16)),
-      },
-      hearthpilotPanel: {
-        x: 268,
-        y: Math.max(120, Math.round(window.innerHeight * 0.22)),
-      },
-      aiAdvisorPanel: {
-        x: Math.max(16, window.innerWidth - 380),
-        y: 180,
-      },
-      liveCard: {
-        x: 8,
-        y: -1,
-      },
-    };
+    // Viewport-aware default (previously literal liveCard: { x: 8, y: -1, }).
+    const defaultLayout = buildDefaultOverlayLayout(
+      viewport.width,
+      viewport.height,
+      effectiveScale,
+      measuredPanelSizes
+    );
     pending.current = defaultLayout;
     setDraft(defaultLayout);
     await flushLayout().catch(() => {});
-  }, [settings, flushLayout]);
+  }, [
+    settings,
+    flushLayout,
+    viewport.width,
+    viewport.height,
+    effectiveScale,
+    measuredPanelSizes,
+  ]);
 
   useEffect(() => {
     if (locked && !pinnedPreview) return;
@@ -1166,7 +1211,9 @@ export const OverlayApp: React.FC = () => {
     layout,
     locked,
     positionLocked,
-    scale,
+    scale: effectiveScale,
+    viewportHeight: viewport.height,
+    onPanelMeasure: handlePanelMeasure,
     onMove: handlePanelMove,
     onDragEnd: handleLiveDragEnd,
     onDragStateChange: handleDragStateChange,

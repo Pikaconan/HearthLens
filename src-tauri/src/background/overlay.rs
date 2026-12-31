@@ -1,5 +1,6 @@
 use crate::models::{CursorPosEvent, MouseWheelEvent};
 use crate::{overlay_win32, AppState};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
@@ -12,10 +13,12 @@ pub(super) fn spawn(app_win: AppHandle) {
         let mut last_auto_visible: Option<bool> = None;
         let mut last_hs_running: Option<bool> = None;
         let mut tick_count: u32 = 0;
+        let mut was_temp_hidden = false;
 
         loop {
             tick_count = tick_count.wrapping_add(1);
             let state = app_win.state::<AppState>();
+            let temp_hidden = state.overlay_temp_hidden.load(Ordering::SeqCst);
             let (
                 auto_follow,
                 locked,
@@ -38,6 +41,20 @@ pub(super) fn spawn(app_win: AppHandle) {
                 stream_overlay_enabled && state.stream_overlay.is_mock_mode();
 
             if let Some(overlay) = app_win.get_webview_window("overlay") {
+                if temp_hidden {
+                    while wheel_rx.try_recv().is_ok() {}
+                    let _ = overlay.set_ignore_cursor_events(true);
+                    if overlay.is_visible().unwrap_or(false) {
+                        let _ = overlay.hide();
+                        let _ = app_win.emit("overlay-visibility-changed", false);
+                    }
+                    last_auto_visible = Some(false);
+                    was_temp_hidden = true;
+                    tokio::time::sleep(Duration::from_millis(33)).await;
+                    continue;
+                }
+                let just_restored = was_temp_hidden;
+                was_temp_hidden = false;
                 // Drain pass-through Win32 mouse wheel events and forward relative coordinates to overlay
                 while let Ok((wx, wy, delta)) = wheel_rx.try_recv() {
                     if locked && overlay.is_visible().unwrap_or(false) {
@@ -66,7 +83,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                     }
                 }
                 // Follow Hearthstone window & scene-aware auto-show/hide every ~200ms
-                if tick_count % 6 == 0 {
+                if tick_count % 6 == 0 || just_restored {
                     let hs_rect_opt = overlay_win32::find_hearthstone_window();
                     let hs_running = hs_rect_opt.is_some()
                         || overlay_win32::find_hearthstone_hwnd_and_pid().is_some();
@@ -144,13 +161,15 @@ pub(super) fn spawn(app_win: AppHandle) {
 
                             if last_auto_visible != Some(should_show) {
                                 last_auto_visible = Some(should_show);
-                                if should_show {
+                                let allow_show =
+                                    should_show && !state.overlay_temp_hidden.load(Ordering::SeqCst);
+                                if allow_show {
                                     let _ = overlay.set_ignore_cursor_events(locked);
                                     let _ = overlay.show();
                                 } else {
                                     let _ = overlay.hide();
                                 }
-                                let _ = app_win.emit("overlay-visibility-changed", should_show);
+                                let _ = app_win.emit("overlay-visibility-changed", allow_show);
                             }
                         } else if last_rect.is_some() {
                             // Hearthstone closed

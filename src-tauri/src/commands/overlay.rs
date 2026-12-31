@@ -1,5 +1,6 @@
-use crate::models::AppSettings;
+use crate::models::{AppSettings, OverlayHotkeyStatus};
 use crate::{overlay_win32, AppState};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
 
@@ -17,6 +18,9 @@ pub(crate) async fn set_overlay_visible(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    if visible && state.overlay_temp_hidden.load(Ordering::SeqCst) {
+        return Err("浮窗已临时隐藏，请先恢复显示后再显示浮窗".into());
+    }
     if let Some(overlay) = app.get_webview_window("overlay") {
         if visible {
             let mut rect = overlay_win32::focus_hearthstone_window();
@@ -36,6 +40,10 @@ pub(crate) async fn set_overlay_visible(
             if !r.is_minimized && r.width > 0 && r.height > 0 {
                 let _ = overlay.set_position(PhysicalPosition::new(r.x, r.y));
                 let _ = overlay.set_size(PhysicalSize::new(r.width as u32, r.height as u32));
+            }
+            if state.overlay_temp_hidden.load(Ordering::SeqCst) {
+                let _ = overlay.set_ignore_cursor_events(true);
+                return Err("浮窗已临时隐藏，请先恢复显示后再显示浮窗".into());
             }
             let locked = state.settings.lock().unwrap().overlay_locked;
             let _ = overlay.set_ignore_cursor_events(locked);
@@ -60,6 +68,9 @@ pub(crate) async fn set_overlay_locked(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<AppSettings, String> {
+    if !locked && state.overlay_temp_hidden.load(Ordering::SeqCst) {
+        crate::ensure_overlay_unlock_allowed(true)?;
+    }
     // Only allow unlocking overlay dragging while Hearthstone is running,
     // and immediately bring Hearthstone to the foreground so no other window blocks the view.
     let target_rect = if !locked {
@@ -84,6 +95,9 @@ pub(crate) async fn set_overlay_locked(
         None
     };
 
+    if !locked && state.overlay_temp_hidden.load(Ordering::SeqCst) {
+        crate::ensure_overlay_unlock_allowed(true)?;
+    }
     let updated = {
         let mut s = state.settings.lock().unwrap();
         let mut next = s.clone();
@@ -94,6 +108,31 @@ pub(crate) async fn set_overlay_locked(
             .unwrap()
             .commit_settings(&mut s, next)?
     };
+    if !locked && state.overlay_temp_hidden.load(Ordering::SeqCst) {
+        // A hotkey hide raced with the unlock request: immediately restore the
+        // safe click-through lock and reject the edit-mode transition.
+        let relocked = {
+            let mut s = state.settings.lock().unwrap();
+            let mut next = s.clone();
+            next.overlay_locked = true;
+            state
+                .storage
+                .lock()
+                .unwrap()
+                .commit_settings(&mut s, next)
+                .unwrap_or_else(|_| {
+                    s.overlay_locked = true;
+                    s.revision = s.revision.saturating_add(1);
+                    s.clone()
+                })
+        };
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.set_ignore_cursor_events(true);
+            let _ = overlay.hide();
+        }
+        let _ = app.emit("overlay-settings-updated", &relocked);
+        return Err("浮窗已临时隐藏，请先恢复显示后再解锁布局".into());
+    }
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_ignore_cursor_events(locked);
         if !locked {
@@ -122,6 +161,12 @@ pub(crate) async fn set_overlay_interactive(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
+    if state.overlay_temp_hidden.load(Ordering::SeqCst) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.set_ignore_cursor_events(true);
+        }
+        return Ok(());
+    }
     let locked = state.settings.lock().unwrap().overlay_locked;
     if !locked {
         return Ok(());
@@ -149,4 +194,43 @@ pub(crate) async fn open_main_tab(tab: String, app: AppHandle) -> Result<(), Str
     }
     let _ = app.emit_to("main", "navigate-main-tab", &tab);
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_overlay_temp_hidden(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.overlay_temp_hidden.load(Ordering::SeqCst))
+}
+
+#[tauri::command]
+pub(crate) async fn set_overlay_temp_hidden(
+    hidden: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(crate::set_overlay_temp_hidden(&app, state.inner(), hidden))
+}
+
+#[tauri::command]
+pub(crate) async fn get_overlay_hotkey_status(
+    state: State<'_, AppState>,
+) -> Result<OverlayHotkeyStatus, String> {
+    let (enabled, hotkey) = {
+        let settings = state.settings.lock().unwrap();
+        (
+            settings.overlay_toggle_hotkey_enabled,
+            settings.overlay_toggle_hotkey.clone(),
+        )
+    };
+    let (registered, error) = crate::hotkey::status();
+    let error = if enabled && !hotkey.trim().is_empty() && !registered && error.is_none() {
+        Some("全局快捷键当前未成功注册，请检查快捷键是否被系统或其他程序占用".to_string())
+    } else {
+        error
+    };
+    Ok(OverlayHotkeyStatus {
+        enabled,
+        hotkey,
+        registered,
+        error,
+    })
 }

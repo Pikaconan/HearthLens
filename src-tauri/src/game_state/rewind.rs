@@ -34,6 +34,17 @@ pub(super) struct BeforePlay {
     hogger_triggered_players: HashSet<i32>,
     hogger_created_entities: HashMap<i32, HashSet<i32>>,
     hogger_revealed_copies: HashMap<i32, String>,
+    sog_triggers: Vec<(i32, Option<i32>, String)>,
+    fabled_removed_cards: Vec<(i32, String)>,
+    fabled_king_bundle_owners: HashSet<i32>,
+    fabled_broxigar_bundle_owners: HashSet<i32>,
+    fabled_king_bundle_evidence: HashMap<i32, HashSet<i32>>,
+    fabled_broxigar_bundle_evidence: HashMap<i32, HashSet<i32>>,
+    fabled_entity_source_owners: HashMap<i32, i32>,
+    fabled_consumed_cards: HashSet<(i32, String, i32)>,
+    fabled_deck_identities: HashMap<i32, String>,
+    /// Opponent hidden-hand flags snapshot: eid -> (hide_from_opponent_hand, sog_revealed_card_id, public_revealed_in_hand)
+    hidden_hand_flags: HashMap<i32, (bool, Option<String>, bool)>,
 }
 
 #[derive(Default)]
@@ -48,6 +59,21 @@ impl GameState {
             .and_then(|id| self.entities.get(&id))
             .filter(|actor| actor.zone == "HAND")
             .map(|actor| {
+                let hidden_hand_flags = self
+                    .entities
+                    .values()
+                    .filter(|e| e.zone == "HAND" && e.controller > 0 && e.controller != self.local_player_id)
+                    .map(|e| {
+                        (
+                            e.id,
+                            (
+                                e.hide_from_opponent_hand,
+                                e.sog_revealed_card_id.clone(),
+                                e.public_revealed_in_hand,
+                            ),
+                        )
+                    })
+                    .collect::<HashMap<i32, (bool, Option<String>, bool)>>();
                 Box::new(BeforePlay {
                     actor: actor.clone(),
                     player_played: self.player_played_entities.clone(),
@@ -73,6 +99,16 @@ impl GameState {
                     hogger_triggered_players: self.hogger_triggered_players.clone(),
                     hogger_created_entities: self.hogger_created_entities.clone(),
                     hogger_revealed_copies: self.hogger_revealed_copies.clone(),
+                    sog_triggers: self.sog_triggers.clone(),
+                    fabled_removed_cards: self.fabled_removed_cards.clone(),
+                    fabled_king_bundle_owners: self.fabled_king_bundle_owners.clone(),
+                    fabled_broxigar_bundle_owners: self.fabled_broxigar_bundle_owners.clone(),
+                    fabled_king_bundle_evidence: self.fabled_king_bundle_evidence.clone(),
+                    fabled_broxigar_bundle_evidence: self.fabled_broxigar_bundle_evidence.clone(),
+                    fabled_entity_source_owners: self.fabled_entity_source_owners.clone(),
+                    fabled_consumed_cards: self.fabled_consumed_cards.clone(),
+                    fabled_deck_identities: self.fabled_deck_identities.clone(),
+                    hidden_hand_flags,
                 })
             });
     }
@@ -189,6 +225,9 @@ impl GameState {
                 ent.sog_revealed_card_id
                     .clone_from(&old.sog_revealed_card_id);
                 ent.hide_from_opponent_hand = old.hide_from_opponent_hand;
+                ent.public_card_id = old.public_card_id;
+                ent.public_revealed_in_hand = old.public_revealed_in_hand;
+                ent.fabled_source_owner = old.fabled_source_owner;
                 ent.godfrey_returned = old.godfrey_returned;
                 ent.created_in_trigger_entity_id = old.created_in_trigger_entity_id;
                 ent.created_in_hogger_trigger = old.created_in_hogger_trigger;
@@ -207,6 +246,33 @@ impl GameState {
             }
         }
         self.entities = dump.entities;
+        for (&id, cid) in &self.fabled_deck_identities {
+            if let Some(ent) = self.entities.get_mut(&id) {
+                if ent.card_id.is_empty() {
+                    ent.card_id = cid.clone();
+                    ent.remembered_card_id = cid.clone();
+                    if ent.original_card_id.is_empty() && !ent.transformed {
+                        ent.original_card_id = cid.clone();
+                    }
+                }
+            }
+        }
+        for (&id, owner) in &self.fabled_entity_source_owners {
+            if let Some(ent) = self.entities.get_mut(&id) {
+                if ent.fabled_source_owner.is_none() {
+                    ent.fabled_source_owner = Some(*owner);
+                }
+            }
+        }
+        for (&id, (hide, sog, public_hand)) in &before.hidden_hand_flags {
+            if let Some(ent) = self.entities.get_mut(&id) {
+                ent.hide_from_opponent_hand = *hide;
+                ent.public_revealed_in_hand = *public_hand;
+                if ent.sog_revealed_card_id.is_none() {
+                    ent.sog_revealed_card_id = sog.clone();
+                }
+            }
+        }
         self.player_played_entities = before.player_played;
         self.opponent_played_entities = before.opponent_played;
         self.battlecry_played_entities = before.battlecries;
@@ -230,6 +296,19 @@ impl GameState {
         self.hogger_triggered_players = before.hogger_triggered_players;
         self.hogger_created_entities = before.hogger_created_entities;
         self.hogger_revealed_copies = before.hogger_revealed_copies;
+        self.sog_triggers = before.sog_triggers;
+        self.fabled_removed_cards = before.fabled_removed_cards;
+        self.fabled_king_bundle_owners = before.fabled_king_bundle_owners;
+        self.fabled_broxigar_bundle_owners = before.fabled_broxigar_bundle_owners;
+        self.fabled_king_bundle_evidence = before.fabled_king_bundle_evidence;
+        self.fabled_broxigar_bundle_evidence = before.fabled_broxigar_bundle_evidence;
+        self.fabled_entity_source_owners = before.fabled_entity_source_owners;
+        self.fabled_consumed_cards = before.fabled_consumed_cards;
+        self.fabled_deck_identities = before.fabled_deck_identities;
+        let entity_ids: Vec<i32> = self.entities.keys().copied().collect();
+        for eid in entity_ids {
+            self.sync_fabled_hand_hide(eid);
+        }
         self.pending_choice = None;
         self.resolving_choice = None;
         self.recent_chosen_cthun = None;

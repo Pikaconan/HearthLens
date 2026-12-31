@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { api } from "../lib/tauri";
 import { buildOpponentPanelMaxHeightCss } from "../lib/opponentPanelLayout";
+import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import { CLASS_META, cardTileUrl, type AppSettings, type GameStateSnapshot } from "../types/tracker";
 import { DraggablePanel, type PanelControls } from "./DraggablePanel";
 import { type OverlayTargets, ORIGIN_META } from "./targets";
@@ -36,7 +37,12 @@ export function OpponentPanel({
   }, [state?.opponentName]);
 
   if (!visible) return null;
-  const panelMaxHeight = buildOpponentPanelMaxHeightCss(controls.scale);
+  const basePanelMaxHeight = buildOpponentPanelMaxHeightCss(controls.scale);
+  const panelMaxHeight = `min(${basePanelMaxHeight}, ${buildPanelAvailableMaxHeightCss(
+    controls.layout.opponentPanel.y,
+    controls.viewportHeight ?? window.innerHeight,
+    controls.scale
+  )})`;
   return (
     <DraggablePanel
       panelKey="opponentPanel"

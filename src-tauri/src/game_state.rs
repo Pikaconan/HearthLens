@@ -29,6 +29,76 @@ const CTHUN_SKILLS: [(&str, &str); 4] = [
 const CHAINBREAKER_HOGGER_CARD_ID: &str = "JAIL_384";
 const CHAINBREAKER_HOGGER_DBF_ID: u32 = 126002;
 
+const KING_LLANE_CARD_ID: &str = "TIME_875t";
+const BROXIGAR_CARD_ID: &str = "TIME_020";
+const BROXIGAR_PORTAL_CARD_IDS: [&str; 4] = [
+    "TIME_020t2",
+    "TIME_020t3",
+    "TIME_020t4",
+    "TIME_020t5",
+];
+const KING_LLANE_COMPANION_IDS: [&str; 2] = ["TIME_875", "TIME_875t1"];
+const BROXIGAR_COMPANION_IDS: [&str; 2] = ["TIME_020t1", "TIME_020t2"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FabledCardKind {
+    KingLlane,
+    Broxigar,
+    BroxigarPortal,
+}
+
+fn fabled_card_kind_for_card_id(card_id: &str, card_db: &CardDb) -> Option<FabledCardKind> {
+    if card_id.is_empty() {
+        return None;
+    }
+    if card_id.eq_ignore_ascii_case(KING_LLANE_CARD_ID) {
+        return Some(FabledCardKind::KingLlane);
+    }
+    if card_id.eq_ignore_ascii_case(BROXIGAR_CARD_ID) {
+        return Some(FabledCardKind::Broxigar);
+    }
+    if BROXIGAR_PORTAL_CARD_IDS
+        .iter()
+        .any(|id| card_id.eq_ignore_ascii_case(id))
+    {
+        return Some(FabledCardKind::BroxigarPortal);
+    }
+    let info = card_db.get_by_id(card_id)?;
+    let name = info.name.trim();
+    let name_lower = name.to_ascii_lowercase();
+    if name == "莱恩国王" || name_lower == "king llane" {
+        Some(FabledCardKind::KingLlane)
+    } else if name == "布洛克斯加" || name_lower == "broxigar" {
+        Some(FabledCardKind::Broxigar)
+    } else if name.contains("阿古斯传送门") || name_lower.contains("portal to argus") {
+        Some(FabledCardKind::BroxigarPortal)
+    } else {
+        None
+    }
+}
+
+fn is_fabled_tracked_card_id_static(card_id: &str) -> bool {
+    if card_id.is_empty() {
+        return false;
+    }
+    card_id.eq_ignore_ascii_case(KING_LLANE_CARD_ID)
+        || card_id.eq_ignore_ascii_case(BROXIGAR_CARD_ID)
+        || BROXIGAR_PORTAL_CARD_IDS
+            .iter()
+            .any(|id| card_id.eq_ignore_ascii_case(id))
+        || KING_LLANE_COMPANION_IDS
+            .iter()
+            .any(|id| card_id.eq_ignore_ascii_case(id))
+        || BROXIGAR_COMPANION_IDS
+            .iter()
+            .any(|id| card_id.eq_ignore_ascii_case(id))
+}
+
+fn is_fabled_tracked_card_id(card_id: &str, card_db: &CardDb) -> bool {
+    is_fabled_tracked_card_id_static(card_id)
+        || fabled_card_kind_for_card_id(card_id, card_db).is_some()
+}
+
 #[derive(Debug, Clone, Default)]
 struct Entity {
     id: i32,
@@ -54,6 +124,13 @@ struct Entity {
     godfrey_returned: bool,
     created_in_trigger_entity_id: Option<i32>,
     created_in_hogger_trigger: bool,
+    /// Original Fabled bundle owner for transferred King Llane tokens created
+    /// in the opponent's deck (not the target controller).
+    fabled_source_owner: Option<i32>,
+    /// True only when an actual non-empty FULL_ENTITY/SHOW_ENTITY supplied card_id.
+    public_card_id: bool,
+    /// True when the card was publicly revealed while already in HAND (or bounced from PLAY).
+    public_revealed_in_hand: bool,
     tags: HashMap<String, String>,
 }
 
@@ -85,6 +162,41 @@ impl Entity {
             Some(self.card_id.as_str())
         } else {
             None
+        }
+    }
+
+    fn fabled_kind(&self, card_db: &CardDb) -> Option<FabledCardKind> {
+        [
+            Some(&self.card_id),
+            Some(&self.original_card_id),
+            Some(&self.remembered_card_id),
+            self.sog_revealed_card_id.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|cid| fabled_card_kind_for_card_id(cid, card_db))
+    }
+
+    fn fabled_card_id(
+        &self,
+        kind: FabledCardKind,
+        card_db: &CardDb,
+    ) -> &str {
+        let candidates = [
+            Some(self.card_id.as_str()),
+            Some(self.original_card_id.as_str()),
+            Some(self.remembered_card_id.as_str()),
+            self.sog_revealed_card_id.as_deref(),
+        ];
+        for cid in candidates.into_iter().flatten() {
+            if fabled_card_kind_for_card_id(cid, card_db) == Some(kind) {
+                return cid;
+            }
+        }
+        match kind {
+            FabledCardKind::KingLlane => KING_LLANE_CARD_ID,
+            FabledCardKind::Broxigar => BROXIGAR_CARD_ID,
+            FabledCardKind::BroxigarPortal => self.card_id.as_str(),
         }
     }
 }
@@ -241,6 +353,21 @@ pub struct GameState {
     hogger_triggered_players: HashSet<i32>,
     hogger_created_entities: HashMap<i32, HashSet<i32>>,
     hogger_revealed_copies: HashMap<i32, String>,
+    /// Fabled (奇闻) start-of-game facts preserved across reconnect dumps.
+    fabled_removed_cards: Vec<(i32, String)>,
+    fabled_king_bundle_owners: HashSet<i32>,
+    fabled_broxigar_bundle_owners: HashSet<i32>,
+    fabled_king_bundle_evidence: HashMap<i32, HashSet<i32>>,
+    fabled_broxigar_bundle_evidence: HashMap<i32, HashSet<i32>>,
+    fabled_entity_source_owners: HashMap<i32, i32>,
+    /// Consumed Fabled bundle cards keyed by (controller/owner pid, card id, entity id),
+    /// persisted across reconnect dumps; entity-scoped so late CREATOR/COPIED tags can
+    /// revoke a mistakenly consumed derived entity without losing real base consumption.
+    fabled_consumed_cards: HashSet<(i32, String, i32)>,
+    /// Revealed in-deck derived card identities keyed by entity id, used to
+    /// restore generator-created cards (e.g. Argus portals) across reconnects
+    /// regardless of whether ZONE or CONTROLLER tags arrive first.
+    fabled_deck_identities: HashMap<i32, String>,
     player_playstates: HashMap<i32, String>,
     player_mulligan_states: HashMap<i32, String>,
     mulligan_choice_ids: HashMap<i32, i32>,
@@ -323,6 +450,14 @@ impl Default for GameState {
             hogger_triggered_players: HashSet::new(),
             hogger_created_entities: HashMap::new(),
             hogger_revealed_copies: HashMap::new(),
+            fabled_removed_cards: Vec::new(),
+            fabled_king_bundle_owners: HashSet::new(),
+            fabled_broxigar_bundle_owners: HashSet::new(),
+            fabled_king_bundle_evidence: HashMap::new(),
+            fabled_broxigar_bundle_evidence: HashMap::new(),
+            fabled_entity_source_owners: HashMap::new(),
+            fabled_consumed_cards: HashSet::new(),
+            fabled_deck_identities: HashMap::new(),
             player_playstates: HashMap::new(),
             player_mulligan_states: HashMap::new(),
             mulligan_choice_ids: HashMap::new(),
@@ -762,6 +897,14 @@ impl GameState {
             self.hogger_triggered_players.clear();
             self.hogger_created_entities.clear();
             self.hogger_revealed_copies.clear();
+            self.fabled_removed_cards.clear();
+            self.fabled_king_bundle_owners.clear();
+            self.fabled_broxigar_bundle_owners.clear();
+            self.fabled_king_bundle_evidence.clear();
+            self.fabled_broxigar_bundle_evidence.clear();
+            self.fabled_entity_source_owners.clear();
+            self.fabled_consumed_cards.clear();
+            self.fabled_deck_identities.clear();
         }
         self.match_recorded = false;
         self.secret_engine.reset();
@@ -880,6 +1023,16 @@ impl GameState {
                 } else {
                     false
                 };
+                let king_transfer_source_owner = if !existed_before && card_id.is_empty() {
+                    self.active_fabled_trigger_source(card_db).and_then(|(kind, owner)| {
+                        (kind == FabledCardKind::KingLlane && owner > 0).then_some(owner)
+                    })
+                } else {
+                    None
+                };
+                let restored_source_owner =
+                    self.fabled_entity_source_owners.get(&entity_id).copied();
+                let mut pending_king_transfer_evidence: Option<(i32, i32)> = None;
                 let restored_origin = self.pre_reconnect_origins.remove(&entity_id);
                 let ent = self.entities.entry(entity_id).or_insert_with(|| Entity {
                     id: entity_id,
@@ -888,6 +1041,28 @@ impl GameState {
                 if !existed_before {
                     ent.created_in_trigger_entity_id = trigger_frame_entity;
                     ent.created_in_hogger_trigger = created_in_hogger_trigger;
+                }
+                if ent.fabled_source_owner.is_none() && restored_source_owner.is_some() {
+                    ent.fabled_source_owner = restored_source_owner;
+                }
+                if let Some(owner_pid) = king_transfer_source_owner {
+                    // Real logs create a brand-new hidden entity in the target
+                    // player's DECK with CardID="" during King Llane's trigger.
+                    if ent.card_id.is_empty() {
+                        ent.card_id = KING_LLANE_CARD_ID.to_string();
+                        ent.remembered_card_id = KING_LLANE_CARD_ID.to_string();
+                        if ent.original_card_id.is_empty() && !ent.transformed {
+                            ent.original_card_id = KING_LLANE_CARD_ID.to_string();
+                        }
+                    }
+                    ent.sog_revealed_card_id = Some(KING_LLANE_CARD_ID.to_string());
+                    ent.hide_from_opponent_hand = true;
+                    ent.fabled_source_owner = Some(owner_pid);
+                    self.fabled_entity_source_owners.insert(entity_id, owner_pid);
+                    self.fabled_deck_identities
+                        .insert(entity_id, KING_LLANE_CARD_ID.to_string());
+                    pending_king_transfer_evidence =
+                        Some((owner_pid, trigger_frame_entity.unwrap_or(entity_id)));
                 }
                 if let Some(prev) = restored_origin {
                     ent.initial_in_deck = prev.initial_in_deck;
@@ -909,6 +1084,7 @@ impl GameState {
                     }
                     ent.card_id = card_id.clone();
                     ent.remembered_card_id = card_id.clone();
+                    ent.public_card_id = true;
                     if is_sog && matches!(ent.zone.as_str(), "" | "DECK" | "HAND" | "SETASIDE") {
                         ent.sog_revealed_card_id = Some(card_id.clone());
                         ent.hide_from_opponent_hand = true;
@@ -949,6 +1125,13 @@ impl GameState {
                         self.maybe_record_hogger_revealed_copy(entity_id, &card_id);
                     }
                 }
+                if let Some((owner_pid, evidence_eid)) = pending_king_transfer_evidence {
+                    self.register_fabled_bundle_evidence(
+                        owner_pid,
+                        FabledCardKind::KingLlane,
+                        evidence_eid,
+                    );
+                }
             }
             PowerEvent::ShowEntity { entity_id, card_id } => {
                 if self.reconnected_match {
@@ -957,6 +1140,11 @@ impl GameState {
                 self.current_entity_id = Some(entity_id);
                 let turn = self.turn;
                 let is_sog = !card_id.is_empty() && is_start_of_game_card_id(&card_id, card_db);
+                let was_in_hand = self
+                    .entities
+                    .get(&entity_id)
+                    .map(|e| e.zone == "HAND")
+                    .unwrap_or(false);
                 let ent = self.entities.entry(entity_id).or_insert_with(|| Entity {
                     id: entity_id,
                     ..Default::default()
@@ -967,6 +1155,10 @@ impl GameState {
                     }
                     ent.card_id = card_id.clone();
                     ent.remembered_card_id = card_id.clone();
+                    ent.public_card_id = true;
+                    if was_in_hand && !(is_sog && turn <= 1) {
+                        ent.public_revealed_in_hand = true;
+                    }
                     if is_sog
                         && turn <= 1
                         && matches!(ent.zone.as_str(), "" | "DECK" | "HAND" | "SETASIDE")
@@ -978,6 +1170,23 @@ impl GameState {
                     }
                 }
                 let controller = ent.controller;
+                if !card_id.is_empty() && self.turn <= 1 {
+                    if let Some(ent) = self.entities.get(&entity_id) {
+                        let owner = ent
+                            .fabled_source_owner
+                            .or_else(|| self.fabled_entity_source_owners.get(&entity_id).copied())
+                            .unwrap_or_else(|| ent.effective_initial_controller());
+                        if owner > 0 {
+                            self.note_fabled_bundle_owner(
+                                owner,
+                                &card_id,
+                                Some(entity_id),
+                                card_db,
+                            );
+                        }
+                    }
+                }
+                self.sync_fabled_hand_hide(entity_id);
                 if !card_id.is_empty() {
                     if is_chainbreaker_hogger_card_id(&card_id, card_db) {
                         self.on_hogger_entity_identified(entity_id, &card_id, card_db);
@@ -1127,10 +1336,14 @@ impl GameState {
                 let mut left_play = false;
                 let mut left_hand_or_deck = false;
                 let mut left_graveyard = false;
+                let mut fabled_prev_zone: Option<String> = None;
+                let mut fabled_controller = 0i32;
                 let turn = self.turn;
                 if let Some(ent) = self.entities.get_mut(&entity_id) {
                     if tag == "ZONE" {
                         let prev = ent.zone.clone();
+                        fabled_prev_zone = Some(prev.clone());
+                        fabled_controller = ent.controller;
                         ent.zone = value.clone();
                         if prev == "DECK" && value != "DECK" {
                             left_deck = true;
@@ -1172,6 +1385,17 @@ impl GameState {
                         // Note: keep ent.remembered_card_id on HIDE_ENTITY (e.g. bounced back to HAND)
                         // so opponent hand memory persists until CHANGE_ENTITY or SHUFFLE_DECK.
                     }
+                }
+                if let Some(prev_zone) = fabled_prev_zone {
+                    self.on_fabled_tag_changed(
+                        entity_id,
+                        "ZONE",
+                        &prev_zone,
+                        fabled_controller,
+                        fabled_controller,
+                        &value,
+                        card_db,
+                    );
                 }
                 if left_deck {
                     self.remove_from_deck_orders(entity_id);
@@ -1706,7 +1930,18 @@ impl GameState {
                             .map(|(c, _, _)| *c)
                             .filter(|&c| c > 0)
                             .unwrap_or(0);
+                        let fabled_already_gone = entity_id
+                            .and_then(|eid| self.entities.get(&eid))
+                            .filter(|ent| {
+                                fabled_card_kind_for_card_id(&cid, card_db).is_some()
+                                    && matches!(
+                                        ent.zone.as_str(),
+                                        "REMOVEDFROMGAME" | "SETASIDE" | ""
+                                    )
+                            })
+                            .is_some();
                         if owner_pid > 0
+                            && !fabled_already_gone
                             && !self
                                 .sog_triggers
                                 .iter()
@@ -1715,6 +1950,19 @@ impl GameState {
                             self.sog_triggers.push((owner_pid, entity_id, cid.clone()));
                         }
                         if owner_pid > 0 {
+                            let trusted_entity = entity_id.is_some_and(|eid| {
+                                self.entities
+                                    .get(&eid)
+                                    .is_some_and(|e| !e.has_any_creator())
+                            });
+                            if trusted_entity || entity_id.is_none() {
+                                self.note_fabled_bundle_owner(
+                                    owner_pid,
+                                    &cid,
+                                    entity_id,
+                                    card_db,
+                                );
+                            }
                             if is_chainbreaker_hogger_card_id(&cid, card_db) {
                                 self.hogger_triggered_players.insert(owner_pid);
                             }
@@ -1935,6 +2183,331 @@ impl GameState {
         for st in self.mechanic_states.values_mut() {
             st.on_nzoth_cost_entity_left(entity_id);
             st.on_turn_card_cost_entity_left(entity_id);
+        }
+    }
+
+    fn register_fabled_bundle_evidence(
+        &mut self,
+        owner_pid: i32,
+        kind: FabledCardKind,
+        evidence_entity_id: i32,
+    ) {
+        if owner_pid <= 0 {
+            return;
+        }
+        match kind {
+            FabledCardKind::KingLlane => {
+                self.fabled_king_bundle_owners.insert(owner_pid);
+                self.fabled_king_bundle_evidence
+                    .entry(owner_pid)
+                    .or_default()
+                    .insert(evidence_entity_id);
+            }
+            FabledCardKind::Broxigar => {
+                self.fabled_broxigar_bundle_owners.insert(owner_pid);
+                self.fabled_broxigar_bundle_evidence
+                    .entry(owner_pid)
+                    .or_default()
+                    .insert(evidence_entity_id);
+            }
+            FabledCardKind::BroxigarPortal => {}
+        }
+    }
+
+    fn note_fabled_bundle_owner(
+        &mut self,
+        owner_pid: i32,
+        card_id: &str,
+        evidence_entity_id: Option<i32>,
+        card_db: &CardDb,
+    ) {
+        if owner_pid <= 0 || card_id.is_empty() {
+            return;
+        }
+        let kind = fabled_card_kind_for_card_id(card_id, card_db);
+        if !matches!(kind, Some(FabledCardKind::KingLlane | FabledCardKind::Broxigar)) {
+            return;
+        }
+        // Copies/display entities/Godfrey stored entities/transferred tokens must
+        // never establish or re-establish an owner's Fabled bundle.
+        if let Some(eid) = evidence_entity_id {
+            let Some(ent) = self.entities.get(&eid) else {
+                return;
+            };
+            if ent.has_any_creator()
+                || ent.fabled_source_owner.is_some()
+                || self.fabled_entity_source_owners.contains_key(&eid)
+            {
+                return;
+            }
+            // Only true base deck entities or the Start-of-Game trigger source may
+            // establish bundle ownership.
+            if !ent.initial_in_deck && ent.zone != "DECK" {
+                return;
+            }
+        }
+        if let Some(kind) = kind {
+            self.register_fabled_bundle_evidence(
+                owner_pid,
+                kind,
+                evidence_entity_id.unwrap_or(-1),
+            );
+        }
+    }
+
+    fn retract_fabled_entity_claims(&mut self, entity_id: i32) {
+        let untrusted = self
+            .entities
+            .get(&entity_id)
+            .is_some_and(Entity::has_any_creator);
+        if !untrusted {
+            return;
+        }
+        self.fabled_consumed_cards
+            .retain(|(_, _, eid)| *eid != entity_id);
+        for evidence in [
+            &mut self.fabled_king_bundle_evidence,
+            &mut self.fabled_broxigar_bundle_evidence,
+        ] {
+            for set in evidence.values_mut() {
+                set.remove(&entity_id);
+            }
+        }
+        let king_evidence = &self.fabled_king_bundle_evidence;
+        self.fabled_king_bundle_owners.retain(|owner| {
+            king_evidence
+                .get(owner)
+                .is_some_and(|set| !set.is_empty())
+        });
+        let brox_evidence = &self.fabled_broxigar_bundle_evidence;
+        self.fabled_broxigar_bundle_owners.retain(|owner| {
+            brox_evidence
+                .get(owner)
+                .is_some_and(|set| !set.is_empty())
+        });
+    }
+
+    fn entity_fabled_source_owner(&self, entity_id: i32, ent: &Entity) -> Option<i32> {
+        ent.fabled_source_owner
+            .or_else(|| self.fabled_entity_source_owners.get(&entity_id).copied())
+    }
+
+    /// Find the active TRIGGER frame source when a new hidden Fabled token entity
+    /// is created inside a Start-of-Game trigger block (real King Llane logs create
+    /// a new empty-CardID entity in the opponent deck).
+    fn active_fabled_trigger_source(&self, card_db: &CardDb) -> Option<(FabledCardKind, i32)> {
+        for frame in self.block_stack.iter().rev() {
+            if frame.block_type != "TRIGGER" {
+                continue;
+            }
+            if let Some(eid) = frame.entity_id {
+                if let Some(ent) = self.entities.get(&eid) {
+                    let kind = ent.fabled_kind(card_db).or_else(|| {
+                        self.fabled_deck_identities
+                            .get(&eid)
+                            .and_then(|cid| fabled_card_kind_for_card_id(cid, card_db))
+                    });
+                    if let Some(kind) = kind {
+                        if ent.has_any_creator()
+                            || ent.fabled_source_owner.is_some()
+                            || self.fabled_entity_source_owners.contains_key(&eid)
+                        {
+                            return None;
+                        }
+                        let owner = self
+                            .entity_fabled_source_owner(eid, ent)
+                            .unwrap_or_else(|| ent.effective_initial_controller());
+                        if owner > 0 {
+                            return Some((kind, owner));
+                        }
+                    }
+                }
+            }
+            if let Some(kind) = fabled_card_kind_for_card_id(&frame.effect_card_id, card_db) {
+                if let Some(owner) = frame
+                    .entity_id
+                    .and_then(|eid| self.entities.get(&eid))
+                    .map(|e| e.effective_initial_controller())
+                    .filter(|&p| p > 0)
+                {
+                    return Some((kind, owner));
+                }
+            }
+        }
+        None
+    }
+
+    fn sync_fabled_hand_hide(&mut self, entity_id: i32) {
+        let local_pid = self.local_player_id;
+        let tracked = {
+            let Some(ent) = self.entities.get(&entity_id) else {
+                return;
+            };
+            if ent.zone != "HAND" || ent.controller <= 0 || ent.controller == local_pid {
+                return;
+            }
+            let direct = [&ent.card_id, &ent.original_card_id, &ent.remembered_card_id]
+                .into_iter()
+                .any(|cid| is_fabled_tracked_card_id_static(cid))
+                || ent
+                    .sog_revealed_card_id
+                    .as_deref()
+                    .is_some_and(is_fabled_tracked_card_id_static);
+            direct
+                || self
+                    .fabled_deck_identities
+                    .get(&entity_id)
+                    .is_some_and(|cid| is_fabled_tracked_card_id_static(cid))
+        };
+        if !tracked {
+            return;
+        }
+        if let Some(ent) = self.entities.get_mut(&entity_id) {
+            if ent.origin_kind == "BOUNCED" || ent.public_revealed_in_hand {
+                ent.hide_from_opponent_hand = false;
+            } else {
+                ent.hide_from_opponent_hand = true;
+            }
+        }
+    }
+
+    fn on_fabled_tag_changed(
+        &mut self,
+        entity_id: i32,
+        tag: &str,
+        prev_zone: &str,
+        prev_controller: i32,
+        controller: i32,
+        new_zone: &str,
+        card_db: &CardDb,
+    ) {
+        let (kind, card_id, source_owner, initial_ctrl) = {
+            let Some(ent) = self.entities.get(&entity_id) else {
+                return;
+            };
+            let Some(kind) = ent.fabled_kind(card_db) else {
+                return;
+            };
+            let card_id = ent.fabled_card_id(kind, card_db).to_string();
+            if card_id.is_empty() {
+                return;
+            }
+            let source_owner = self.entity_fabled_source_owner(entity_id, ent);
+            (kind, card_id, source_owner, ent.effective_initial_controller())
+        };
+        let owner_for_bundle = source_owner.unwrap_or(if initial_ctrl > 0 {
+            initial_ctrl
+        } else {
+            controller
+        });
+        // Bundle ownership is only established from trusted Start-of-Game triggers
+        // or original base deck reveals (BlockStart / ShowEntity opening handlers).
+        // Never infer it from tags on returned/copied/transferred/Godfrey entities.
+        let _ = owner_for_bundle;
+        let local_pid = self.local_player_id;
+        if !card_id.is_empty() {
+            self.fabled_deck_identities
+                .insert(entity_id, card_id.clone());
+        }
+        let clear_trigger = |triggers: &mut Vec<(i32, Option<i32>, String)>, eid: i32| {
+            triggers.retain(|(_, e, _)| *e != Some(eid));
+        };
+        let ensure_trigger = |triggers: &mut Vec<(i32, Option<i32>, String)>,
+                              owner_pid: i32,
+                              cid: &str| {
+            if !triggers
+                .iter()
+                .any(|(p, e, c)| *p == owner_pid && *e == Some(entity_id) && c == cid)
+            {
+                triggers.push((owner_pid, Some(entity_id), cid.to_string()));
+            }
+        };
+        match kind {
+            FabledCardKind::KingLlane => {
+                if tag == "CONTROLLER"
+                    && controller > 0
+                    && controller != prev_controller
+                    && controller == local_pid
+                {
+                    clear_trigger(&mut self.sog_triggers, entity_id);
+                }
+                if tag == "ZONE" && prev_zone != new_zone {
+                    if matches!(new_zone, "REMOVEDFROMGAME" | "SETASIDE") {
+                        clear_trigger(&mut self.sog_triggers, entity_id);
+                        let owner = source_owner.unwrap_or(if controller > 0 {
+                            controller
+                        } else {
+                            initial_ctrl
+                        });
+                        if owner > 0
+                            && !self
+                                .fabled_removed_cards
+                                .iter()
+                                .any(|(p, c)| *p == owner && c == &card_id)
+                        {
+                            self.fabled_removed_cards.push((owner, card_id.clone()));
+                        }
+                    } else if new_zone == "HAND" && controller > 0 && controller != local_pid {
+                        clear_trigger(&mut self.sog_triggers, entity_id);
+                        if let Some(e) = self.entities.get_mut(&entity_id) {
+                            e.hide_from_opponent_hand = true;
+                        }
+                    } else if new_zone != "DECK" {
+                        clear_trigger(&mut self.sog_triggers, entity_id);
+                    }
+                }
+            }
+            FabledCardKind::Broxigar => {
+                if tag == "ZONE"
+                    && prev_zone != new_zone
+                    && matches!(
+                        new_zone,
+                        "REMOVEDFROMGAME" | "SETASIDE" | "GRAVEYARD"
+                    )
+                {
+                    clear_trigger(&mut self.sog_triggers, entity_id);
+                    if matches!(new_zone, "REMOVEDFROMGAME" | "SETASIDE") {
+                        let owner = source_owner.unwrap_or(if controller > 0 {
+                            controller
+                        } else {
+                            initial_ctrl
+                        });
+                        if owner > 0
+                            && !self
+                                .fabled_removed_cards
+                                .iter()
+                                .any(|(p, c)| *p == owner && c == &card_id)
+                        {
+                            self.fabled_removed_cards.push((owner, card_id.clone()));
+                        }
+                    }
+                }
+                if tag == "CONTROLLER"
+                    && controller > 0
+                    && controller != prev_controller
+                    && controller == local_pid
+                {
+                    clear_trigger(&mut self.sog_triggers, entity_id);
+                }
+            }
+            FabledCardKind::BroxigarPortal => {
+                if tag == "ZONE" || tag == "CONTROLLER" {
+                    if new_zone == "DECK" {
+                        if controller > 0 && controller != local_pid {
+                            if let Some(e) = self.entities.get_mut(&entity_id) {
+                                if e.sog_revealed_card_id.is_none() {
+                                    e.sog_revealed_card_id = Some(card_id.clone());
+                                }
+                            }
+                            ensure_trigger(&mut self.sog_triggers, controller, &card_id);
+                        } else if controller == local_pid {
+                            clear_trigger(&mut self.sog_triggers, entity_id);
+                        }
+                    } else if tag == "ZONE" && prev_zone != new_zone {
+                        clear_trigger(&mut self.sog_triggers, entity_id);
+                    }
+                }
+            }
         }
     }
 
@@ -2181,6 +2754,69 @@ impl GameState {
         }
     }
 
+    fn entity_has_godfrey_creator(&self, entity_id: i32, card_db: &CardDb) -> bool {
+        let Some(ent) = self.entities.get(&entity_id) else {
+            return false;
+        };
+        if let Some(dbf) = ent.creator_dbf_id {
+            if card_db
+                .get_by_dbf(dbf)
+                .is_some_and(is_godfrey_enchant_card)
+            {
+                return true;
+            }
+        }
+        for creator_eid in [ent.creator_id, ent.displayed_creator_id]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(creator) = self.entities.get(&creator_eid) {
+                let cid = if !creator.card_id.is_empty() {
+                    &creator.card_id
+                } else {
+                    &creator.remembered_card_id
+                };
+                if card_db
+                    .get_by_id(cid)
+                    .is_some_and(is_godfrey_enchant_card)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_godfrey_protected_entity(&self, entity_id: i32, card_db: &CardDb) -> bool {
+        if self
+            .mechanic_states
+            .values()
+            .any(|st| st.godfrey_stored_cards.contains_key(&entity_id))
+        {
+            return true;
+        }
+        if self.entity_has_godfrey_creator(entity_id, card_db) {
+            return true;
+        }
+        if let Some(source_id) = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.tags.get("COPIED_FROM_ENTITY_ID"))
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|&id| id > 0)
+        {
+            if self
+                .mechanic_states
+                .values()
+                .any(|st| st.godfrey_stored_cards.contains_key(&source_id))
+                || self.entity_has_godfrey_creator(source_id, card_db)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn record_godfrey_stored_card_if_needed(&mut self, entity_id: i32) {
         let (creator, card_id, zone, copied_from, returned) = match self.entities.get(&entity_id) {
             Some(e) => (
@@ -2211,6 +2847,38 @@ impl GameState {
             return;
         };
         let source_id = copied_from.filter(|&id| id > 0).unwrap_or(entity_id);
+        let inherited_owner = self
+            .fabled_entity_source_owners
+            .get(&entity_id)
+            .copied()
+            .or_else(|| {
+                self.entities
+                    .get(&entity_id)
+                    .and_then(|e| e.fabled_source_owner)
+            })
+            .or_else(|| {
+                copied_from.and_then(|parent| {
+                    self.fabled_entity_source_owners
+                        .get(&parent)
+                        .copied()
+                        .or_else(|| {
+                            self.entities
+                                .get(&parent)
+                                .and_then(|e| e.fabled_source_owner)
+                        })
+                })
+            });
+        if let Some(owner) = inherited_owner {
+            self.fabled_entity_source_owners.insert(source_id, owner);
+            if source_id != entity_id {
+                self.fabled_entity_source_owners.insert(entity_id, owner);
+            }
+            if let Some(ent) = self.entities.get_mut(&source_id) {
+                if ent.fabled_source_owner.is_none() {
+                    ent.fabled_source_owner = Some(owner);
+                }
+            }
+        }
         if let Some(st) = self.mechanic_states.get_mut(&pid) {
             if source_id != entity_id {
                 st.godfrey_stored_cards.remove(&entity_id);
@@ -2716,6 +3384,11 @@ impl GameState {
             .get(&entity_id)
             .and_then(|e| e.tags.get("DIVINE_SHIELD"))
             .cloned();
+        let prev_controller = self
+            .entities
+            .get(&entity_id)
+            .map(|e| e.controller)
+            .unwrap_or(0);
 
         let (
             controller,
@@ -2729,10 +3402,23 @@ impl GameState {
             started_in_deck,
             deathrattle_tag,
         ) = {
+            let restored_fabled_identity = self.fabled_deck_identities.get(&entity_id).cloned();
             let ent = self.entities.entry(entity_id).or_insert_with(|| Entity {
                 id: entity_id,
                 ..Default::default()
             });
+            if let Some(cid) = restored_fabled_identity {
+                if ent.card_id.is_empty() {
+                    ent.card_id = cid.clone();
+                    ent.remembered_card_id = cid.clone();
+                    if ent.original_card_id.is_empty() && !ent.transformed {
+                        ent.original_card_id = cid;
+                    }
+                }
+            }
+            if ent.fabled_source_owner.is_none() {
+                ent.fabled_source_owner = self.fabled_entity_source_owners.get(&entity_id).copied();
+            }
             ent.tags.insert(tag.to_string(), value.to_string());
 
             match tag {
@@ -2757,6 +3443,16 @@ impl GameState {
                         };
                     }
                     if value == "HAND" && prev_zone != "HAND" {
+                        let is_sog_hand =
+                            !ent.card_id.is_empty() && is_start_of_game_card_id(&ent.card_id, card_db);
+                        let public_show_in_hand = from_init
+                            && ent.public_card_id
+                            && !(is_sog_hand && turn <= 1);
+                        ent.public_revealed_in_hand =
+                            prev_zone == "PLAY" || public_show_in_hand;
+                        if prev_zone == "PLAY" {
+                            ent.hide_from_opponent_hand = false;
+                        }
                         // On mid-game reconnect, Hearthstone dumps local player's hand via FULL_ENTITY with known CardID,
                         // while opponent's hand cards have empty CardID. Only use non-generated cards to avoid
                         // misidentifying face-up opponent tokens (e.g. Fire Fly Flame Elemental).
@@ -2808,6 +3504,9 @@ impl GameState {
                         } else {
                             ent.origin_kind = "DRAW".to_string();
                         }
+                    }
+                    if value != "HAND" {
+                        ent.public_revealed_in_hand = false;
                     }
                     ent.zone = value.to_string();
                 }
@@ -2890,6 +3589,54 @@ impl GameState {
             )
         };
 
+        if tag == "ZONE"
+            && matches!(
+                new_zone.as_str(),
+                "PLAY" | "GRAVEYARD" | "SECRET" | "REMOVEDFROMGAME"
+            )
+        {
+            let effective_controller = if controller > 0 {
+                controller
+            } else {
+                initial_controller
+            };
+            if effective_controller > 0 {
+                if let Some(ent) = self.entities.get(&entity_id) {
+                    if ent.initial_in_deck && !ent.has_any_creator() {
+                        let mut candidates: Vec<String> = Vec::new();
+                        if !ent.card_id.is_empty() {
+                            candidates.push(ent.card_id.clone());
+                        }
+                        if !ent.original_card_id.is_empty() {
+                            candidates.push(ent.original_card_id.clone());
+                        }
+                        if !ent.remembered_card_id.is_empty() {
+                            candidates.push(ent.remembered_card_id.clone());
+                        }
+                        if let Some(known) = self.fabled_deck_identities.get(&entity_id) {
+                            candidates.push(known.clone());
+                        }
+                        for cid in candidates {
+                            // King Llane cycles back into DECK via its battlecry; never
+                            // permanently consume it — deck/known display is zone-driven.
+                            if fabled_card_kind_for_card_id(&cid, card_db)
+                                == Some(FabledCardKind::KingLlane)
+                            {
+                                continue;
+                            }
+                            if is_fabled_tracked_card_id(&cid, card_db) {
+                                self.fabled_consumed_cards.insert((
+                                    effective_controller,
+                                    cid,
+                                    entity_id,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // --- Second-batch event hooks (entity tag stream) ---
         if matches!(
             tag,
@@ -2916,6 +3663,15 @@ impl GameState {
             }
             self.maybe_track_hogger_created_entity(entity_id, card_db);
         }
+        self.on_fabled_tag_changed(
+            entity_id,
+            tag,
+            prev_zone.as_str(),
+            prev_controller,
+            controller,
+            new_zone.as_str(),
+            card_db,
+        );
 
         // MEND_801: after this loses Divine Shield while in PLAY (not silenced/transformed).
         if tag == "DIVINE_SHIELD"
@@ -3092,6 +3848,9 @@ impl GameState {
             }
         }
         if matches!(tag, "CREATOR" | "COPIED_FROM_ENTITY_ID") && controller > 0 {
+            self.record_godfrey_stored_card_if_needed(entity_id);
+        }
+        if tag == "ZONE" && new_zone == "SETASIDE" {
             self.record_godfrey_stored_card_if_needed(entity_id);
         }
 
@@ -3355,20 +4114,45 @@ impl GameState {
                 self.clear_nzoth_cost_entity_all(entity_id);
             }
             if prev_zone == "SETASIDE" && new_zone != "SETASIDE" {
-                let was_godfrey_overdraw = self
+                let stored_godfrey_cid = self
                     .mechanic_states
                     .values()
-                    .any(|st| st.godfrey_stored_cards.contains_key(&entity_id));
-                if was_godfrey_overdraw && new_zone == "HAND" {
-                    // Consume the stored mapping once and permanently mark this entity as
-                    // a deck-originating card, unaffected by later CREATOR/COPIED tags.
+                    .find_map(|st| st.godfrey_stored_cards.get(&entity_id).cloned());
+                let was_godfrey_overdraw = stored_godfrey_cid.is_some();
+                let returning_to_playable_zone = matches!(new_zone.as_str(), "HAND" | "DECK");
+                if let Some(stored_cid) = stored_godfrey_cid {
+                    let mut record_identity = false;
                     if let Some(ent) = self.entities.get_mut(&entity_id) {
-                        ent.godfrey_returned = true;
-                        ent.initial_in_deck = true;
-                        if controller > 0 {
-                            ent.initial_controller = controller;
+                        if ent.fabled_source_owner.is_none() {
+                            ent.fabled_source_owner = self
+                                .fabled_entity_source_owners
+                                .get(&entity_id)
+                                .copied();
                         }
-                        ent.origin_kind = "DRAW".to_string();
+                        if ent.card_id.is_empty() {
+                            ent.card_id = stored_cid.clone();
+                            ent.remembered_card_id = stored_cid.clone();
+                            if ent.original_card_id.is_empty() && !ent.transformed {
+                                ent.original_card_id = stored_cid.clone();
+                            }
+                            record_identity = true;
+                        }
+                        if was_godfrey_overdraw && returning_to_playable_zone {
+                            // Consume the stored mapping once and permanently mark this
+                            // entity as deck-originating across HAND/DECK returns.
+                            ent.godfrey_returned = true;
+                            ent.initial_in_deck = true;
+                            if controller > 0 {
+                                ent.initial_controller = controller;
+                            }
+                            ent.origin_kind = "DRAW".to_string();
+                        }
+                    }
+                    if record_identity
+                        && fabled_card_kind_for_card_id(&stored_cid, card_db).is_some()
+                    {
+                        self.fabled_deck_identities
+                            .insert(entity_id, stored_cid);
                     }
                 }
                 for st in self.mechanic_states.values_mut() {
@@ -3584,6 +4368,7 @@ impl GameState {
                     info.map(|c| c.card_type.as_str()).unwrap_or("")
                 };
                 if !matches!(eff_type, "ENCHANTMENT" | "HERO_POWER") {
+                    let godfrey_protected = self.is_godfrey_protected_entity(entity_id, card_db);
                     let gy = self.graveyards.entry(controller).or_default();
                     let seq = {
                         let c = gy.entry_seq.entry(entity_id).or_insert(0);
@@ -3592,7 +4377,11 @@ impl GameState {
                     };
                     if gy.recorded_keys.insert((entity_id, seq)) {
                         if prev_zone == "DECK" {
-                            gy.burned_cards.push((entity_id, card_id.clone()));
+                            // Godfrey stores overdraw cards in SETASIDE space instead of
+                            // permanently burning them; never misclassify as normal burn.
+                            if !godfrey_protected {
+                                gy.burned_cards.push((entity_id, card_id.clone()));
+                            }
                         } else if is_hand_discard {
                             let already = gy.discarded_cards.iter().any(|(eid, _)| *eid == entity_id);
                             if !already {
@@ -3885,6 +4674,14 @@ impl GameState {
                 }
             }
         }
+
+        if matches!(
+            tag,
+            "CREATOR" | "DISPLAYED_CREATOR" | "CREATOR_DBID" | "COPIED_FROM_ENTITY_ID"
+        ) {
+            self.retract_fabled_entity_claims(entity_id);
+        }
+        self.sync_fabled_hand_hide(entity_id);
 
         None
     }
@@ -10659,4 +11456,1601 @@ mod tests {
         );
     }
 
+
+    fn make_fabled_test_db(cache_dir: &str) -> CardDb {
+        let mut db = CardDb::new(PathBuf::from(cache_dir), "zhCN");
+        let entries = [
+            (
+                119815,
+                "TIME_875t",
+                "莱恩国王",
+                3,
+                "ROGUE",
+                "MINION",
+                "对战开始时：躲避迦罗娜，藏进敌方牌库。战吼：抽一张牌。将本随从洗回你的牌库。",
+                false,
+                vec!["BATTLECRY", "START_OF_GAME_KEYWORD"],
+            ),
+            (
+                119814,
+                "TIME_875",
+                "半兽人迦罗娜",
+                4,
+                "ROGUE",
+                "MINION",
+                "奇闻 战吼：如果莱恩国王在对手手牌中，将其摧毁并将敌方英雄的生命值砍半。",
+                true,
+                vec!["BATTLECRY"],
+            ),
+            (
+                119816,
+                "TIME_875t1",
+                "弑君者",
+                2,
+                "ROGUE",
+                "WEAPON",
+                "在你的英雄攻击后，双方玩家各抽一张传说卡牌。",
+                false,
+                vec!["TRIGGER_VISUAL"],
+            ),
+            (
+                120074,
+                "TIME_020",
+                "布洛克斯加",
+                2,
+                "DEMONHUNTER",
+                "MINION",
+                "奇闻 冲锋。对战开始时：消失。消灭全部4个来自阿古斯的恶魔以重新出现在手牌中。",
+                true,
+                vec!["CHARGE", "START_OF_GAME_KEYWORD"],
+            ),
+            (
+                120082,
+                "TIME_020t1",
+                "塞纳留斯之斧",
+                3,
+                "DEMONHUNTER",
+                "WEAPON",
+                "吸血。在你的英雄攻击并消灭一个随从后，抽一张阿古斯传送门。",
+                false,
+                vec!["LIFESTEAL"],
+            ),
+            (
+                126701,
+                "JAIL_509e",
+                "高弗雷的监控",
+                0,
+                "WARLOCK",
+                "ENCHANTMENT",
+                "",
+                false,
+                vec!["TRIGGER_VISUAL"],
+            ),
+            (
+                120083,
+                "TIME_020t2",
+                "第一道阿古斯传送门",
+                0,
+                "DEMONHUNTER",
+                "SPELL",
+                "为你的对手召唤一个1/1的恶魔。当它死亡时，抽一张牌，并将下一道传送门洗入你的牌库。",
+                false,
+                vec![],
+            ),
+            (
+                120164,
+                "TIME_020t3",
+                "第二道阿古斯传送门",
+                0,
+                "DEMONHUNTER",
+                "SPELL",
+                "为你的对手召唤一个2/1的恶魔。当它死亡时，抽一张牌，并将下一道传送门洗入你的牌库。",
+                false,
+                vec![],
+            ),
+            (
+                120166,
+                "TIME_020t4",
+                "第三道阿古斯传送门",
+                0,
+                "DEMONHUNTER",
+                "SPELL",
+                "为你的对手召唤一个3/1的恶魔。当它死亡时，下一道传送门洗入你的牌库。",
+                false,
+                vec![],
+            ),
+            (
+                120168,
+                "TIME_020t5",
+                "最后一道阿古斯传送门",
+                0,
+                "DEMONHUNTER",
+                "SPELL",
+                "为你的对手召唤一个4/1的恶魔。当它死亡时，布洛克斯加重新出现在你的手牌中。",
+                false,
+                vec![],
+            ),
+        ];
+        for (dbf_id, card_id, name, cost, class, ctype, text, collectible, mechanics) in entries {
+            db.insert_card_for_test(crate::models::CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: class.to_string(),
+                rarity: if card_id.ends_with('t') || card_id == "TIME_020" {
+                    "LEGENDARY".to_string()
+                } else {
+                    "COMMON".to_string()
+                },
+                card_type: ctype.to_string(),
+                text: text.to_string(),
+                attack: Some(3),
+                health: Some(3),
+                set: "TIME_TRAVEL".to_string(),
+                mechanics: mechanics.into_iter().map(String::from).collect(),
+                collectible,
+                ..Default::default()
+            });
+        }
+        db
+    }
+
+    fn fabled_deck(cards: Vec<DeckCardEntry>) -> Deck {
+        Deck {
+            id: "fabled-deck".to_string(),
+            name: "奇闻测试".to_string(),
+            hero_class: "ROGUE".to_string(),
+            format: 2,
+            deck_code: "AAEC".to_string(),
+            cards,
+            created_at: 0,
+            updated_at: 0,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        }
+    }
+
+    fn fabled_match_opening_lines() -> Vec<&'static str> {
+        vec![
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "Player EntityID=2 PlayerID=1",
+            "Player EntityID=3 PlayerID=2",
+        ]
+    }
+
+    fn replay_fabled_opening(gs: &mut GameState, db: &CardDb) {
+        for line in fabled_match_opening_lines() {
+            replay_events(gs, db, &[line]);
+        }
+        // Sanitized PlayerName mapping fixes player 1 as local so reveal events
+        // for opponent cards can never flip the local player id during tests.
+        for line in [
+            "D 12:00:00.000 GameState.DebugPrintGame() - PlayerID=1, PlayerName=Local#0001",
+            "D 12:00:00.001 GameState.DebugPrintGame() - PlayerID=2, PlayerName=UNKNOWN HUMAN PLAYER",
+        ] {
+            if let Some(event) = parse_power_line(line) {
+                let _ = gs.apply_event(event, db, &[]);
+            }
+        }
+    }
+
+    fn replay_payloads(gs: &mut GameState, db: &CardDb, payloads: &[String]) {
+        for payload in payloads {
+            let line = format!("D 12:00:00.000 GameState.DebugPrintPower() - {payload}");
+            if let Some(event) = parse_power_line(&line) {
+                assert!(gs.apply_event(event, db, &[]).is_none());
+                gs.collect_ai_plays(db);
+            }
+        }
+    }
+
+    fn real_king_bundle_payloads(
+        owner_pid: i32,
+        king_eid: i32,
+        token_eid: i32,
+        target_pid: i32,
+    ) -> Vec<String> {
+        vec![
+            format!("FULL_ENTITY - Creating ID={king_eid} CardID="),
+            format!("tag=CONTROLLER value={owner_pid}"),
+            "tag=ZONE value=DECK".into(),
+            // Real EffectIndex=2 bundle reveal happens before the Start-of-Game trigger.
+            format!("BLOCK_START BlockType=TRIGGER Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={king_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] EffectCardId= EffectIndex=2 Target=0 SubOption=-1"),
+            format!("SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={king_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] CardID=TIME_875t"),
+            format!("tag=CONTROLLER value={owner_pid}"),
+            "tag=CARDTYPE value=MINION".into(),
+            "tag=ZONE value=DECK".into(),
+            "BLOCK_END".into(),
+            // Real start-of-game trigger creates a brand-new hidden entity in target deck.
+            format!("BLOCK_START BlockType=TRIGGER Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={king_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] EffectCardId= EffectIndex=0 Target=0 SubOption=-1 TriggerKeyword=START_OF_GAME_KEYWORD"),
+            format!("META_DATA - Meta=TARGET Data=0 InfoCount=1"),
+            format!("Info[0] = [entityName=UNKNOWN ENTITY [cardType=INVALID] id={king_eid} zone=DECK zonePos=0 cardId= player={owner_pid}]"),
+            format!("TAG_CHANGE Entity={king_eid} tag=TAG_SCRIPT_DATA_NUM_1 value=1"),
+            format!("FULL_ENTITY - Creating ID={token_eid} CardID="),
+            "tag=ZONE value=DECK".into(),
+            format!("tag=CONTROLLER value={target_pid}"),
+            format!("tag=ENTITY_ID value={token_eid}"),
+            format!("SHUFFLE_DECK PlayerID={target_pid}"),
+            format!("HIDE_ENTITY - Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={king_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] tag=ZONE value=DECK"),
+            format!("TAG_CHANGE Entity={king_eid} tag=REVEALED value=0"),
+            format!("SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={king_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] CardID=TIME_875t"),
+            format!("tag=CONTROLLER value={owner_pid}"),
+            "tag=CARDTYPE value=MINION".into(),
+            "tag=ZONE value=SETASIDE".into(),
+            "tag=REVEALED value=0".into(),
+            "BLOCK_END".into(),
+        ]
+    }
+
+    fn real_broxigar_bundle_payloads(owner_pid: i32, brox_eid: i32) -> Vec<String> {
+        vec![
+            format!("FULL_ENTITY - Creating ID={brox_eid} CardID="),
+            format!("tag=CONTROLLER value={owner_pid}"),
+            "tag=ZONE value=DECK".into(),
+            format!("BLOCK_START BlockType=TRIGGER Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={brox_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] EffectCardId= EffectIndex=2 Target=0 SubOption=-1"),
+            format!("SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={brox_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] CardID=TIME_020"),
+            format!("tag=CONTROLLER value={owner_pid}"),
+            "tag=CARDTYPE value=MINION".into(),
+            "tag=ZONE value=DECK".into(),
+            "tag=FABLED value=1".into(),
+            "BLOCK_END".into(),
+            format!("BLOCK_START BlockType=TRIGGER Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={brox_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] EffectCardId= EffectIndex=1 Target=0 SubOption=-1 TriggerKeyword=START_OF_GAME_KEYWORD"),
+            format!("TAG_CHANGE Entity={brox_eid} tag=TAG_SCRIPT_DATA_NUM_1 value=1"),
+            format!("TAG_CHANGE Entity={brox_eid} tag=TAG_SCRIPT_DATA_NUM_2 value=1"),
+            format!("HIDE_ENTITY - Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id={brox_eid} zone=DECK zonePos=0 cardId= player={owner_pid}] tag=ZONE value=DECK"),
+            format!("TAG_CHANGE Entity={brox_eid} tag=REVEALED value=0"),
+            format!("TAG_CHANGE Entity={brox_eid} tag=ZONE value=SETASIDE"),
+            format!("SHUFFLE_DECK PlayerID={owner_pid}"),
+            "BLOCK_END".into(),
+        ]
+    }
+
+    fn hidden_deck_entity_payloads(eid: i32, controller: i32, zone: &str) -> Vec<String> {
+        vec![
+            format!("FULL_ENTITY - Creating ID={eid} CardID="),
+            format!("tag=CONTROLLER value={controller}"),
+            format!("tag=ZONE value={zone}"),
+            format!("tag=ENTITY_ID value={eid}"),
+        ]
+    }
+
+    fn reveal_base_entity_payloads(eid: i32, controller: i32, card_id: &str, zone: &str) -> Vec<String> {
+        vec![
+            format!("SHOW_ENTITY - Updating Entity={eid} CardID={card_id}"),
+            format!("tag=CONTROLLER value={controller}"),
+            "tag=CARDTYPE value=MINION".into(),
+            format!("tag=ZONE value={zone}"),
+            format!("tag=ENTITY_ID value={eid}"),
+            format!("tag=478 value=2"),
+            format!("tag=IS_FABLED_BUNDLE_CARD value=1"),
+        ]
+    }
+
+    fn fabled_snapshot_counts(gs: &GameState, db: &CardDb, cid: &str) -> (i32, i32) {
+        let snap = gs.snapshot(db);
+        let known = snap
+            .opponent_known_deck
+            .iter()
+            .filter(|c| c.card_id == cid)
+            .map(|c| c.remaining)
+            .sum();
+        let local: i32 = snap
+            .player_deck
+            .iter()
+            .filter(|c| c.card_id == cid)
+            .map(|c| c.remaining)
+            .sum();
+        (known, local)
+    }
+
+    #[test]
+    fn test_king_llane_own_bundle_real_transfer_and_delayed_opponent_known_deduction() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_king_own");
+        for bound in [true, false] {
+            let mut gs = GameState::default();
+            if bound {
+                gs.set_active_deck(Some(fabled_deck(vec![
+                    DeckCardEntry { dbf_id: 119815, count: 1, sideboard_owner: None },
+                    DeckCardEntry { dbf_id: 119814, count: 1, sideboard_owner: None },
+                    DeckCardEntry { dbf_id: 119816, count: 1, sideboard_owner: None },
+                ])));
+            }
+            replay_fabled_opening(&mut gs, &db);
+            replay_payloads(&mut gs, &db, &[vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()], real_king_bundle_payloads(1, 58, 83, 2)].concat());
+
+            let (known_king, local_king) = fabled_snapshot_counts(&gs, &db, "TIME_875t");
+            assert_eq!(known_king, 1, "bound={bound}: our King must show in opponent known deck");
+            assert_eq!(local_king, 0, "bound={bound}: own King must be deducted from local deck");
+            // Other two bundle cards remain in our bound active deck.
+            if bound {
+                assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875").1, 1);
+                assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t1").1, 1);
+            }
+
+            // Opponent draws the hidden empty-CardID token: still shown in known deck, not leaked in hand.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=GameEntity tag=TURN value=4",
+                "TAG_CHANGE Entity=83 tag=ZONE value=HAND",
+            ]);
+            let drawn = gs.snapshot(&db);
+            assert_eq!(
+                drawn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: hidden hand King stays in opponent known deck without hand leak"
+            );
+            assert!(drawn.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+
+            // Opponent plays King -> deducted while in PLAY.
+            replay_events(&mut gs, &db, &[
+                "BLOCK_START BlockType=PLAY Entity=[entityName=莱恩国王 id=83 zone=HAND zonePos=1 cardId= player=2] EffectCardId= EffectIndex=0 Target=0 SubOption=-1",
+                "TAG_CHANGE Entity=83 tag=ZONE value=PLAY",
+                "BLOCK_END",
+            ]);
+            let played = gs.snapshot(&db);
+            assert!(played.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+            assert_eq!(played.opponent_played.iter().filter(|c| c.card_id == "TIME_875t").count(), 1);
+
+            // Battlecry shuffles the same entity back into the opponent deck -> shown again.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=83 tag=ZONE value=DECK",
+            ]);
+            let back_in_deck = gs.snapshot(&db);
+            assert_eq!(
+                back_in_deck.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: shuffled-back King Llane must reappear in opponent known deck"
+            );
+            // Drawn again -> stays known in hidden hand; played -> deducted;
+            // shuffled back a second time -> shown once again.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=83 tag=ZONE value=HAND",
+            ]);
+            assert_eq!(
+                gs.snapshot(&db).opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1
+            );
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=83 tag=ZONE value=PLAY",
+            ]);
+            assert_eq!(
+                gs.snapshot(&db).opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0
+            );
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=83 tag=ZONE value=DECK",
+                "TAG_CHANGE Entity=83 tag=ZONE value=HAND",
+                "TAG_CHANGE Entity=83 tag=ZONE value=PLAY",
+                "TAG_CHANGE Entity=83 tag=ZONE value=DECK",
+            ]);
+            assert_eq!(
+                gs.snapshot(&db).opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: repeated battlecry cycles keep King counted once"
+            );
+
+            // Garona destroys King in opponent hand (HAND -> GRAVEYARD/REMOVED) and it never resurrects.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=83 tag=ZONE value=HAND",
+                "TAG_CHANGE Entity=83 tag=ZONE value=GRAVEYARD",
+            ]);
+            let destroyed = gs.snapshot(&db);
+            assert!(destroyed.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+            assert!(destroyed.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+            // Reconnect with a stale entity dump must not resurrect destroyed King.
+            replay_events(&mut gs, &db, &[
+                "CREATE_GAME",
+                "GameEntity EntityID=1",
+                "Player EntityID=2 PlayerID=1",
+                "Player EntityID=3 PlayerID=2",
+                "TAG_CHANGE Entity=GameEntity tag=TURN value=6",
+            ]);
+            let reconnected_after_destroy = gs.snapshot(&db);
+            assert!(
+                reconnected_after_destroy
+                    .opponent_known_deck
+                    .iter()
+                    .all(|c| c.card_id != "TIME_875t"),
+                "bound={bound}: destroyed King must not resurrect in opponent known deck"
+            );
+        }
+    }
+
+    #[test]
+    fn test_king_llane_own_bundle_king_destroyed_in_opponent_hand_is_deducted() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_king_destroy");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(&mut gs, &db, &[vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()], real_king_bundle_payloads(1, 58, 83, 2)].concat());
+        replay_payloads(&mut gs, &db, &[
+            // Local plays Garona; opponent's King in hand is destroyed into GRAVEYARD.
+            "TAG_CHANGE Entity=83 tag=ZONE value=HAND".into(),
+        ]);
+        let in_hand = gs.snapshot(&db);
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t").0, 1);
+        assert!(in_hand.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=83 tag=ZONE value=GRAVEYARD",
+        ]);
+        let destroyed = gs.snapshot(&db);
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t").0, 0);
+        assert!(destroyed.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t").1, 0);
+
+        // Reconnect dump re-includes the dead hidden token: identity may restore but
+        // GRAVEYARD zone must never make it ghost-reappear in hand/known deck.
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "Player EntityID=2 PlayerID=1",
+            "Player EntityID=3 PlayerID=2",
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=6",
+        ]);
+        replay_payloads(&mut gs, &db, &hidden_deck_entity_payloads(83, 2, "GRAVEYARD"));
+        let reconn = gs.snapshot(&db);
+        assert!(reconn.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+        assert!(reconn.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+    }
+
+    #[test]
+    fn test_king_llane_enemy_bundle_into_local_deck_and_companion_deduction() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_king_enemy");
+        for bound in [true, false] {
+            let mut gs = GameState::default();
+            if bound {
+                gs.set_active_deck(Some(fabled_deck(vec![
+                    DeckCardEntry { dbf_id: 119814, count: 1, sideboard_owner: None },
+                ])));
+            }
+            replay_fabled_opening(&mut gs, &db);
+            replay_payloads(&mut gs, &db, &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                hidden_deck_entity_payloads(70, 2, "DECK"),
+                hidden_deck_entity_payloads(71, 2, "DECK"),
+                real_king_bundle_payloads(2, 42, 84, 1),
+            ]
+            .concat());
+            let snap = gs.snapshot(&db);
+            assert_eq!(
+                snap.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: enemy King shuffled into our deck must be displayed"
+            );
+            assert!(
+                snap.player_deck.iter().any(|c| c.card_id == "TIME_875t" && c.generated),
+                "opponent King entering our deck is marked shuffled-in/generated"
+            );
+            let known: Vec<&str> = snap.opponent_known_deck.iter().map(|c| c.card_id.as_str()).collect();
+            assert!(known.contains(&"TIME_875"), "deduce Garona: {known:?}");
+            assert!(known.contains(&"TIME_875t1"), "deduce Kingslayers: {known:?}");
+            assert!(!known.contains(&"TIME_875t"), "enemy King must not stay in enemy known deck");
+
+            // Opponent plays their own Garona (base hidden entity 70) -> only Garona consumed.
+            replay_payloads(&mut gs, &db, &[
+                reveal_base_entity_payloads(70, 2, "TIME_875", "HAND"),
+                vec![
+                    "BLOCK_START BlockType=PLAY Entity=[entityName=半兽人迦罗娜 id=70 zone=HAND zonePos=1 cardId= player=2] EffectCardId= EffectIndex=0 Target=0 SubOption=-1".into(),
+                    "TAG_CHANGE Entity=70 tag=ZONE value=PLAY".into(),
+                    "BLOCK_END".into(),
+                ],
+            ].concat());
+            let snap2 = gs.snapshot(&db);
+            let known2: Vec<&str> = snap2.opponent_known_deck.iter().map(|c| c.card_id.as_str()).collect();
+            assert!(!known2.contains(&"TIME_875"));
+            assert!(known2.contains(&"TIME_875t1"));
+            // Opponent equips Kingslayers (base entity 71) -> deducted too.
+            replay_payloads(
+                &mut gs,
+                &db,
+                &[
+                    reveal_base_entity_payloads(71, 2, "TIME_875t1", "HAND"),
+                    vec!["TAG_CHANGE Entity=71 tag=ZONE value=PLAY".into()],
+                ]
+                .concat(),
+            );
+            let snap3 = gs.snapshot(&db);
+            assert!(snap3.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t1"));
+
+            // Local draws the shuffled King -> removed from local deck.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=GameEntity tag=TURN value=2",
+                "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+            ]);
+            let drawn = gs.snapshot(&db);
+            assert_eq!(
+                drawn.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0,
+                "bound={bound}: drawn opponent King must be deducted"
+            );
+            // Local plays it then battlecry shuffles it back into our deck; repeat one more cycle.
+            replay_events(&mut gs, &db, &[
+                "BLOCK_START BlockType=PLAY Entity=84 EffectCardId= EffectIndex=0 Target=0 SubOption=-1",
+                "TAG_CHANGE Entity=84 tag=ZONE value=PLAY",
+                "BLOCK_END",
+                "TAG_CHANGE Entity=84 tag=ZONE value=DECK",
+            ]);
+            assert_eq!(
+                gs.snapshot(&db).player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: shuffled-back enemy King must be displayed in our deck again"
+            );
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+            ]);
+            assert_eq!(
+                gs.snapshot(&db).player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0
+            );
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=DECK",
+                "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+                "TAG_CHANGE Entity=84 tag=ZONE value=DECK",
+            ]);
+            assert_eq!(
+                gs.snapshot(&db).player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: multiple battlecry cycles keep our deck count at 1"
+            );
+        }
+    }
+
+    #[test]
+    fn test_king_llane_mirror_match_keeps_both_sides_independent() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_king_mirror");
+        let mut gs = GameState::default();
+        gs.set_active_deck(Some(fabled_deck(vec![
+            DeckCardEntry { dbf_id: 119815, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 119814, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 119816, count: 1, sideboard_owner: None },
+        ])));
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                real_king_bundle_payloads(1, 58, 83, 2), // our King -> enemy deck
+                real_king_bundle_payloads(2, 42, 84, 1), // enemy King -> our deck
+            ]
+            .concat(),
+        );
+        let snap = gs.snapshot(&db);
+        // Local deck: own King deducted (base 0), enemy King added once (remaining 1).
+        let local_king_entries: Vec<_> = snap.player_deck.iter().filter(|c| c.card_id == "TIME_875t").collect();
+        assert_eq!(local_king_entries.iter().map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(
+            local_king_entries.iter().filter(|c| c.generated && c.remaining > 0).count(),
+            1
+        );
+        assert!(local_king_entries.iter().filter(|c| !c.generated).all(|c| c.remaining == 0));
+        // Local own other companions still intact.
+        assert_eq!(snap.player_deck.iter().filter(|c| c.card_id == "TIME_875").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(snap.player_deck.iter().filter(|c| c.card_id == "TIME_875t1").map(|c| c.remaining).sum::<i32>(), 1);
+
+        // Opponent known: our transferred King + enemy's Garona/Kingslayers, no duplicate King.
+        let known_ids: Vec<&str> = snap.opponent_known_deck.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(known_ids.iter().filter(|&&id| id == "TIME_875t").count(), 1);
+        assert_eq!(snap.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(known_ids.iter().filter(|&&id| id == "TIME_875").count(), 1);
+        assert_eq!(known_ids.iter().filter(|&&id| id == "TIME_875t1").count(), 1);
+
+        // Local draws enemy King -> local King count 0; opponent known untouched.
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=2",
+            "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+        ]);
+        let drawn = gs.snapshot(&db);
+        assert_eq!(
+            drawn.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+            0
+        );
+        assert_eq!(
+            drawn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+            1
+        );
+
+        // Enemy uses their Garona (base entity 70) -> only enemy Garona deducted; our King stays.
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                hidden_deck_entity_payloads(70, 2, "DECK"),
+                hidden_deck_entity_payloads(71, 2, "DECK"),
+                reveal_base_entity_payloads(70, 2, "TIME_875", "HAND"),
+                vec!["TAG_CHANGE Entity=70 tag=ZONE value=PLAY".into()],
+            ]
+            .concat(),
+        );
+        let after_garona = gs.snapshot(&db);
+        assert!(after_garona.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875"));
+        assert!(after_garona.opponent_known_deck.iter().any(|c| c.card_id == "TIME_875t"));
+        assert!(after_garona.opponent_known_deck.iter().any(|c| c.card_id == "TIME_875t1"));
+
+        // Opponent copies/creates an extra Garona (not the base deck copy) -> must not double count.
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "FULL_ENTITY - Creating ID=99 CardID=TIME_875".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=CREATOR value=98".into(),
+                "tag=ZONE value=PLAY".into(),
+            ],
+        ].concat());
+        let after_copy = gs.snapshot(&db);
+        assert!(after_copy.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875"));
+
+        // Opponent plays our transferred King token 83 -> King known deducted; enemy Kingslayers remains.
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "TAG_CHANGE Entity=83 tag=ZONE value=HAND".into(),
+                "TAG_CHANGE Entity=83 tag=ZONE value=PLAY".into(),
+            ],
+        ].concat());
+        let after_king = gs.snapshot(&db);
+        assert!(after_king.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+        assert!(after_king.opponent_known_deck.iter().any(|c| c.card_id == "TIME_875t1"));
+    }
+
+    #[test]
+    fn test_broxigar_enemy_bundle_real_disappear_companions_and_portal_chain() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_brox_enemy");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                hidden_deck_entity_payloads(70, 2, "DECK"), // Axe
+                hidden_deck_entity_payloads(71, 2, "DECK"), // First portal
+                real_broxigar_bundle_payloads(2, 57),
+            ]
+            .concat(),
+        );
+        let snap = gs.snapshot(&db);
+        let known_ids: Vec<&str> = snap.opponent_known_deck.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(!known_ids.contains(&"TIME_020"), "vanished Broxigar body excluded: {known_ids:?}");
+        assert!(known_ids.contains(&"TIME_020t1"), "Axe deduced: {known_ids:?}");
+        assert!(known_ids.contains(&"TIME_020t2"), "First portal deduced: {known_ids:?}");
+
+        // Opponent plays Axe (base entity 70) -> only Axe deducted.
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                reveal_base_entity_payloads(70, 2, "TIME_020t1", "HAND"),
+                vec!["TAG_CHANGE Entity=70 tag=ZONE value=PLAY".into()],
+            ]
+            .concat(),
+        );
+        let after_axe = gs.snapshot(&db);
+        assert!(after_axe.opponent_known_deck.iter().all(|c| c.card_id != "TIME_020t1"));
+        assert!(
+            after_axe.opponent_known_deck.iter().any(|c| c.card_id == "TIME_020t2"),
+            "after axe known={:?}",
+            after_axe.opponent_known_deck.iter().map(|c| (&c.card_id, c.remaining)).collect::<Vec<_>>()
+        );
+
+        // First portal is cast when drawn (real reveal on auto-cast resolves into GRAVEYARD).
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "SHOW_ENTITY - Updating Entity=71 CardID=TIME_020t2".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=CARDTYPE value=SPELL".into(),
+                "tag=ZONE value=GRAVEYARD".into(),
+                "tag=ENTITY_ID value=71".into(),
+            ],
+        ].concat());
+        let after_portal = gs.snapshot(&db);
+        assert!(
+            after_portal.opponent_known_deck.iter().all(|c| c.card_id != "TIME_020t2"),
+            "auto-cast first portal must be deducted: {:?}",
+            after_portal.opponent_known_deck.iter().map(|c| &c.card_id).collect::<Vec<_>>()
+        );
+
+        // Next portal shuffled into opponent deck -> tracked once; then cast -> deducted.
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "FULL_ENTITY - Creating ID=90 CardID=TIME_020t3".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=ENTITY_ID value=90".into(),
+            ],
+        ].concat());
+        let t3 = gs.snapshot(&db);
+        assert_eq!(
+            t3.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t3").map(|c| c.remaining).sum::<i32>(),
+            1
+        );
+        assert!(t3.opponent_known_deck.iter().all(|c| c.card_id != "TIME_020t2"));
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "SHOW_ENTITY - Updating Entity=90 CardID=TIME_020t3".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=CARDTYPE value=SPELL".into(),
+                "tag=ZONE value=GRAVEYARD".into(),
+                "tag=ENTITY_ID value=90".into(),
+            ],
+        ].concat());
+        let after_t3 = gs.snapshot(&db);
+        assert!(after_t3.opponent_known_deck.iter().all(|c| c.card_id != "TIME_020t3"));
+        // Later portal t4 is tracked independently and never double-counts t3/t2.
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "FULL_ENTITY - Creating ID=91 CardID=TIME_020t4".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=ENTITY_ID value=91".into(),
+            ],
+        ].concat());
+        let t4 = gs.snapshot(&db);
+        assert_eq!(
+            t4.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t4").map(|c| c.remaining).sum::<i32>(),
+            1
+        );
+        assert_eq!(
+            t4.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t3" || c.card_id == "TIME_020t2").map(|c| c.remaining).sum::<i32>(),
+            0
+        );
+        // Consume t4 then reconnect: all Broxigar companions/portals stay consumed.
+        replay_payloads(&mut gs, &db, &[
+            vec![
+                "SHOW_ENTITY - Updating Entity=91 CardID=TIME_020t4".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=CARDTYPE value=SPELL".into(),
+                "tag=ZONE value=GRAVEYARD".into(),
+                "tag=ENTITY_ID value=91".into(),
+            ],
+        ].concat());
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "Player EntityID=2 PlayerID=1",
+            "Player EntityID=3 PlayerID=2",
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=6",
+        ]);
+        let reconn = gs.snapshot(&db);
+        for cid in ["TIME_020", "TIME_020t1", "TIME_020t2", "TIME_020t3", "TIME_020t4"] {
+            assert!(
+                reconn.opponent_known_deck.iter().all(|c| c.card_id != cid),
+                "consumed Broxigar bundle card {cid} must not resurrect after reconnect"
+            );
+        }
+    }
+
+    #[test]
+    fn test_broxigar_enemy_setaside_to_hand_does_not_return_to_known_deck() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_brox_hand");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(&mut gs, &db, &[
+            vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+            real_broxigar_bundle_payloads(2, 57),
+        ].concat());
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=4",
+            "TAG_CHANGE Entity=57 tag=ZONE value=HAND",
+        ]);
+        let snap = gs.snapshot(&db);
+        assert!(snap.opponent_known_deck.iter().all(|c| c.card_id != "TIME_020"));
+        assert!(snap.opponent_known_deck.iter().any(|c| c.card_id == "TIME_020t1"));
+        assert!(snap.opponent_known_deck.iter().any(|c| c.card_id == "TIME_020t2"));
+    }
+
+    #[test]
+    fn test_broxigar_own_bundle_real_disappear_local_portals_and_extra_generated_copy() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_brox_local");
+        for bound in [true, false] {
+            let mut gs = GameState::default();
+            if bound {
+                gs.set_active_deck(Some(fabled_deck(vec![
+                    DeckCardEntry { dbf_id: 120074, count: 1, sideboard_owner: None },
+                    DeckCardEntry { dbf_id: 120082, count: 1, sideboard_owner: None },
+                    DeckCardEntry { dbf_id: 120083, count: 1, sideboard_owner: None },
+                ])));
+            }
+            replay_fabled_opening(&mut gs, &db);
+            replay_payloads(
+                &mut gs,
+                &db,
+                &[
+                    vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                    real_broxigar_bundle_payloads(1, 15),
+                    vec![
+                        "FULL_ENTITY - Creating ID=90 CardID=TIME_020t2".into(),
+                        "tag=ZONE value=DECK".into(),
+                        "tag=CONTROLLER value=1".into(),
+                    ],
+                ]
+                .concat(),
+            );
+            let snap = gs.snapshot(&db);
+            assert_eq!(
+                snap.player_deck.iter().filter(|c| c.card_id == "TIME_020").map(|c| c.remaining).sum::<i32>(),
+                0,
+                "bound={bound}: vanished own Broxigar must be deducted"
+            );
+            let portal_entries: Vec<_> = snap.player_deck.iter().filter(|c| c.card_id == "TIME_020t2").collect();
+            assert_eq!(
+                portal_entries.iter().map(|c| c.remaining).sum::<i32>(),
+                1,
+                "bound={bound}: single base portal entity counted once"
+            );
+            if bound {
+                assert_eq!(
+                    portal_entries.iter().filter(|c| c.generated).map(|c| c.remaining).sum::<i32>(),
+                    0
+                );
+            }
+            // Extra generated copy is preserved as a second, generated entry.
+            replay_payloads(&mut gs, &db, &[
+                vec![
+                    "FULL_ENTITY - Creating ID=91 CardID=TIME_020t2".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "tag=CONTROLLER value=1".into(),
+                    "tag=CREATOR value=15".into(),
+                ],
+            ].concat());
+            let both = gs.snapshot(&db);
+            let entries: Vec<_> = both.player_deck.iter().filter(|c| c.card_id == "TIME_020t2").collect();
+            assert_eq!(entries.iter().map(|c| c.remaining).sum::<i32>(), 2);
+            assert_eq!(
+                entries.iter().filter(|c| c.generated).map(|c| c.remaining).sum::<i32>(),
+                if bound { 1 } else { 2 }
+            );
+
+            // Draw portal 90 -> local deck deducts it; play -> recorded.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=GameEntity tag=TURN value=2",
+                "TAG_CHANGE Entity=90 tag=ZONE value=HAND",
+            ]);
+            let after_draw = gs.snapshot(&db);
+            assert_eq!(
+                after_draw.player_deck.iter().filter(|c| c.card_id == "TIME_020t2" && c.generated).map(|c| c.remaining).sum::<i32>(),
+                1,
+                "extra generated portal remains after the base copy was drawn"
+            );
+            assert_eq!(
+                after_draw.player_deck.iter().filter(|c| c.card_id == "TIME_020t2" && !c.generated).map(|c| c.remaining).sum::<i32>(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn test_fabled_real_transfer_reconnect_and_rewind_restore_both_sides() {
+        let db = make_fabled_test_db("target/test_cache_fabled_real_reconnect_rewind");
+        let mut gs = GameState::default();
+        gs.set_active_deck(Some(fabled_deck(vec![
+            DeckCardEntry { dbf_id: 119815, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 119814, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 119816, count: 1, sideboard_owner: None },
+        ])));
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                hidden_deck_entity_payloads(70, 2, "DECK"),
+                hidden_deck_entity_payloads(71, 2, "DECK"),
+                hidden_deck_entity_payloads(14, 1, "HAND"), // local playable actor for rewind
+                real_king_bundle_payloads(1, 58, 83, 2),
+                real_king_bundle_payloads(2, 42, 84, 1),
+                real_broxigar_bundle_payloads(2, 57),
+            ]
+            .concat(),
+        );
+        let before = gs.snapshot(&db);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t1").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t1").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t2").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(before.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+
+        // Reconnect dump repeats transferred King tokens with empty CardID in ZONE-before-CONTROLLER order.
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "Player EntityID=2 PlayerID=1",
+            "Player EntityID=3 PlayerID=2",
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=4",
+        ]);
+        replay_payloads(&mut gs, &db, &[
+            hidden_deck_entity_payloads(83, 2, "DECK"),
+            hidden_deck_entity_payloads(84, 1, "DECK"),
+            hidden_deck_entity_payloads(57, 2, "DECK"),
+        ].concat());
+        let reconn = gs.snapshot(&db);
+        assert_eq!(reconn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(reconn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(reconn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t1").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(reconn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t1").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(reconn.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t2").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(reconn.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+
+        // Real rewind: start play from hand actor 14, consume tokens/companions, then RESET_GAME restores.
+        replay_events(&mut gs, &db, &[
+            "FULL_ENTITY - Creating ID=14 CardID=TIME_020t2",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "BLOCK_START BlockType=PLAY Entity=14 EffectCardId= EffectIndex=0 Target=0 SubOption=-1",
+            "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=83 tag=ZONE value=GRAVEYARD",
+        ]);
+        let during = gs.snapshot(&db);
+        assert!(during.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+        assert_eq!(
+            during.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+            0
+        );
+        replay_payloads(&mut gs, &db, &[
+                "BLOCK_START BlockType=GAME_RESET Entity=14 EffectCardId= EffectIndex=0 Target=0 SubOption=-1".into(),
+                "RESET_GAME".into(),
+                "FULL_ENTITY - Creating ID=14 CardID=TIME_020t2".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=ZONE value=HAND".into(),
+                "FULL_ENTITY - Creating ID=83 CardID=".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=CONTROLLER value=2".into(),
+                "FULL_ENTITY - Creating ID=84 CardID=".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=CONTROLLER value=1".into(),
+                "FULL_ENTITY - Creating ID=57 CardID=".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=ZONE value=DECK".into(),
+                "FULL_ENTITY - Creating ID=70 CardID=".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=ZONE value=DECK".into(),
+                "FULL_ENTITY - Creating ID=71 CardID=".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=ZONE value=DECK".into(),
+                "BLOCK_END".into(),
+        ]);
+        let rewound = gs.snapshot(&db);
+        assert_eq!(rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t1").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t1").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t2").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(rewound.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+    }
+
+    fn fabled_king_local_deck_game(
+        db: &CardDb,
+        cache_dir: &str,
+        with_godfrey: bool,
+    ) -> GameState {
+        let _ = cache_dir;
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, db);
+        let mut payloads = vec![
+            vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+            real_king_bundle_payloads(2, 42, 84, 1), // enemy King shuffled into our deck
+        ]
+        .concat();
+        if with_godfrey {
+            payloads.extend(vec![
+                "FULL_ENTITY - Creating ID=91 CardID=JAIL_509e".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=CARDTYPE value=ENCHANTMENT".into(),
+                "tag=ZONE value=SETASIDE".into(),
+                "TAG_CHANGE Entity=91 tag=ZONE value=PLAY".into(),
+            ]);
+        }
+        replay_payloads(&mut gs, db, &payloads);
+        gs
+    }
+
+    #[test]
+    fn test_king_llane_normal_burn_vs_godfrey_storage_and_cycles() {
+        let db = make_fabled_test_db("target/test_cache_fabled_king_godfrey");
+        // 1. Normal full-hand overdraw: King moves DECK -> GRAVEYARD, recorded as burned.
+        {
+            let mut gs = fabled_king_local_deck_game(&db, "", false);
+            assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t").1, 1);
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=GRAVEYARD",
+            ]);
+            let snap = gs.snapshot(&db);
+            assert_eq!(
+                snap.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0,
+                "normal burn must deduct King from our deck"
+            );
+            assert!(
+                snap.player_graveyard.burned_cards.iter().any(|c| c.card_id == "TIME_875t"),
+                "normal burn must be recorded in graveyard burned_cards"
+            );
+        }
+
+        // 1b. Normal opponent burn: token controlled by opponent DECK -> GRAVEYARD.
+        {
+            let mut gs = GameState::default();
+            replay_fabled_opening(&mut gs, &db);
+            replay_payloads(
+                &mut gs,
+                &db,
+                &[
+                    vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                    real_king_bundle_payloads(1, 58, 83, 2),
+                ]
+                .concat(),
+            );
+            assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t").0, 1);
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=83 tag=ZONE value=GRAVEYARD",
+            ]);
+            let snap = gs.snapshot(&db);
+            assert!(snap.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+            assert!(
+                snap.opponent_graveyard.burned_cards.iter().any(|c| c.card_id == "TIME_875t"),
+                "opponent normal burn recorded in burned_cards"
+            );
+        }
+
+        // 2. Godfrey (same entity): DECK -> SETASIDE stored, no normal burn, counter state tracks it,
+        //    then return to DECK and continue battlecry shuffle cycles.
+        {
+            let mut gs = fabled_king_local_deck_game(&db, "", true);
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=SETASIDE",
+                "TAG_CHANGE Entity=84 tag=CREATOR value=91",
+                "TAG_CHANGE Entity=91 tag=TAG_SCRIPT_DATA_NUM_2 value=1",
+            ]);
+            let stored = gs.snapshot(&db);
+            assert_eq!(
+                stored.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0,
+                "King in Godfrey space is not in deck"
+            );
+            assert!(
+                stored.player_graveyard.burned_cards.iter().all(|c| c.card_id != "TIME_875t"),
+                "Godfrey storage must not record normal burn"
+            );
+            assert_eq!(gs.mechanic_states[&1].godfrey_stored_cards.get(&84).map(|s| s.as_str()), Some("TIME_875t"));
+            assert_eq!(gs.mechanic_states[&1].effective_godfrey_stored_count(), 1);
+
+            // Returns from Godfrey space directly into DECK: shown again, state cleared, no burn.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=DECK",
+                "TAG_CHANGE Entity=91 tag=TAG_SCRIPT_DATA_NUM_2 value=0",
+            ]);
+            let returned = gs.snapshot(&db);
+            assert_eq!(
+                returned.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "Godfrey-returned King must reappear in deck"
+            );
+            assert!(returned.player_graveyard.burned_cards.iter().all(|c| c.card_id != "TIME_875t"));
+            assert!(gs.mechanic_states[&1].godfrey_stored_cards.is_empty());
+            assert_eq!(gs.mechanic_states[&1].effective_godfrey_stored_count(), 0);
+            assert!(gs.entities[&84].godfrey_returned);
+
+            // Draw/play/shuffle back twice: no double counting and no burn.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+                "BLOCK_START BlockType=PLAY Entity=84 EffectCardId= EffectIndex=0 Target=0 SubOption=-1",
+                "TAG_CHANGE Entity=84 tag=ZONE value=PLAY",
+                "BLOCK_END",
+                "TAG_CHANGE Entity=84 tag=ZONE value=DECK",
+            ]);
+            assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_875t").1, 1);
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=84 tag=ZONE value=HAND",
+                "TAG_CHANGE Entity=84 tag=ZONE value=DECK",
+            ]);
+            let cycled = gs.snapshot(&db);
+            assert_eq!(
+                cycled.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1
+            );
+            assert!(cycled.player_graveyard.burned_cards.iter().all(|c| c.card_id != "TIME_875t"));
+        }
+
+        // 3. Godfrey display-copy pattern: hidden stored entity 150 + displayed copy 151.
+        {
+            let mut gs = fabled_king_local_deck_game(&db, "", true);
+            // Original deck token leaves DECK into Godfrey space; hidden stored card 150 + display 151.
+            replay_payloads(
+                &mut gs,
+                &db,
+                &[
+                    "TAG_CHANGE Entity=84 tag=ZONE value=SETASIDE".into(),
+                    "FULL_ENTITY - Creating ID=150 CardID=".into(),
+                    "tag=CONTROLLER value=1".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "FULL_ENTITY - Creating ID=151 CardID=".into(),
+                    "tag=CONTROLLER value=1".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "SHOW_ENTITY - Updating Entity=151 CardID=TIME_875t".into(),
+                    "tag=CONTROLLER value=1".into(),
+                    "tag=CARDTYPE value=MINION".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "tag=CREATOR value=91".into(),
+                    "tag=COPIED_FROM_ENTITY_ID value=150".into(),
+                    "TAG_CHANGE Entity=91 tag=TAG_SCRIPT_DATA_NUM_2 value=1".into(),
+                ],
+            );
+            let stored = gs.snapshot(&db);
+            assert_eq!(
+                stored.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0
+            );
+            assert!(stored.player_graveyard.burned_cards.iter().all(|c| c.card_id != "TIME_875t"));
+            assert_eq!(gs.mechanic_states[&1].godfrey_stored_cards.get(&150).map(|s| s.as_str()), Some("TIME_875t"));
+            assert_eq!(gs.mechanic_states[&1].effective_godfrey_stored_count(), 1);
+
+            // Hidden entity returns to HAND: state cleared, deck stays 0, hand holds King.
+            replay_events(&mut gs, &db, &[
+                "TAG_CHANGE Entity=150 tag=ZONE value=HAND",
+                "TAG_CHANGE Entity=91 tag=TAG_SCRIPT_DATA_NUM_2 value=0",
+            ]);
+            let in_hand = gs.snapshot(&db);
+            assert_eq!(
+                in_hand.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                0
+            );
+            assert!(gs.mechanic_states[&1].godfrey_stored_cards.is_empty());
+            assert_eq!(gs.mechanic_states[&1].effective_godfrey_stored_count(), 0);
+            assert!(gs.entities[&150].godfrey_returned);
+            assert!(in_hand.player_graveyard.burned_cards.iter().all(|c| c.card_id != "TIME_875t"));
+
+            // Play returned card then battlecry shuffles it back into DECK: counted once.
+            replay_events(&mut gs, &db, &[
+                "BLOCK_START BlockType=PLAY Entity=150 EffectCardId= EffectIndex=0 Target=0 SubOption=-1",
+                "TAG_CHANGE Entity=150 tag=ZONE value=PLAY",
+                "BLOCK_END",
+                "TAG_CHANGE Entity=150 tag=ZONE value=DECK",
+            ]);
+            let back = gs.snapshot(&db);
+            assert_eq!(
+                back.player_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(),
+                1,
+                "returned King must be counted once, never duplicated"
+            );
+            assert!(back.player_graveyard.burned_cards.iter().all(|c| c.card_id != "TIME_875t"));
+        }
+    }
+
+    #[test]
+    fn test_reconnect_hidden_king_hand_zone_before_controller_never_leaks_opponent_hand() {
+        let db = make_fabled_test_db("target/test_cache_fabled_reconnect_hand_hide");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                real_king_bundle_payloads(1, 58, 83, 2),
+            ]
+            .concat(),
+        );
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=4",
+            "TAG_CHANGE Entity=83 tag=ZONE value=HAND",
+        ]);
+        let before = gs.snapshot(&db);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert!(before.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+
+        // Reconnect dump: ZONE=HAND arrives before CONTROLLER=2 and CardID is empty.
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "Player EntityID=2 PlayerID=1",
+            "Player EntityID=3 PlayerID=2",
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=6",
+        ]);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                "FULL_ENTITY - Creating ID=83 CardID=".into(),
+                "tag=ZONE value=HAND".into(),
+                "tag=CONTROLLER value=2".into(),
+            ],
+        );
+        let snap = gs.snapshot(&db);
+        assert_eq!(snap.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert!(
+            snap.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()),
+            "hidden hand King must not leak after reconnect, got {:?}",
+            snap.opponent_hand.iter().map(|h| (&h.revealed_card_id, h.cost)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_rewind_after_king_killed_in_hand_restores_hidden_state_without_leak() {
+        let db = make_fabled_test_db("target/test_cache_fabled_rewind_hand_hide");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                real_king_bundle_payloads(1, 58, 83, 2),
+                hidden_deck_entity_payloads(70, 1, "HAND"),
+            ]
+            .concat(),
+        );
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=4",
+            "TAG_CHANGE Entity=83 tag=ZONE value=HAND",
+        ]);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                "SHOW_ENTITY - Updating Entity=70 CardID=TIME_875".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=CARDTYPE value=MINION".into(),
+                "tag=ZONE value=HAND".into(),
+                "BLOCK_START BlockType=PLAY Entity=70 EffectCardId= EffectIndex=0 Target=0 SubOption=-1".into(),
+                // Simulate Garona destroying King in opponent hand.
+                "TAG_CHANGE Entity=83 tag=ZONE value=GRAVEYARD".into(),
+            ],
+        );
+        let during = gs.snapshot(&db);
+        assert!(during.opponent_known_deck.iter().all(|c| c.card_id != "TIME_875t"));
+        assert!(during.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()));
+
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                "BLOCK_START BlockType=GAME_RESET Entity=70 EffectCardId= EffectIndex=0 Target=0 SubOption=-1".into(),
+                "RESET_GAME".into(),
+                "FULL_ENTITY - Creating ID=70 CardID=TIME_875".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=ZONE value=HAND".into(),
+                "FULL_ENTITY - Creating ID=83 CardID=".into(),
+                "tag=ZONE value=HAND".into(),
+                "tag=CONTROLLER value=2".into(),
+                "BLOCK_END".into(),
+            ],
+        );
+        let rewound = gs.snapshot(&db);
+        assert_eq!(rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert!(
+            rewound.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()),
+            "rewind must restore hidden hand King flags instead of leaking: {:?}",
+            rewound.opponent_hand.iter().map(|h| (&h.revealed_card_id, h.cost)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_hidden_shuffled_portal_drawn_to_hand_does_not_leak_opponent_hand() {
+        let db = make_fabled_test_db("target/test_cache_fabled_portal_hidden_hand");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                real_broxigar_bundle_payloads(2, 57),
+                vec![
+                    "FULL_ENTITY - Creating ID=71 CardID=TIME_020t2".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "HIDE_ENTITY - Entity=71 tag=ZONE value=DECK".into(),
+                    "SHUFFLE_DECK PlayerID=2".into(),
+                    "TAG_CHANGE Entity=71 tag=ZONE value=HAND".into(),
+                ],
+            ]
+            .concat(),
+        );
+        let snap = gs.snapshot(&db);
+        assert_eq!(snap.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t2").map(|c| c.remaining).sum::<i32>(), 1);
+        assert!(
+            snap.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()),
+            "hidden inferred portal must not leak in opponent_hand: {:?}",
+            snap.opponent_hand.iter().map(|h| (&h.revealed_card_id, h.cost)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_enemy_godfrey_display_king_does_not_infer_bundle_and_returned_hand_stays_hidden() {
+        let db = make_fabled_test_db("target/test_cache_fabled_godfrey_enemy_display");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                real_king_bundle_payloads(1, 58, 83, 2), // only local owns King bundle
+                vec![
+                    // Enemy Godfrey enchantment active.
+                    "FULL_ENTITY - Creating ID=191 CardID=JAIL_509e".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=CARDTYPE value=ENCHANTMENT".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "TAG_CHANGE Entity=191 tag=ZONE value=PLAY".into(),
+                    // Our King token enters enemy Godfrey storage; hidden 150 + display 151.
+                    "TAG_CHANGE Entity=83 tag=ZONE value=SETASIDE".into(),
+                    "FULL_ENTITY - Creating ID=150 CardID=".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "FULL_ENTITY - Creating ID=151 CardID=".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "SHOW_ENTITY - Updating Entity=151 CardID=TIME_875t".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=CARDTYPE value=MINION".into(),
+                    "tag=ZONE value=SETASIDE".into(),
+                    "tag=CREATOR value=191".into(),
+                    "tag=COPIED_FROM_ENTITY_ID value=150".into(),
+                    "TAG_CHANGE Entity=191 tag=TAG_SCRIPT_DATA_NUM_2 value=1".into(),
+                ],
+            ]
+            .concat(),
+        );
+        let stored = gs.snapshot(&db);
+        for cid in ["TIME_875", "TIME_875t1"] {
+            assert!(
+                stored.opponent_known_deck.iter().all(|c| c.card_id != cid),
+                "enemy Godfrey display entity must not infer companion {cid}"
+            );
+        }
+        assert!(!gs.fabled_king_bundle_owners.contains(&2));
+
+        // Hidden stored entity returns to opponent HAND: no leak in opponent_hand,
+        // and enemy companions still not inferred.
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=150 tag=ZONE value=HAND",
+        ]);
+        let in_hand = gs.snapshot(&db);
+        for cid in ["TIME_875", "TIME_875t1"] {
+            assert!(in_hand.opponent_known_deck.iter().all(|c| c.card_id != cid));
+        }
+        assert_eq!(in_hand.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        assert!(
+            in_hand.opponent_hand.iter().all(|h| h.revealed_card_id.is_none()),
+            "Godfrey-returned hidden King must not leak in opponent_hand: {:?}",
+            in_hand.opponent_hand.iter().map(|h| (&h.revealed_card_id, h.cost)).collect::<Vec<_>>()
+        );
+
+        // Play then battlecry shuffle back into DECK: only King appears, never three cards.
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=150 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=150 tag=ZONE value=DECK",
+        ]);
+        let shuffled = gs.snapshot(&db);
+        assert_eq!(shuffled.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_875t").map(|c| c.remaining).sum::<i32>(), 1);
+        for cid in ["TIME_875", "TIME_875t1"] {
+            assert!(shuffled.opponent_known_deck.iter().all(|c| c.card_id != cid));
+        }
+    }
+
+    #[test]
+    fn test_generated_enemy_king_does_not_infer_fabled_bundle() {
+        let db = make_fabled_test_db("target/test_cache_fabled_generated_king");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=4".into()],
+                vec![
+                    "FULL_ENTITY - Creating ID=160 CardID=".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "SHOW_ENTITY - Updating Entity=160 CardID=TIME_875t".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=CARDTYPE value=MINION".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "tag=CREATOR value=99".into(),
+                    "tag=COPIED_FROM_ENTITY_ID value=98".into(),
+                ],
+            ]
+            .concat(),
+        );
+        let snap = gs.snapshot(&db);
+        for cid in ["TIME_875", "TIME_875t1"] {
+            assert!(snap.opponent_known_deck.iter().all(|c| c.card_id != cid));
+        }
+        assert!(!gs.fabled_king_bundle_owners.contains(&2));
+    }
+
+    #[test]
+    fn test_late_creator_copied_tags_revoke_consumed_companion_record() {
+        let db = make_fabled_test_db("target/test_cache_fabled_late_creator_consumed");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                hidden_deck_entity_payloads(70, 2, "DECK"), // real base Axe
+                hidden_deck_entity_payloads(71, 2, "DECK"), // real base First Portal
+                real_broxigar_bundle_payloads(2, 57),
+            ]
+            .concat(),
+        );
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_020t1").0, 1);
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_020t2").0, 1);
+
+        // Derived/copied Axe: ZONE=PLAY arrives before late CREATOR/COPIED_FROM tags.
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec![
+                    "FULL_ENTITY - Creating ID=150 CardID=".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "SHOW_ENTITY - Updating Entity=150 CardID=TIME_020t1".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=CARDTYPE value=MINION".into(),
+                    "tag=ZONE value=PLAY".into(),
+                    "TAG_CHANGE Entity=150 tag=CREATOR value=42".into(),
+                    "TAG_CHANGE Entity=150 tag=COPIED_FROM_ENTITY_ID value=100".into(),
+                ],
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            fabled_snapshot_counts(&gs, &db, "TIME_020t1").0,
+            1,
+            "late CREATOR/COPIED_FROM must revoke premature consumption of derived Axe"
+        );
+
+        // Derived First Portal: ZONE=GRAVEYARD arrives before late CREATOR/COPIED_FROM.
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec![
+                    "FULL_ENTITY - Creating ID=151 CardID=".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "SHOW_ENTITY - Updating Entity=151 CardID=TIME_020t2".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=CARDTYPE value=SPELL".into(),
+                    "tag=ZONE value=GRAVEYARD".into(),
+                    "TAG_CHANGE Entity=151 tag=CREATOR value=42".into(),
+                    "TAG_CHANGE Entity=151 tag=COPIED_FROM_ENTITY_ID value=100".into(),
+                ],
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            fabled_snapshot_counts(&gs, &db, "TIME_020t2").0,
+            1,
+            "late CREATOR/COPIED_FROM must revoke premature consumption of derived Portal"
+        );
+
+        // Real base entities played later still consume their companions accurately.
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                reveal_base_entity_payloads(70, 2, "TIME_020t1", "HAND"),
+                vec!["TAG_CHANGE Entity=70 tag=ZONE value=PLAY".into()],
+            ]
+            .concat(),
+        );
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_020t1").0, 0);
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_020t2").0, 1);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                reveal_base_entity_payloads(71, 2, "TIME_020t2", "HAND"),
+                vec!["TAG_CHANGE Entity=71 tag=ZONE value=PLAY".into()],
+            ]
+            .concat(),
+        );
+        assert_eq!(fabled_snapshot_counts(&gs, &db, "TIME_020t2").0, 0);
+    }
+
+    #[test]
+    fn test_fabled_portals_zone_before_controller_survive_reconnect_on_both_sides() {
+        let db = make_fabled_test_db("target/test_cache_fabled_portal_order");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+                vec![
+                    "FULL_ENTITY - Creating ID=90 CardID=TIME_020t3".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "tag=CONTROLLER value=1".into(),
+                    "tag=CREATOR value=42".into(),
+                    "FULL_ENTITY - Creating ID=91 CardID=TIME_020t4".into(),
+                    "tag=ZONE value=DECK".into(),
+                    "tag=CONTROLLER value=2".into(),
+                    "tag=CREATOR value=42".into(),
+                ],
+            ]
+            .concat(),
+        );
+        let before = gs.snapshot(&db);
+        assert_eq!(before.player_deck.iter().filter(|c| c.card_id == "TIME_020t3").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(before.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t4").map(|c| c.remaining).sum::<i32>(), 1);
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "Player EntityID=2 PlayerID=1",
+            "Player EntityID=3 PlayerID=2",
+            "TAG_CHANGE Entity=GameEntity tag=TURN value=6",
+        ]);
+        replay_payloads(
+            &mut gs,
+            &db,
+            &[
+                hidden_deck_entity_payloads(90, 1, "DECK"),
+                hidden_deck_entity_payloads(91, 2, "DECK"),
+            ]
+            .concat(),
+        );
+        let after = gs.snapshot(&db);
+        assert_eq!(after.player_deck.iter().filter(|c| c.card_id == "TIME_020t3").map(|c| c.remaining).sum::<i32>(), 1);
+        assert_eq!(after.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t4").map(|c| c.remaining).sum::<i32>(), 1);
+    }
+
+    #[test]
+    fn test_fabled_portal_identity_restored_by_real_rewind() {
+        let db = make_fabled_test_db("target/test_cache_fabled_portal_rewind");
+        let mut gs = GameState::default();
+        replay_fabled_opening(&mut gs, &db);
+        replay_payloads(&mut gs, &db, &[
+            vec!["TAG_CHANGE Entity=GameEntity tag=TURN value=1".into()],
+            hidden_deck_entity_payloads(14, 1, "HAND"),
+            vec![
+                "FULL_ENTITY - Creating ID=90 CardID=TIME_020t3".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=CREATOR value=42".into(),
+                "FULL_ENTITY - Creating ID=91 CardID=TIME_020t4".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=CREATOR value=42".into(),
+            ],
+        ].concat());
+        replay_events(&mut gs, &db, &[
+            "BLOCK_START BlockType=PLAY Entity=14 EffectCardId= EffectIndex=0 Target=0 SubOption=-1",
+            "TAG_CHANGE Entity=90 tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=91 tag=ZONE value=GRAVEYARD",
+        ]);
+        let during = gs.snapshot(&db);
+        assert!(during.player_deck.iter().all(|c| c.card_id != "TIME_020t3"));
+        assert!(during.opponent_known_deck.iter().all(|c| c.card_id != "TIME_020t4"));
+        replay_payloads(&mut gs, &db, &[
+                "BLOCK_START BlockType=GAME_RESET Entity=14 EffectCardId= EffectIndex=0 Target=0 SubOption=-1".into(),
+                "RESET_GAME".into(),
+                "FULL_ENTITY - Creating ID=14 CardID=TIME_020t2".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=ZONE value=HAND".into(),
+                "FULL_ENTITY - Creating ID=90 CardID=".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=CONTROLLER value=1".into(),
+                "tag=CREATOR value=42".into(),
+                "FULL_ENTITY - Creating ID=91 CardID=".into(),
+                "tag=ZONE value=DECK".into(),
+                "tag=CONTROLLER value=2".into(),
+                "tag=CREATOR value=42".into(),
+                "BLOCK_END".into(),
+        ]);
+        let rewound = gs.snapshot(&db);
+        assert_eq!(
+            rewound.player_deck.iter().filter(|c| c.card_id == "TIME_020t3").map(|c| c.remaining).sum::<i32>(),
+            1,
+            "rewind must restore local portal identity"
+        );
+        assert_eq!(
+            rewound.opponent_known_deck.iter().filter(|c| c.card_id == "TIME_020t4").map(|c| c.remaining).sum::<i32>(),
+            1,
+            "rewind must restore opponent portal identity"
+        );
+    }
 }

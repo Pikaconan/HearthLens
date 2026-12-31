@@ -14,6 +14,7 @@ pub mod external_url;
 pub mod game_state;
 pub mod game_updates;
 pub mod hearthpilot;
+pub mod hotkey;
 pub mod log_config;
 pub mod log_watcher;
 pub mod meta_browser;
@@ -46,6 +47,7 @@ use crate::recording_session::finalize_active_recording_sync;
 use crate::replay::serve_recording_protocol;
 use crate::storage::Storage;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
@@ -65,6 +67,10 @@ pub struct AppState {
     pub hearthpilot: Arc<Mutex<HearthPilotManager>>,
     pub ai_advisor: Arc<Mutex<AiAdvisorManager>>,
     pub stream_overlay: Arc<crate::stream_overlay::StreamOverlayManager>,
+    /// Non-persisted runtime state: overlay temporarily hidden by global hotkey.
+    pub overlay_temp_hidden: AtomicBool,
+    /// Whether the overlay was visible right before the hotkey hid it.
+    pub overlay_temp_hidden_prev_visible: AtomicBool,
 }
 
 impl AppState {
@@ -121,6 +127,103 @@ pub(crate) async fn seed_stream_overlay_snapshot(state: &AppState) {
     };
     drop(db);
     state.stream_overlay.sync_game(&snap);
+}
+
+pub(crate) fn set_overlay_temp_hidden(app: &AppHandle, state: &AppState, hidden: bool) -> bool {
+    let was_hidden = state.overlay_temp_hidden.swap(hidden, Ordering::SeqCst);
+    if hidden {
+        if !was_hidden {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                state.overlay_temp_hidden_prev_visible.store(
+                    overlay.is_visible().unwrap_or(false),
+                    Ordering::SeqCst,
+                );
+            }
+        }
+        // Safety invariant: never leave an unlocked transparent overlay intercepting
+        // clicks while the user believes all overlays are hidden.
+        let unlocked = !state.settings.lock().unwrap().overlay_locked;
+        if unlocked {
+            let updated = {
+                let mut guard = state.settings.lock().unwrap();
+                let mut next = guard.clone();
+                next.overlay_locked = true;
+                match state
+                    .storage
+                    .lock()
+                    .unwrap()
+                    .commit_settings(&mut guard, next)
+                {
+                    Ok(saved) => saved,
+                    Err(_) => {
+                        guard.overlay_locked = true;
+                        guard.revision = guard.revision.saturating_add(1);
+                        guard.clone()
+                    }
+                }
+            };
+            let _ = app.emit("overlay-settings-updated", &updated);
+        }
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.set_ignore_cursor_events(true);
+            let _ = overlay.hide();
+        }
+        let _ = app.emit("overlay-visibility-changed", false);
+        let _ = app.emit("overlay-temp-hidden-changed", true);
+    } else {
+        let prev_visible = state
+            .overlay_temp_hidden_prev_visible
+            .swap(false, Ordering::SeqCst);
+        let auto_follow = state.settings.lock().unwrap().auto_follow_hearthstone;
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.set_ignore_cursor_events(true);
+            if !auto_follow
+                && prev_visible
+                && overlay_win32::find_hearthstone_hwnd_and_pid().is_some()
+            {
+                let _ = overlay.show();
+                let _ = app.emit("overlay-visibility-changed", true);
+            }
+        }
+        let _ = app.emit("overlay-temp-hidden-changed", false);
+    }
+    hidden
+}
+
+pub(crate) fn ensure_overlay_unlock_allowed(temp_hidden: bool) -> Result<(), String> {
+    if temp_hidden {
+        Err("浮窗已临时隐藏，请先恢复显示后再解锁布局".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn toggle_overlay_temp_hidden_from_hotkey(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let current = state.overlay_temp_hidden.load(Ordering::SeqCst);
+    set_overlay_temp_hidden(
+        app,
+        state.inner(),
+        crate::hotkey::toggled_overlay_temp_hidden(current),
+    );
+}
+
+pub(crate) fn apply_overlay_hotkey(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let spec = if settings.overlay_toggle_hotkey_enabled {
+        let raw = settings.overlay_toggle_hotkey.trim();
+        if raw.is_empty() {
+            None
+        } else {
+            Some(crate::hotkey::parse_hotkey(raw)?)
+        }
+    } else {
+        None
+    };
+    let app_handle = app.clone();
+    let callback: crate::hotkey::HotkeyCallback = Arc::new(move || {
+        toggle_overlay_temp_hidden_from_hotkey(&app_handle);
+    });
+    crate::hotkey::apply(spec, callback)
 }
 
 pub(crate) fn app_data_root(app: &AppHandle) -> PathBuf {
@@ -331,6 +434,8 @@ pub fn run() {
             stream_overlay_config,
             storage,
         )),
+        overlay_temp_hidden: AtomicBool::new(false),
+        overlay_temp_hidden_prev_visible: AtomicBool::new(false),
     };
     state
         .stream_overlay
@@ -386,6 +491,7 @@ pub fn run() {
                             hp.stop(None);
                         }
                         app.state::<AppState>().stream_overlay.shutdown();
+                        crate::hotkey::shutdown();
                         if let Some(overlay) = app.get_webview_window("overlay") {
                             let _ = overlay.destroy();
                         }
@@ -421,6 +527,10 @@ pub fn run() {
             if enabled && state.stream_overlay.is_enabled() {
                 tauri::async_runtime::block_on(seed_stream_overlay_snapshot(&state));
             }
+            let hotkey_settings = state.settings.lock().unwrap().clone();
+            if let Err(error) = apply_overlay_hotkey(app.handle(), &hotkey_settings) {
+                app_log::warn("hotkey", &error);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -446,6 +556,9 @@ pub fn run() {
             commands::settings::save_settings,
             commands::overlay::get_overlay_visible,
             commands::overlay::set_overlay_visible,
+            commands::overlay::get_overlay_temp_hidden,
+            commands::overlay::set_overlay_temp_hidden,
+            commands::overlay::get_overlay_hotkey_status,
             commands::overlay::is_hearthstone_running,
             commands::overlay::set_overlay_locked,
             commands::overlay::set_overlay_interactive,
@@ -530,6 +643,7 @@ pub fn run() {
                 mon.stop();
             }
             state.stream_overlay.shutdown();
+            crate::hotkey::shutdown();
             // B2/B4: Flush any pending match writes and finalize recording using the shared
             // one-shot path so `pending_stop_match` links cleanly even on immediate app exit.
             flush_pending_matches(&state, None);
@@ -541,3 +655,15 @@ pub fn run() {
 
 mod atomic_file;
 mod secret;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_hidden_state_blocks_overlay_unlock_until_restored() {
+        let err = ensure_overlay_unlock_allowed(true).unwrap_err();
+        assert!(err.contains("临时隐藏"));
+        assert!(ensure_overlay_unlock_allowed(false).is_ok());
+    }
+}

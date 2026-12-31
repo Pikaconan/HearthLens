@@ -39,6 +39,7 @@ import type {
   MouseWheelEvent,
   MulliganLookupResult,
   MulliganSyncResult,
+  OverlayHotkeyStatus,
   RecorderStatus,
   RecordingInfo,
   RecordingListItem,
@@ -113,6 +114,11 @@ export const api = {
   getOverlayVisible: () => invoke<boolean>("get_overlay_visible"),
   setOverlayVisible: (visible: boolean) =>
     invoke<boolean>("set_overlay_visible", { visible }),
+  getOverlayTempHidden: () => invoke<boolean>("get_overlay_temp_hidden"),
+  setOverlayTempHidden: (hidden: boolean) =>
+    invoke<boolean>("set_overlay_temp_hidden", { hidden }),
+  getOverlayHotkeyStatus: () =>
+    invoke<OverlayHotkeyStatus>("get_overlay_hotkey_status"),
   isHearthstoneRunning: () => invoke<boolean>("is_hearthstone_running"),
   setOverlayLocked: (locked: boolean) =>
     writeSettings(() => invoke<AppSettings>("set_overlay_locked", { locked })),
@@ -353,6 +359,8 @@ export const events = {
     listen<CardDbStatus>("card-db-updated", (e) => cb(e.payload)),
   onOverlayVisibilityChanged: (cb: (visible: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("overlay-visibility-changed", (e) => cb(e.payload)),
+  onOverlayTempHiddenChanged: (cb: (hidden: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("overlay-temp-hidden-changed", (e) => cb(e.payload)),
   onHearthstoneRunningChanged: (cb: (running: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("hearthstone-running-changed", (e) => cb(e.payload)),
   onRecorderStatus: (cb: (status: RecorderStatus) => void): Promise<UnlistenFn> =>

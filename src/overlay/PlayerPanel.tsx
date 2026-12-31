@@ -3,6 +3,7 @@ import { AlertTriangle, Layers, Sparkles } from "lucide-react";
 import { partitionDeckByOrder } from "../lib/deckOrder";
 import { resolveDeckStatusBanner } from "../lib/deckStatusBanner";
 import { formatDeckRecord, matchActiveDeckStat } from "../lib/deckRecord";
+import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import {
   CLASS_META,
   cardTileUrl,
@@ -273,7 +274,16 @@ export function PlayerPanel({
 
         <div
           ref={registerScrollContainer("player-main")}
-          className="max-h-[calc(100vh-170px)] overflow-y-auto p-1.5 space-y-2"
+          style={{
+            maxHeight: buildPanelAvailableMaxHeightCss(
+              controls.layout.playerDeck.y,
+              controls.viewportHeight ?? window.innerHeight,
+              controls.scale,
+              undefined,
+              124
+            ),
+          }}
+          className="overflow-y-auto p-1.5 space-y-2"
         >
           {playerTab === "graveyard" && showGraveyardTab ? (
             <GraveyardView

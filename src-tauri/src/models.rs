@@ -243,6 +243,16 @@ pub struct MechanicCounter {
     pub details: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayHotkeyStatus {
+    pub enabled: bool,
+    pub hotkey: String,
+    pub registered: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverPoolPreview {
@@ -811,26 +821,36 @@ pub struct OverlayLayout {
     pub ai_advisor_panel: PanelPosition,
     #[serde(default = "default_live_card_pos")]
     pub live_card: PanelPosition,
+    /// Viewport size when the panel coordinates were captured. Old settings
+    /// without these fields fall back to the historical 1920x1080 reference.
+    #[serde(default)]
+    pub reference_width: Option<f64>,
+    #[serde(default)]
+    pub reference_height: Option<f64>,
 }
 
 impl Default for OverlayLayout {
     fn default() -> Self {
         Self {
-            player_deck: PanelPosition { x: 1020.0, y: 40.0 },
+            // Defaults are expressed for the 1920x1080 reference viewport and
+            // mapped/clamped to the live game viewport by the frontend.
+            player_deck: PanelPosition { x: 1664.0, y: 40.0 },
             opponent_panel: PanelPosition { x: 16.0, y: 40.0 },
             secret_panel: PanelPosition { x: 268.0, y: 40.0 },
-            turn_timer: PanelPosition { x: 540.0, y: 14.0 },
-            player_attack: default_player_attack_pos(),
-            opponent_attack: default_opponent_attack_pos(),
-            recording_indicator: default_recording_indicator_pos(),
-            fps_monitor: default_fps_monitor_pos(),
-            player_counters: default_player_counters_pos(),
-            opponent_counters: default_opponent_counters_pos(),
-            discover_pool: default_discover_pool_pos(),
-            mulligan_guide: default_mulligan_guide_pos(),
-            hearthpilot_panel: default_hearthpilot_panel_pos(),
-            ai_advisor_panel: default_ai_advisor_panel_pos(),
+            turn_timer: PanelPosition { x: 846.0, y: 14.0 },
+            player_attack: PanelPosition { x: 1512.0, y: 713.0 },
+            opponent_attack: PanelPosition { x: 1512.0, y: 238.0 },
+            recording_indicator: PanelPosition { x: 610.0, y: 14.0 },
+            fps_monitor: PanelPosition { x: 16.0, y: 14.0 },
+            player_counters: PanelPosition { x: 268.0, y: 799.0 },
+            opponent_counters: PanelPosition { x: 268.0, y: 151.0 },
+            discover_pool: PanelPosition { x: 268.0, y: 281.0 },
+            mulligan_guide: PanelPosition { x: 828.0, y: 173.0 },
+            hearthpilot_panel: PanelPosition { x: 268.0, y: 238.0 },
+            ai_advisor_panel: PanelPosition { x: 1292.0, y: 180.0 },
             live_card: default_live_card_pos(),
+            reference_width: Some(1920.0),
+            reference_height: Some(1080.0),
         }
     }
 }
@@ -867,6 +887,10 @@ fn default_hearthpilot_device() -> String {
     "auto".to_string()
 }
 
+fn default_overlay_toggle_hotkey() -> String {
+    "Ctrl+Shift+H".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -884,6 +908,12 @@ pub struct AppSettings {
     #[serde(default = "default_overlay_theme")]
     pub overlay_theme: String, // "dark" | "light" | "follow"
     pub overlay_scale: f64,
+    #[serde(default = "default_true")]
+    pub overlay_auto_scale: bool,
+    #[serde(default = "default_true")]
+    pub overlay_toggle_hotkey_enabled: bool,
+    #[serde(default = "default_overlay_toggle_hotkey")]
+    pub overlay_toggle_hotkey: String,
     pub overlay_opacity: f64,
     pub overlay_blur: f64,
     pub overlay_locked: bool,
@@ -983,6 +1013,9 @@ impl Default for AppSettings {
             theme_mode: default_theme_mode(),
             overlay_theme: default_overlay_theme(),
             overlay_scale: 1.0,
+            overlay_auto_scale: true,
+            overlay_toggle_hotkey_enabled: true,
+            overlay_toggle_hotkey: default_overlay_toggle_hotkey(),
             overlay_opacity: 0.78,
             overlay_blur: 14.0,
             overlay_locked: true,

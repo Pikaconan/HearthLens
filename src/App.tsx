@@ -132,6 +132,7 @@ export const App: React.FC = () => {
   const [recorderStatus, setRecorderStatus] = useState<RecorderStatus | null>(null);
   const [recordingSummary, setRecordingSummary] = useState<RecordingStorageSummary | null>(null);
   const [initErrors, setInitErrors] = useState<string[]>([]);
+  const [overlayTempHidden, setOverlayTempHidden] = useState(false);
 
   // Sync resolved theme to DOM whenever mode or OS preference changes
   useEffect(() => {
@@ -180,6 +181,32 @@ export const App: React.FC = () => {
     setStats(s);
     setMatches(m);
     setRecordingSummary(recSum);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getOverlayTempHidden()
+      .then((hidden) => {
+        if (active) setOverlayTempHidden(hidden);
+      })
+      .catch(() => {});
+    const unlisten = events.onOverlayTempHiddenChanged((hidden) => {
+      if (active) setOverlayTempHidden(hidden);
+    });
+    return () => {
+      active = false;
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const handleRestoreOverlayFromHotkey = useCallback(async () => {
+    try {
+      const hidden = await api.setOverlayTempHidden(false);
+      setOverlayTempHidden(hidden);
+    } catch (err) {
+      void api.writeFrontendLog("ERROR", "overlay-restore", String(err));
+    }
   }, []);
 
   const loadInitialData = useCallback(async () => {
@@ -456,6 +483,25 @@ export const App: React.FC = () => {
           tab === "decks" ? "lg:flex lg:flex-col lg:overflow-hidden lg:min-h-0" : ""
         }`}
       >
+        {overlayTempHidden && (
+          <div
+            role="alert"
+            className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/45 bg-amber-500/20 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-100"
+          >
+            <span className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              浮窗已由快捷键临时隐藏（当前快捷键：
+              {settings?.overlayToggleHotkey?.trim() || "未设置"}）
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleRestoreOverlayFromHotkey()}
+              className="apple-btn-primary rounded-lg px-3 py-1.5 text-[11px] font-semibold cursor-pointer"
+            >
+              立即恢复
+            </button>
+          </div>
+        )}
         {storageWarning && (
           <div role="alert" className="mb-3 shrink-0 rounded-xl bg-amber-500/15 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
             {storageWarning}

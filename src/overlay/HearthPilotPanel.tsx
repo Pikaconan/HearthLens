@@ -17,6 +17,7 @@ import type {
   GameStateSnapshot,
   HearthPilotState,
 } from "../types/tracker";
+import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import { DraggablePanel, type PanelControls } from "./DraggablePanel";
 import type { OverlayTargets } from "./targets";
 
@@ -269,7 +270,16 @@ export const HearthPilotPanel: React.FC<HearthPilotPanelProps> = ({
             {/* Main Advice Content Area (scrollable via Win32 pass-through wheel too) */}
             <div
               ref={registerScrollContainer("hearthpilot-body")}
-              className="max-h-[260px] overflow-y-auto rounded-xl border border-white/10 bg-black/30 p-2.5 text-[11px] leading-relaxed space-y-2"
+              style={{
+                        maxHeight: buildPanelAvailableMaxHeightCss(
+                          controls.layout.hearthpilotPanel.y + 40,
+                          controls.viewportHeight ?? window.innerHeight,
+                          controls.scale,
+                          undefined,
+                          52
+                        ),
+                      }}
+                      className="overflow-y-auto rounded-xl border border-white/10 bg-black/30 p-2.5 text-[11px] leading-relaxed space-y-2"
             >
               {hpState?.responseKind === "mulligan" && hpState.mulligan && (
                 <div className="space-y-2">

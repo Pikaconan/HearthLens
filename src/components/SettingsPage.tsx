@@ -23,7 +23,11 @@ import { OverlayProfiles } from "./OverlayProfiles";
 import { CounterSettingsModal } from "./CounterSettingsModal";
 import { AppleSelect } from "./AppleSelect";
 import { countEnabledCounters } from "../lib/counters";
-import { api } from "../lib/tauri";
+import {
+  DEFAULT_OVERLAY_TOGGLE_HOTKEY,
+  hotkeyFromKeyboardEvent,
+} from "../lib/hotkey";
+import { api, events } from "../lib/tauri";
 import {
   normalizeOverlayThemeMode,
   normalizeThemeMode,
@@ -218,12 +222,33 @@ export const SettingsPage: React.FC<Props> = ({
   const [appLogPath, setAppLogPath] = useState<string>("");
   const [counterDefs, setCounterDefs] = useState<CounterDefinition[]>([]);
   const [counterModalOpen, setCounterModalOpen] = useState(false);
+  const [hotkeyRecording, setHotkeyRecording] = useState(false);
+  const [hotkeyPreview, setHotkeyPreview] = useState<string | null>(null);
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [overlayTempHidden, setOverlayTempHidden] = useState(false);
 
   useEffect(() => {
     api
       .getAppLogPath()
       .then(setAppLogPath)
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getOverlayTempHidden()
+      .then((hidden) => {
+        if (active) setOverlayTempHidden(Boolean(hidden));
+      })
+      .catch(() => {});
+    const unlisten = events.onOverlayTempHiddenChanged((hidden) => {
+      if (active) setOverlayTempHidden(Boolean(hidden));
+    });
+    return () => {
+      active = false;
+      void unlisten.then((fn) => fn());
+    };
   }, []);
 
   useEffect(() => {
@@ -313,6 +338,75 @@ export const SettingsPage: React.FC<Props> = ({
     const saved = await api.patchSettings(patch);
     onSettingsChanged(saved);
   };
+
+  const saveHotkeySettings = async (patch: Partial<AppSettings>) => {
+    try {
+      const saved = await api.patchSettings(patch);
+      onSettingsChanged(saved);
+      setHotkeyError(null);
+      try {
+        const status = await api.getOverlayHotkeyStatus();
+        if (status.error) setHotkeyError(status.error);
+      } catch {
+        // Status probe is advisory only; settings save already succeeded.
+      }
+    } catch (err) {
+      setHotkeyError(typeof err === "string" ? err : String((err as Error)?.message ?? err));
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getOverlayHotkeyStatus()
+      .then((status) => {
+        if (active && status.error) setHotkeyError(status.error);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [settings?.overlayToggleHotkeyEnabled, settings?.overlayToggleHotkey]);
+
+  useEffect(() => {
+    if (!hotkeyRecording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setHotkeyRecording(false);
+        setHotkeyPreview(null);
+        return;
+      }
+      const result = hotkeyFromKeyboardEvent({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        metaKey: event.metaKey,
+      });
+      if (result.error) {
+        setHotkeyError(result.error);
+        if (result.preview) setHotkeyPreview(result.preview);
+        return;
+      }
+      if (result.preview) {
+        setHotkeyPreview(result.preview);
+        return;
+      }
+      if (result.value) {
+        setHotkeyRecording(false);
+        setHotkeyPreview(null);
+        void saveHotkeySettings({
+          overlayToggleHotkey: result.value,
+          overlayToggleHotkeyEnabled: true,
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [hotkeyRecording]);
 
   const enabledCounterCount = countEnabledCounters(
     counterDefs,
@@ -814,26 +908,52 @@ export const SettingsPage: React.FC<Props> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={async () => {
-              const next = await api.setOverlayLocked(!settings.overlayLocked);
-              onSettingsChanged(next);
-            }}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
-              settings.overlayLocked ? "apple-btn-secondary" : "apple-btn-primary"
-            }`}
-          >
-            {settings.overlayLocked ? (
-              <>
-                <Lock className="h-3.5 w-3.5" /> 浮窗已锁定（鼠标穿透）
-              </>
-            ) : (
-              <>
-                <Unlock className="h-3.5 w-3.5" /> 已解锁拖拽布局
-              </>
+          <div className="flex flex-col items-end gap-1">
+            <button
+              type="button"
+              disabled={overlayTempHidden}
+              title={
+                overlayTempHidden
+                  ? "浮窗已临时隐藏，请先恢复显示后再解锁布局"
+                  : undefined
+              }
+              onClick={async () => {
+                if (overlayTempHidden) {
+                  setHotkeyError("浮窗已临时隐藏，请先恢复显示后再解锁布局");
+                  return;
+                }
+                try {
+                  const next = await api.setOverlayLocked(!settings.overlayLocked);
+                  onSettingsChanged(next);
+                } catch (err) {
+                  setHotkeyError(
+                    typeof err === "string" ? err : String((err as Error)?.message ?? err)
+                  );
+                }
+              }}
+              className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                settings.overlayLocked ? "apple-btn-secondary" : "apple-btn-primary"
+              } ${overlayTempHidden ? "opacity-45 cursor-not-allowed" : ""}`}
+            >
+              {settings.overlayLocked ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" /> 浮窗已锁定（鼠标穿透）
+                </>
+              ) : (
+                <>
+                  <Unlock className="h-3.5 w-3.5" /> 已解锁拖拽布局
+                </>
+              )}
+            </button>
+            {overlayTempHidden && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-200"
+              >
+                浮窗已临时隐藏，请先恢复显示后再解锁布局
+              </div>
             )}
-          </button>
+          </div>
         </div>
 
         <div className="p-5 space-y-4">
@@ -961,6 +1081,81 @@ export const SettingsPage: React.FC<Props> = ({
                   }
                   accent="emerald"
                 />
+              }
+            />
+            <SettingRow
+              title="自适应游戏窗口缩放"
+              description="根据当前游戏窗口高度自动缩放浮窗（0.65×–1.35× 再乘整体缩放），并自动映射锚点坐标与防越界兜底"
+              right={
+                <ToggleSwitch
+                  checked={settings.overlayAutoScale ?? true}
+                  onChange={(v) => updateSettings({ overlayAutoScale: v })}
+                />
+              }
+            />
+            <SettingRow
+              title="全局快捷键隐藏 / 恢复所有浮窗"
+              description="按下快捷键立即隐藏或恢复全部浮窗（含直播浮窗），新一局开始时自动解除隐藏；支持 Ctrl / Alt / Shift + 字母 / 数字 / F1-F12"
+              right={
+                <div className="flex flex-col items-end gap-1.5">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <ToggleSwitch
+                      checked={settings.overlayToggleHotkeyEnabled ?? true}
+                      onChange={(v) => void saveHotkeySettings({ overlayToggleHotkeyEnabled: v })}
+                    />
+                    <button
+                      type="button"
+                      aria-label="快捷键录制器"
+                      onClick={() => {
+                        setHotkeyError(null);
+                        setHotkeyPreview(null);
+                        setHotkeyRecording(true);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold transition cursor-pointer ${
+                        hotkeyRecording
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                          : "border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      {hotkeyRecording
+                        ? hotkeyPreview || "请按下快捷键…"
+                        : settings.overlayToggleHotkey?.trim() || "未设置快捷键"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHotkeyRecording(false);
+                        setHotkeyPreview(null);
+                        void saveHotkeySettings({ overlayToggleHotkey: "" });
+                      }}
+                      className="apple-btn-secondary rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer"
+                    >
+                      清空
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHotkeyRecording(false);
+                        setHotkeyPreview(null);
+                        void saveHotkeySettings({
+                          overlayToggleHotkey: DEFAULT_OVERLAY_TOGGLE_HOTKEY,
+                          overlayToggleHotkeyEnabled: true,
+                        });
+                      }}
+                      className="apple-btn-secondary rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer"
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                  {hotkeyError && (
+                    <div
+                      role="alert"
+                      className="max-w-[360px] rounded-lg border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-right text-[10px] leading-relaxed text-rose-700 dark:text-rose-200"
+                    >
+                      {hotkeyError}
+                    </div>
+                  )}
+                </div>
               }
             />
           </div>

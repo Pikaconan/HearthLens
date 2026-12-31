@@ -22,6 +22,8 @@ pub struct OverlayProfile {
     show_mulligan_guide: bool,
     #[serde(default)]
     stream_overlay_enabled: Option<bool>,
+    #[serde(default)]
+    overlay_auto_scale: Option<bool>,
 }
 
 impl OverlayProfile {
@@ -42,6 +44,7 @@ impl OverlayProfile {
             show_related_cards: settings.show_related_cards,
             show_mulligan_guide: settings.show_mulligan_guide,
             stream_overlay_enabled: Some(settings.stream_overlay_enabled),
+            overlay_auto_scale: Some(settings.overlay_auto_scale),
         }
     }
 
@@ -61,6 +64,9 @@ impl OverlayProfile {
         settings.show_mulligan_guide = self.show_mulligan_guide;
         if let Some(enabled) = self.stream_overlay_enabled {
             settings.stream_overlay_enabled = enabled;
+        }
+        if let Some(auto_scale) = self.overlay_auto_scale {
+            settings.overlay_auto_scale = auto_scale;
         }
         // Invalidate pending drag writes from the previous layout, even across windows.
         settings.layout_epoch = settings.layout_epoch.saturating_add(1);
@@ -128,6 +134,7 @@ mod tests {
         assert_eq!(reloaded.overlay_theme, "light");
         assert!(!reloaded.show_counters && !reloaded.overlay_locked && reloaded.recording_enabled);
         assert!(reloaded.stream_overlay_enabled);
+        assert!(reloaded.overlay_auto_scale);
         assert_eq!(reloaded.active_deck_id.as_deref(), Some("selected"));
         assert_eq!(reloaded.favorite_deck_ids, ["selected"]);
     }
@@ -158,14 +165,42 @@ mod tests {
         update(&mut prefs, "save", "Legacy").unwrap();
         let mut raw = serde_json::to_value(&prefs.overlay_profiles[0]).unwrap();
         raw.as_object_mut().unwrap().remove("streamOverlayEnabled");
+        raw.as_object_mut().unwrap().remove("overlayAutoScale");
         let old_profile: OverlayProfile = serde_json::from_value(raw).unwrap();
         assert!(old_profile.stream_overlay_enabled.is_none());
+        assert!(old_profile.overlay_auto_scale.is_none());
         let mut prefs2 = AppSettings::default();
         prefs2.stream_overlay_enabled = true;
+        prefs2.overlay_auto_scale = false;
         old_profile.restore(&mut prefs2);
         assert!(prefs2.stream_overlay_enabled);
+        assert!(!prefs2.overlay_auto_scale, "legacy profiles must not override the user's current auto-scale toggle");
         assert_eq!(prefs2.layout.live_card.x, 8.0);
         assert_eq!(prefs2.layout.live_card.y, -1.0);
+    }
+
+    #[test]
+    fn layout_reference_viewport_is_optional_and_old_json_defaults_to_none() {
+        let default_layout = OverlayLayout::default();
+        assert_eq!(default_layout.reference_width, Some(1920.0));
+        assert_eq!(default_layout.reference_height, Some(1080.0));
+        let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
+        let layout = raw["layout"].as_object_mut().unwrap();
+        layout.remove("referenceWidth");
+        layout.remove("referenceHeight");
+        let parsed: AppSettings = serde_json::from_value(raw).unwrap();
+        assert_eq!(parsed.layout.reference_width, None);
+        assert_eq!(parsed.layout.reference_height, None);
+
+        let mut prefs = AppSettings::default();
+        prefs.layout.reference_width = Some(1600.0);
+        prefs.layout.reference_height = Some(900.0);
+        let value = serde_json::to_value(&prefs.layout).unwrap();
+        assert_eq!(value["referenceWidth"], 1600.0);
+        assert_eq!(value["referenceHeight"], 900.0);
+        let roundtrip: OverlayLayout = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip.reference_width, Some(1600.0));
+        assert_eq!(roundtrip.reference_height, Some(900.0));
     }
 
     #[test]

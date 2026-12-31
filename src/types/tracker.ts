@@ -551,7 +551,12 @@ export interface OverlayLayout {
   hearthpilotPanel?: PanelPosition;
   aiAdvisorPanel?: PanelPosition;
   liveCard?: PanelPosition;
+  referenceWidth?: number | null;
+  referenceHeight?: number | null;
 }
+
+export type OverlayPanelKey = Exclude<keyof OverlayLayout, "referenceWidth" | "referenceHeight">;
+export type OverlayPanelLayout = { [K in OverlayPanelKey]: PanelPosition };
 
 export type RecordingQuality = "ultra60" | "native60" | "1080p60";
 export type RecordingCodec = "h264" | "hevc";
@@ -626,12 +631,16 @@ export interface AppSettings {
     overlayScale: number;
     overlayOpacity: number;
     overlayBlur: number;
+    overlayAutoScale?: boolean | null;
   }>;
   revision: number;
   locale: string;
   themeMode?: ThemeMode;
   overlayTheme?: OverlayThemeMode;
   overlayScale: number;
+  overlayAutoScale?: boolean;
+  overlayToggleHotkeyEnabled?: boolean;
+  overlayToggleHotkey?: string;
   overlayOpacity: number;
   overlayBlur: number;
   overlayLocked: boolean;
@@ -677,6 +686,13 @@ export interface AppSettings {
   streamOverlayEnabled?: boolean;
   streamOverlay?: StreamOverlayConfig;
   layout: OverlayLayout;
+}
+
+export interface OverlayHotkeyStatus {
+  enabled: boolean;
+  hotkey: string;
+  registered: boolean;
+  error?: string | null;
 }
 
 export interface AiAdvisorConnectionResult {

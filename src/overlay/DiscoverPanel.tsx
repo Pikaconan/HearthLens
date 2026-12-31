@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Compass, X } from "lucide-react";
 import { cardTileUrl, type AppSettings, type GameStateSnapshot } from "../types/tracker";
+import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import { DraggablePanel, type PanelControls } from "./DraggablePanel";
 import { type OverlayTargets } from "./targets";
 
@@ -78,7 +79,16 @@ export function DiscoverPanel({
         {activeDiscoverPool && (
           <div
             ref={registerScrollContainer("discover-pool")}
-            className="max-h-64 overflow-y-auto p-1.5 grid grid-cols-2 gap-1"
+            style={{
+              maxHeight: buildPanelAvailableMaxHeightCss(
+                controls.layout.discoverPool.y + 44,
+                controls.viewportHeight ?? window.innerHeight,
+                controls.scale,
+                undefined,
+                50
+              ),
+            }}
+            className="overflow-y-auto p-1.5 grid grid-cols-2 gap-1"
           >
             {activeDiscoverPool.candidates.map((c) => (
               <div

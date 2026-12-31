@@ -14,6 +14,7 @@ use crate::parser::{parse_log_timestamp_secs, parse_power_line, PowerEvent};
 use crate::pending::{flush_pending_matches, submit_match};
 use crate::recording_session::finalize_active_recording;
 use crate::{app_log, AppState};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
@@ -188,6 +189,12 @@ fn process_log_line(
             rec,
         )
     };
+
+    // A new game always clears a hotkey-temporary hide so the tracker can never
+    // look broken just because the player forgot the overlay was hidden.
+    if is_create_game && state.overlay_temp_hidden.load(Ordering::SeqCst) {
+        crate::set_overlay_temp_hidden(app, state, false);
+    }
 
     // Only emit turn markers on authoritative STEP milestones (`BEGIN_MULLIGAN` / `MAIN_READY`)
     // where both TURN and CURRENT_PLAYER have already finished updating, avoiding same-timestamp duplicates.

@@ -20,6 +20,7 @@ import type {
   AppSettings,
   GameStateSnapshot,
 } from "../types/tracker";
+import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import { DraggablePanel, type PanelControls } from "./DraggablePanel";
 import type { OverlayTargets } from "./targets";
 
@@ -253,7 +254,16 @@ export const AiAdvisorPanel: React.FC<AiAdvisorPanelProps> = ({
                     )}
                     <div
                       ref={registerScrollContainer("ai-advisor-body")}
-                      className="max-h-[270px] space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-black/30 p-2.5 text-[11px] leading-relaxed"
+                      style={{
+                        maxHeight: buildPanelAvailableMaxHeightCss(
+                          controls.layout.aiAdvisorPanel.y + 40,
+                          controls.viewportHeight ?? window.innerHeight,
+                          controls.scale,
+                          undefined,
+                          52
+                        ),
+                      }}
+                      className="space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-black/30 p-2.5 text-[11px] leading-relaxed"
                     >
                       {parsed?.structured ? (
                         <>

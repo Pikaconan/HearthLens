@@ -1,21 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import { GripHorizontal } from "lucide-react";
-import { type OverlayLayout, type PanelPosition } from "../types/tracker";
+import {
+  type OverlayPanelKey,
+  type OverlayPanelLayout,
+  type PanelPosition,
+} from "../types/tracker";
 import { type OverlayTargets } from "./targets";
 
 export interface PanelControls {
-  layout: Required<OverlayLayout>;
+  layout: OverlayPanelLayout;
   locked: boolean;
   positionLocked: boolean;
   scale: number;
-  onMove: (key: keyof OverlayLayout, pos: PanelPosition) => void;
+  viewportHeight?: number;
+  onPanelMeasure?: (key: OverlayPanelKey, width: number, height: number) => void;
+  onMove: (key: OverlayPanelKey, pos: PanelPosition) => void;
   onDragEnd?: () => void;
   onDragStateChange?: (dragging: boolean) => void;
   registerInteractiveTarget?: OverlayTargets["registerInteractiveTarget"];
 }
 
 interface DraggablePanelProps extends PanelControls {
-  panelKey: keyof OverlayLayout;
+  panelKey: OverlayPanelKey;
   title: string;
   opaque?: boolean;
   children: React.ReactNode;
@@ -27,6 +33,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   locked,
   positionLocked,
   scale,
+  onPanelMeasure,
   title,
   opaque = false,
   onMove,
@@ -39,15 +46,40 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   const [dragging, setDragging] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null
-  );
+  const measureObserverRef = useRef<ResizeObserver | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    visualWidth: number;
+    visualHeight: number;
+    wasBottomAnchored: boolean;
+  } | null>(null);
   const bottomAnchored = pos.y < 0;
+
+  const reportMeasuredSize = (node: HTMLDivElement | null) => {
+    if (!node || !onPanelMeasure) return;
+    // Skip synthetic test harnesses without the overlay stylesheet loaded;
+    // real fixed panels report their true unscaled DOM box via ResizeObserver.
+    if (
+      typeof window !== "undefined" &&
+      typeof window.getComputedStyle === "function" &&
+      window.getComputedStyle(node).position !== "fixed"
+    ) {
+      return;
+    }
+    const width = node.offsetWidth;
+    const height = node.offsetHeight;
+    if (width > 0 && height > 0) onPanelMeasure(panelKey, width, height);
+  };
 
   useEffect(() => {
     return () => {
       cleanupRef.current?.();
       cleanupRef.current = null;
+      measureObserverRef.current?.disconnect();
+      measureObserverRef.current = null;
     };
   }, []);
 
@@ -83,10 +115,15 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
+      // Start from the currently rendered layout coordinate so automatic scaling
+      // and viewport remapping never cause a drag jump.
       origX: pos.x,
       // Bottom-anchored panels (y < 0) switch to normal top coordinates from the
       // current visual top so dragging starts without a jump.
       origY: bottomAnchored && rect ? rect.top : pos.y,
+      visualWidth: rect?.width ?? 0,
+      visualHeight: rect?.height ?? 0,
+      wasBottomAnchored: bottomAnchored,
     };
     let dragActivated = !isLiveDrag;
     if (dragActivated) {
@@ -104,8 +141,28 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
         document.body.style.cursor = "grabbing";
         onDragStateChange?.(true);
       }
-      const maxX = Math.max(0, window.innerWidth - 40);
-      const maxY = Math.max(0, window.innerHeight - 32);
+      let liveWidth = dragRef.current.visualWidth;
+      let liveHeight = dragRef.current.visualHeight;
+      const liveNode = panelRef.current;
+      if (
+        liveNode &&
+        typeof window.getComputedStyle === "function" &&
+        window.getComputedStyle(liveNode).position === "fixed"
+      ) {
+        const liveRect = liveNode.getBoundingClientRect();
+        if (liveRect.width > 0 && liveRect.height > 0) {
+          liveWidth = liveRect.width;
+          liveHeight = liveRect.height;
+        }
+      }
+      const canClampReal =
+        !dragRef.current.wasBottomAnchored &&
+        liveWidth > 0 &&
+        liveWidth <= window.innerWidth &&
+        liveHeight > 0 &&
+        liveHeight <= window.innerHeight;
+      const maxX = Math.max(0, window.innerWidth - (canClampReal ? liveWidth : 40));
+      const maxY = Math.max(0, window.innerHeight - (canClampReal ? liveHeight : 32));
       const nx = Math.min(maxX, Math.max(0, dragRef.current.origX + dx));
       const ny = Math.min(maxY, Math.max(0, dragRef.current.origY + dy));
       onMove(panelKey, { x: Math.round(nx), y: Math.round(ny) });
@@ -140,6 +197,16 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
 
   const setPanelNode = (node: HTMLDivElement | null) => {
     panelRef.current = node;
+    measureObserverRef.current?.disconnect();
+    measureObserverRef.current = null;
+    if (node && onPanelMeasure) {
+      reportMeasuredSize(node);
+      if (typeof ResizeObserver !== "undefined") {
+        const observer = new ResizeObserver(() => reportMeasuredSize(node));
+        observer.observe(node);
+        measureObserverRef.current = observer;
+      }
+    }
     if (liveDragEnabled) {
       registerInteractiveTarget?.(`drag-${panelKey}`)?.(node);
     }

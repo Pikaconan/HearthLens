@@ -2,6 +2,10 @@ use crate::models::AppSettings;
 use crate::AppState;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+/// Serializes settings/hotkey updates without holding the `settings` mutex while
+/// waiting for hotkey registration/unregistration to finish.
+static SETTINGS_HOTKEY_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
 pub(crate) async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     Ok(state.settings.lock().unwrap().clone())
@@ -32,10 +36,6 @@ fn apply_settings_patch(
     let Some(patch_obj) = patch.as_object() else {
         return Err("设置更新必须是 JSON 对象".to_string());
     };
-    let layout_epoch = patch_obj
-        .get("layoutEpoch")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
     for (k, v) in patch_obj {
         if matches!(
             k.as_str(),
@@ -44,8 +44,11 @@ fn apply_settings_patch(
             continue;
         }
         if k == "layout" {
+            let Some(layout_epoch) = patch_obj.get("layoutEpoch").and_then(|e| e.as_u64()) else {
+                return Err("浮窗布局写入缺少 layoutEpoch，已拒绝过期布局".into());
+            };
             if layout_epoch != current.layout_epoch {
-                continue;
+                return Err("浮窗布局方案已切换，已拒绝过期布局写入".into());
             }
             if let Some(patch_layout) = v.as_object() {
                 let base_layout = base_obj
@@ -142,6 +145,18 @@ pub(crate) fn normalize_counter_settings(settings: &mut AppSettings) {
         crate::counters::normalize_disabled_counters(&settings.disabled_counters);
 }
 
+/// Validate/normalize the overlay hotkey at every persistence boundary.
+pub(crate) fn normalize_overlay_hotkey_settings(settings: &mut AppSettings) -> Result<(), String> {
+    let raw = settings.overlay_toggle_hotkey.trim();
+    if raw.is_empty() {
+        settings.overlay_toggle_hotkey.clear();
+        return Ok(());
+    }
+    settings.overlay_toggle_hotkey =
+        crate::hotkey::normalize_hotkey(raw).map_err(|e| format!("无效的浮窗隐藏快捷键：{e}"))?;
+    Ok(())
+}
+
 /// Validate AI advisor settings at every persistence boundary (front + back).
 pub(crate) fn normalize_ai_settings(settings: &mut AppSettings) -> Result<(), String> {
     let raw_url = settings.ai_advisor_base_url.trim().to_string();
@@ -162,23 +177,33 @@ pub(crate) async fn patch_settings(
     app: AppHandle,
 ) -> Result<AppSettings, String> {
     let cache_root = crate::app_data_root(&app).join("cache");
-    let (merged, prev_media_path, theme_changed, lock_changed, hp_disabled, ai_disabled) = {
-        let mut guard = state.settings.lock().unwrap();
+    let _write_guard = SETTINGS_HOTKEY_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (
+        next_candidate,
+        prev_media_path,
+        theme_changed,
+        lock_changed,
+        hp_disabled,
+        ai_disabled,
+        hotkey_changed,
+    ) = {
+        let guard = state.settings.lock().unwrap();
         let prev_media_path = guard.stream_overlay.media_file_path.clone();
         let mut next = apply_settings_patch(&guard, &patch)?;
         crate::stream_overlay::sanitize_stream_overlay_media_path(
             &mut next.stream_overlay,
             &cache_root,
         );
+        normalize_overlay_hotkey_settings(&mut next)?;
         let theme_changed = next.theme_mode != guard.theme_mode;
         let lock_changed = next.overlay_locked != guard.overlay_locked;
         let hp_disabled = guard.hearthpilot_enabled && !next.hearthpilot_enabled;
         let ai_disabled = guard.ai_advisor_enabled && !next.ai_advisor_enabled;
-        let next = state
-            .storage
-            .lock()
-            .unwrap()
-            .commit_settings(&mut guard, next)?;
+        let hotkey_changed = next.overlay_toggle_hotkey_enabled
+            != guard.overlay_toggle_hotkey_enabled
+            || next.overlay_toggle_hotkey != guard.overlay_toggle_hotkey;
         (
             next,
             prev_media_path,
@@ -186,8 +211,37 @@ pub(crate) async fn patch_settings(
             lock_changed,
             hp_disabled,
             ai_disabled,
+            hotkey_changed,
         )
     };
+    // Never hold the settings lock across hotkey.apply(): the old callback may
+    // still be running and waiting for the settings lock.
+    if hotkey_changed {
+        if let Err(err) = crate::apply_overlay_hotkey(&app, &next_candidate) {
+            return Err(err);
+        }
+    }
+    let merged = {
+        let mut guard = state.settings.lock().unwrap();
+        match state
+            .storage
+            .lock()
+            .unwrap()
+            .commit_settings(&mut guard, next_candidate)
+        {
+            Ok(saved) => saved,
+            Err(err) => {
+                let rollback = guard.clone();
+                drop(guard);
+                drop(_write_guard);
+                if hotkey_changed {
+                    let _ = crate::apply_overlay_hotkey(&app, &rollback);
+                }
+                return Err(err);
+            }
+        }
+    };
+    drop(_write_guard);
     if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
         // Re-check the latest authoritative reference while holding the settings lock so an
         // out-of-order concurrent commit (A->B then B->A) can never delete a restored file.
@@ -271,8 +325,11 @@ pub(crate) async fn save_settings(
     // `delete_deck`, `Decks.log`, `meta_import_deck`). Never let a stale theme/layout settings
     // snapshot overwrite the authoritative `active_deck_id`.
     let cache_root = crate::app_data_root(&app).join("cache");
-    let (merged, prev_media_path, ai_disabled) = {
-        let mut guard = state.settings.lock().unwrap();
+    let _write_guard = SETTINGS_HOTKEY_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (next_candidate, prev_media_path, ai_disabled, hotkey_changed) = {
+        let guard = state.settings.lock().unwrap();
         let prev_media_path = guard.stream_overlay.media_file_path.clone();
         let mut next = settings;
         next.active_deck_id = guard.active_deck_id.clone();
@@ -281,6 +338,10 @@ pub(crate) async fn save_settings(
             return Err("浮窗方案已切换，请使用最新设置".into());
         }
         normalize_ai_settings(&mut next)?;
+        normalize_overlay_hotkey_settings(&mut next)?;
+        let hotkey_changed = next.overlay_toggle_hotkey_enabled
+            != guard.overlay_toggle_hotkey_enabled
+            || next.overlay_toggle_hotkey != guard.overlay_toggle_hotkey;
         next.ai_advisor_api_key = if next.ai_advisor_base_url == guard.ai_advisor_base_url {
             guard.ai_advisor_api_key.clone()
         } else {
@@ -294,13 +355,34 @@ pub(crate) async fn save_settings(
             &cache_root,
         );
         let ai_disabled = guard.ai_advisor_enabled && !next.ai_advisor_enabled;
-        let next = state
+        (next, prev_media_path, ai_disabled, hotkey_changed)
+    };
+    if hotkey_changed {
+        if let Err(err) = crate::apply_overlay_hotkey(&app, &next_candidate) {
+            return Err(err);
+        }
+    }
+    let (merged, prev_media_path, ai_disabled) = {
+        let mut guard = state.settings.lock().unwrap();
+        match state
             .storage
             .lock()
             .unwrap()
-            .commit_settings(&mut guard, next)?;
-        (next, prev_media_path, ai_disabled)
+            .commit_settings(&mut guard, next_candidate)
+        {
+            Ok(saved) => (saved, prev_media_path, ai_disabled),
+            Err(err) => {
+                let rollback = guard.clone();
+                drop(guard);
+                drop(_write_guard);
+                if hotkey_changed {
+                    let _ = crate::apply_overlay_hotkey(&app, &rollback);
+                }
+                return Err(err);
+            }
+        }
     };
+    drop(_write_guard);
     if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
         // Re-check the latest authoritative reference while holding the settings lock so an
         // out-of-order concurrent commit (A->B then B->A) can never delete a restored file.
@@ -547,21 +629,34 @@ mod tests {
             "layoutEpoch": 0, "layout": {"turnTimer": {"x": 22, "y": 30}},
             "overlayProfiles": [], "themeMode": "light"
         });
-        let next = apply_settings_patch(&prefs, &drag).unwrap();
-        assert_eq!(next.layout.turn_timer.x, prefs.layout.turn_timer.x);
-        assert_eq!(next.overlay_profiles.len(), 1);
-        assert_eq!(next.layout_epoch, 1);
-        assert_eq!(next.theme_mode, "light");
+        let err = apply_settings_patch(&prefs, &drag).unwrap_err();
+        assert!(err.contains("layoutEpoch") || err.contains("方案已切换"));
+        let missing = serde_json::json!({ "layout": {"turnTimer": {"x": 22, "y": 30}} });
+        assert!(apply_settings_patch(&prefs, &missing).is_err());
         let mut current = drag;
         current["layoutEpoch"] = 1.into();
         assert_eq!(
-            apply_settings_patch(&next, &current)
+            apply_settings_patch(&prefs, &current)
                 .unwrap()
                 .layout
                 .turn_timer
                 .x,
             22.0
         );
+        let mut stale0 = current.clone();
+        stale0["layoutEpoch"] = 0.into();
+        assert!(apply_settings_patch(&prefs, &stale0).is_err());
+        // Explicit epoch=0 is accepted while the current layout is epoch 0.
+        let fresh = AppSettings::default();
+        let accepted = apply_settings_patch(
+            &fresh,
+            &serde_json::json!({
+                "layoutEpoch": 0,
+                "layout": {"turnTimer": {"x": 22, "y": 30}}
+            }),
+        )
+        .unwrap();
+        assert_eq!(accepted.layout.turn_timer.x, 22.0);
     }
 
     #[test]
@@ -571,7 +666,7 @@ mod tests {
         let stale = current.clone();
         for (index, patch) in [
             serde_json::json!({"revision": 100, "themeMode": "dark"}),
-            serde_json::json!({"layout":{"turnTimer":{"x":80,"y":40}}}),
+            serde_json::json!({"layoutEpoch": 0, "layout":{"turnTimer":{"x":80,"y":40}}}),
             serde_json::json!({"overlayLocked":true}),
         ]
         .iter()
@@ -619,6 +714,7 @@ mod tests {
         let after_drag = apply_settings_patch(
             &after_theme,
             &serde_json::json!({
+                "layoutEpoch": 0,
                 "layout": {
                     "playerDeck": { "x": 350.0, "y": 420.0 }
                 }
@@ -718,6 +814,50 @@ mod tests {
         assert_eq!(local.ai_advisor_base_url, "http://127.0.0.1:11434/v1");
     }
 
+
+    #[test]
+    fn overlay_hotkey_and_auto_scale_legacy_defaults_and_validation() {
+        let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
+        let obj = raw.as_object_mut().unwrap();
+        obj.remove("overlayAutoScale");
+        obj.remove("overlayToggleHotkeyEnabled");
+        obj.remove("overlayToggleHotkey");
+        let parsed: AppSettings = serde_json::from_value(raw).unwrap();
+        assert!(parsed.overlay_auto_scale);
+        assert!(parsed.overlay_toggle_hotkey_enabled);
+        assert_eq!(parsed.overlay_toggle_hotkey, "Ctrl+Shift+H");
+
+        let mut normalized = parsed.clone();
+        normalized.overlay_toggle_hotkey = "  shift+ctrl+h  ".into();
+        normalize_overlay_hotkey_settings(&mut normalized).unwrap();
+        assert_eq!(normalized.overlay_toggle_hotkey, "Ctrl+Shift+H");
+
+        let mut cleared = parsed.clone();
+        cleared.overlay_toggle_hotkey = "   ".into();
+        normalize_overlay_hotkey_settings(&mut cleared).unwrap();
+        assert_eq!(cleared.overlay_toggle_hotkey, "");
+
+        let mut invalid = parsed.clone();
+        invalid.overlay_toggle_hotkey = "Shift+H+H".into();
+        let err = normalize_overlay_hotkey_settings(&mut invalid).unwrap_err();
+        assert!(err.contains("快捷键"), "unexpected error: {err}");
+
+        let patched = apply_settings_patch(
+            &parsed,
+            &serde_json::json!({
+                "overlayAutoScale": false,
+                "overlayToggleHotkeyEnabled": false,
+                "overlayToggleHotkey": "alt+shift+9"
+            }),
+        )
+        .unwrap();
+        assert!(!patched.overlay_auto_scale);
+        assert!(!patched.overlay_toggle_hotkey_enabled);
+        assert_eq!(patched.overlay_toggle_hotkey, "alt+shift+9");
+        let mut normalized_patch = patched.clone();
+        normalize_overlay_hotkey_settings(&mut normalized_patch).unwrap();
+        assert_eq!(normalized_patch.overlay_toggle_hotkey, "Alt+Shift+9");
+    }
 
     #[test]
     fn disabled_counters_legacy_defaults_and_normalization() {

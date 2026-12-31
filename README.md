@@ -63,13 +63,13 @@
 </p>
 
 <p align="center">
-  <img alt="HearthLens 发现池悬停/锁定预览" src="assets/screenshots/discover-pool.jpg" width="100%" />
-  <br /><b>发现池预览</b> — 悬停或双击锁定发现牌，查看当前职业与模式的完整候选池。
+  <img alt="HearthLens 敌方浮窗追踪" src="assets/screenshots/opponent-tracker.jpg" width="100%" />
+  <br /><b>敌方浮窗追踪</b> — 追踪对手手牌入手回合与留牌标记、已知牌库（打出后自动移除）、已打出卡牌与墓地。
 </p>
 
 <p align="center">
-  <img alt="HearthLens 实时双方场攻计算" src="assets/screenshots/board-attack.jpg" width="100%" />
-  <br /><b>实时双方场攻</b> — 独立场攻浮窗，随随从入场、攻击与风怒逐次动态更新。
+  <img alt="HearthLens 发现池悬停/锁定预览" src="assets/screenshots/discover-pool.jpg" width="100%" />
+  <br /><b>发现池预览</b> — 悬停或双击锁定发现牌，查看当前职业与模式的完整候选池。
 </p>
 
 ---

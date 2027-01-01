@@ -1,4 +1,5 @@
 //! Local benchmark. Only synthetic events and this process's test window are used.
+#[cfg(windows)]
 use hearthlens_lib::{
     card_db::CardDb,
     game_state::GameState,
@@ -6,9 +7,12 @@ use hearthlens_lib::{
     parser::parse_power_line,
     recorder::RecorderManager,
 };
+#[cfg(windows)]
 use serde_json::json;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 fn feed(gs: &mut GameState, db: &CardDb, line: &str) {
     let event = parse_power_line(&format!(
         "D 12:00:00.001 GameState.DebugPrintPower() - {line}"
@@ -17,6 +21,7 @@ fn feed(gs: &mut GameState, db: &CardDb, line: &str) {
     gs.apply_event(event, db, &[]);
 }
 
+#[cfg(windows)]
 fn deal(gs: &mut GameState, db: &CardDb, ids: &[String], hand: usize) {
     for event in [
         "CREATE_GAME",

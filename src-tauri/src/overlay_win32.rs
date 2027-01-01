@@ -48,7 +48,7 @@ pub struct OverlayGeometry {
 }
 
 /// Convert a tracked Hearthstone window rect into exact Tauri placement input.
-/// Logical coordinates must go through `LogicalPosition`/`LogicalSize` so the
+/// Logical coordinates stay in points until placement so the
 /// OS applies the backing scale factor exactly once (no manual `* 2` on Retina).
 pub fn overlay_geometry_for(rect: &WindowRect) -> OverlayGeometry {
     OverlayGeometry {
@@ -64,6 +64,13 @@ pub fn overlay_geometry_for(rect: &WindowRect) -> OverlayGeometry {
 /// space declared by `rect.is_logical`.
 pub fn apply_overlay_rect(window: &tauri::WebviewWindow, rect: &WindowRect) {
     if rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if rect.is_logical {
+        if let Err(err) = macos::place(window, *rect) {
+            crate::app_log::warn("overlay", err.to_string());
+        }
         return;
     }
     if rect.is_logical {
@@ -1293,46 +1300,6 @@ mod imp {
         let file = try_flock_file(&lock_path)?;
         Some(SingleInstanceGuard { files: vec![file] })
     }
-
-    /// Configure the transparent overlay NSWindow for full-screen Space coverage.
-    /// MUST be called on the main thread (Tauri `.setup` callback).
-    pub(super) fn configure_ns_window(ns_window: *mut c_void) {
-        if ns_window.is_null() {
-            return;
-        }
-        // NSWindow levels / collection behavior constants (AppKit).
-        const NS_STATUS_WINDOW_LEVEL: isize = 25;
-        const NS_WINDOW_COLLECTION_BEHAVIOR_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
-        const NS_WINDOW_COLLECTION_BEHAVIOR_STATIONARY: usize = 1 << 4;
-        const NS_WINDOW_COLLECTION_BEHAVIOR_IGNORES_CYCLE: usize = 1 << 6;
-        const NS_WINDOW_COLLECTION_BEHAVIOR_FULL_SCREEN_AUXILIARY: usize = 1 << 8;
-
-        unsafe {
-            // NSStatusWindowLevel (25) keeps the click-through HUD above a
-            // full-screen Hearthstone window without covering system lock
-            // screen / Mission Control layers.
-            let set_level: extern "C" fn(*mut c_void, *mut c_void, isize) = std::mem::transmute(
-                objc_msgSend as *const (),
-            );
-            set_level(ns_window, sel(b"setLevel:\0"), NS_STATUS_WINDOW_LEVEL);
-
-            let behavior = NS_WINDOW_COLLECTION_BEHAVIOR_CAN_JOIN_ALL_SPACES
-                | NS_WINDOW_COLLECTION_BEHAVIOR_STATIONARY
-                | NS_WINDOW_COLLECTION_BEHAVIOR_IGNORES_CYCLE
-                | NS_WINDOW_COLLECTION_BEHAVIOR_FULL_SCREEN_AUXILIARY;
-            let set_behavior: extern "C" fn(*mut c_void, *mut c_void, usize) =
-                std::mem::transmute(objc_msgSend as *const ());
-            set_behavior(ns_window, sel(b"setCollectionBehavior:\0"), behavior);
-
-            // Objective-C `BOOL` is a 1-byte scalar on both arm64 and x86_64;
-            // use an explicit i8 ABI parameter so the universal binary matches
-            // the C calling convention on both architectures.
-            let set_bool: extern "C" fn(*mut c_void, *mut c_void, i8) =
-                std::mem::transmute(objc_msgSend as *const ());
-            set_bool(ns_window, sel(b"setHidesOnDeactivate:\0"), 0i8);
-            set_bool(ns_window, sel(b"setHasShadow:\0"), 0i8);
-        }
-    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -1423,19 +1390,37 @@ pub fn is_own_process_frontmost() -> bool {
     imp::is_own_process_frontmost()
 }
 
-/// Configure platform-specific overlay window behavior (main thread only).
-/// Windows is a no-op: `tauri.conf.json` already sets `alwaysOnTop`.
+#[cfg(target_os = "macos")]
+#[path = "overlay_macos.rs"]
+mod macos;
+
 pub fn configure_overlay_window(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
+    if let Err(err) = macos::setup(window) {
+        crate::app_log::warn("overlay", err.to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+pub fn show_overlay(window: &tauri::WebviewWindow, locked: bool) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
     {
-        if let Ok(raw) = window.ns_window() {
-            imp::configure_ns_window(raw as *mut std::ffi::c_void);
-        }
+        window.set_focusable(!locked)?;
+        macos::order_overlay_front_macos(window)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = window;
+        let _ = locked;
+        window.show()
     }
+}
+
+pub fn hide_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::hide(window);
+    #[cfg(not(target_os = "macos"))]
+    window.hide()
 }
 
 #[cfg(test)]

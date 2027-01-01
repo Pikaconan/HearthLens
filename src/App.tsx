@@ -248,6 +248,23 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Power.log may first appear after startup. An older read must not replace
+  // a newer settings visit or the result of applying log.config.
+  const logRequest = useRef(0);
+  const refreshLogConfig = useCallback(async () => {
+    const request = ++logRequest.current;
+    const status = await api.getLogConfigStatus();
+    if (request === logRequest.current) setLogConfig(status);
+  }, []);
+
+  useEffect(() => {
+    if (tab === "settings") {
+      void refreshLogConfig().catch(() => {
+        void api.writeFrontendLog("WARN", "settings", "刷新日志配置状态失败");
+      });
+    }
+  }, [tab, refreshLogConfig]);
+
   const loadInitialData = useCallback(async () => {
     gameSubscription.current?.close();
     const game = subscribeGame(events.onGameSummary, api.getGameSummary, (summary) => {
@@ -271,7 +288,7 @@ export const App: React.FC = () => {
         label: "炉石进程检测",
         run: () => api.isHearthstoneRunning().then(setHearthstoneRunning),
       },
-      { label: "日志配置状态", run: () => api.getLogConfigStatus().then(setLogConfig) },
+      { label: "日志配置状态", run: refreshLogConfig },
       { label: "卡牌数据库状态", run: () => api.getCardDbStatus().then(setCardDb) },
       { label: "录屏状态", run: () => api.getRecorderStatus().then(setRecorderStatus) },
       {
@@ -290,7 +307,7 @@ export const App: React.FC = () => {
       }
     });
     setInitErrors(failed);
-  }, []);
+  }, [refreshLogConfig]);
 
   useEffect(() => {
     void loadInitialData();
@@ -695,7 +712,10 @@ export const App: React.FC = () => {
               storageSummary={recordingSummary}
               platformCapabilities={platformCapabilities}
               onSettingsChanged={setSettings}
-              onLogConfigChanged={setLogConfig}
+              onLogConfigChanged={(status) => {
+                ++logRequest.current;
+                setLogConfig(status);
+              }}
               onCardDbChanged={setCardDb}
               onStorageSummaryRefresh={refreshRecordingSummary}
             />

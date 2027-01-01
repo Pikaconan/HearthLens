@@ -168,7 +168,7 @@ pub(crate) fn set_overlay_temp_hidden(app: &AppHandle, state: &AppState, hidden:
         }
         if let Some(overlay) = app.get_webview_window("overlay") {
             let _ = overlay.set_ignore_cursor_events(true);
-            let _ = overlay.hide();
+            let _ = overlay_win32::hide_overlay(&overlay);
         }
         let _ = app.emit("overlay-visibility-changed", false);
         let _ = app.emit("overlay-temp-hidden-changed", true);
@@ -183,7 +183,7 @@ pub(crate) fn set_overlay_temp_hidden(app: &AppHandle, state: &AppState, hidden:
                 && prev_visible
                 && overlay_win32::find_hearthstone_hwnd_and_pid().is_some()
             {
-                let _ = overlay.show();
+                let _ = overlay_win32::show_overlay(&overlay, true);
                 let _ = app.emit("overlay-visibility-changed", true);
             }
         }

@@ -47,9 +47,9 @@ pub(crate) async fn set_overlay_visible(
             }
             let locked = state.settings.lock().unwrap().overlay_locked;
             let _ = overlay.set_ignore_cursor_events(locked);
-            overlay.show().map_err(|e| e.to_string())?;
+            overlay_win32::show_overlay(&overlay, locked).map_err(|e| e.to_string())?;
         } else {
-            overlay.hide().map_err(|e| e.to_string())?;
+            overlay_win32::hide_overlay(&overlay).map_err(|e| e.to_string())?;
         }
         let _ = app.emit("overlay-visibility-changed", visible);
         return Ok(visible);
@@ -128,7 +128,7 @@ pub(crate) async fn set_overlay_locked(
         };
         if let Some(overlay) = app.get_webview_window("overlay") {
             let _ = overlay.set_ignore_cursor_events(true);
-            let _ = overlay.hide();
+            let _ = overlay_win32::hide_overlay(&overlay);
         }
         let _ = app.emit("overlay-settings-updated", &relocked);
         return Err("浮窗已临时隐藏，请先恢复显示后再解锁布局".into());
@@ -141,10 +141,13 @@ pub(crate) async fn set_overlay_locked(
                     overlay_win32::apply_overlay_rect(&overlay, &rect);
                 }
             }
-            let _ = overlay.show();
+            let _ = overlay_win32::show_overlay(&overlay, locked);
+            #[cfg(not(target_os = "macos"))]
             let _ = overlay.set_focus();
             let _ = app.emit("overlay-visibility-changed", true);
         } else {
+            #[cfg(target_os = "macos")]
+            let _ = overlay.set_focusable(false);
             // When locking back to click-through, return input focus to Hearthstone cleanly
             let _ = overlay_win32::focus_hearthstone_window();
         }

@@ -45,7 +45,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                     while wheel_rx.try_recv().is_ok() {}
                     let _ = overlay.set_ignore_cursor_events(true);
                     if overlay.is_visible().unwrap_or(false) {
-                        let _ = overlay.hide();
+                        let _ = overlay_win32::hide_overlay(&overlay);
                         let _ = app_win.emit("overlay-visibility-changed", false);
                     }
                     last_auto_visible = Some(false);
@@ -126,7 +126,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                             s.clone()
                         };
                         let _ = overlay.set_ignore_cursor_events(true);
-                        let _ = overlay.hide();
+                        let _ = overlay_win32::hide_overlay(&overlay);
                         last_auto_visible = Some(false);
                         let _ = app_win.emit("overlay-settings-updated", &relocked);
                         let _ = app_win.emit("overlay-visibility-changed", false);
@@ -172,20 +172,30 @@ pub(super) fn spawn(app_win: AppHandle) {
                                 last_auto_visible = Some(should_show);
                                 let allow_show =
                                     should_show && !state.overlay_temp_hidden.load(Ordering::SeqCst);
+                                #[cfg(target_os = "macos")]
+                                crate::app_log::info("overlay", format!(
+                                    "should_show={should_show} allowed={allow_show} rect={rect:?} level={} locked={locked} in_game={in_game} scene={scene}",
+                                    objc2_app_kit::NSPopUpMenuWindowLevel,
+                                ));
                                 if allow_show {
                                     let _ = overlay.set_ignore_cursor_events(locked);
-                                    let _ = overlay.show();
+                                    let _ = overlay_win32::show_overlay(&overlay, locked);
                                 } else {
-                                    let _ = overlay.hide();
+                                    let _ = overlay_win32::hide_overlay(&overlay);
                                 }
                                 let _ = app_win.emit("overlay-visibility-changed", allow_show);
                             }
                         } else if last_rect.is_some() {
                             // Hearthstone closed
+                            #[cfg(target_os = "macos")]
+                            crate::app_log::info("overlay", format!(
+                                "should_show=false rect=None level={} locked={locked} running={hs_running}",
+                                objc2_app_kit::NSPopUpMenuWindowLevel,
+                            ));
                             last_rect = None;
                             if locked && last_auto_visible != Some(false) {
                                 last_auto_visible = Some(false);
-                                let _ = overlay.hide();
+                                let _ = overlay_win32::hide_overlay(&overlay);
                                 let _ = app_win.emit("overlay-visibility-changed", false);
                             }
                         }

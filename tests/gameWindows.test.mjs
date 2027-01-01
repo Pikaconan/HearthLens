@@ -405,3 +405,30 @@ test("overlay profiles handle duplicate names, write failures and stale pending 
     assert.deepEqual(await page.evaluate(() => window.actions), ["save", "replace", "apply", "delete"]);
   });
 });
+
+test("settings rechecks Power.log on entry and ignores a late prior visit", async () => {
+  await replay({ ...fixture(), scenarios: [] }, async () => {}, async (page) => {
+    page.setDefaultTimeout(4000);
+    await page.evaluate(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.logReads = 0;
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command !== "get_log_config_status") return invoke(command, args);
+        const visit = ++window.logReads;
+        if (visit === 1) await new Promise((resolve) => { window.releaseLog = resolve; });
+        return { configured: true, missingSections: [], latestLogFile: "/Logs/" + visit + "/Power.log" };
+      };
+    });
+    const tab = (name) => page.getByRole("button", { name, exact: true }).click();
+    await tab("系统设置");
+    await page.waitForFunction(() => window.logReads === 1);
+    await tab("卡组库");
+    await tab("系统设置");
+    const latest = page.getByTitle("/Logs/2/Power.log");
+    await latest.waitFor({ state: "attached" });
+    await page.evaluate(() => window.releaseLog());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await latest.count(), 1);
+    assert.equal(await page.evaluate(() => window.logReads), 2);
+  });
+});

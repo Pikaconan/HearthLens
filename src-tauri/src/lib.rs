@@ -497,6 +497,9 @@ pub fn run() {
                         }
                         app.state::<AppState>().stream_overlay.shutdown();
                         crate::hotkey::shutdown();
+                        // Release the macOS activity token synchronously; exit
+                        // must not depend on queued main-thread work.
+                        overlay_win32::cleanup_overlay();
                         if let Some(overlay) = app.get_webview_window("overlay") {
                             let _ = overlay.destroy();
                         }
@@ -662,6 +665,8 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             win_icon::cleanup_main_window_icons();
+            // Synchronous, idempotent release of the macOS overlay activity token.
+            overlay_win32::cleanup_overlay();
             app_log::info("shutdown", "HearthLens exiting cleanly");
             let state = app_handle.state::<AppState>();
             if let Ok(mut hp) = state.hearthpilot.lock() {

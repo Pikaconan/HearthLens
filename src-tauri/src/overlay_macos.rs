@@ -2,14 +2,21 @@
 //! window, delegate and content container for geometry and lifecycle calls.
 use super::WindowRect;
 use crate::app_log;
-use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker, MainThreadOnly};
+use objc2::{
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+    MainThreadMarker, MainThreadOnly,
+};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSPanel, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow,
     NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    NSActivityOptions, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
+};
 use std::cell::OnceCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::{utils::config::WindowConfig, WebviewWindow};
 
 // WKWebView must receive the first press without activating the desktop.
@@ -26,6 +33,87 @@ static VISIBLE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn visible() -> bool {
     VISIBLE.load(Ordering::Acquire)
+}
+
+/// Idempotent holder for a single owned resource (the App Nap activity token).
+///
+/// acquire never creates a second token while one is held, release is a no-op
+/// without a token, and dropping the slot drops the token so its own Drop
+/// implementation can release the OS resource.
+pub(super) struct ActivitySlot<T> {
+    token: Mutex<Option<T>>,
+}
+
+impl<T> ActivitySlot<T> {
+    pub(super) const fn new() -> Self {
+        Self {
+            token: Mutex::new(None),
+        }
+    }
+
+    /// Returns true only when a fresh token was created.
+    pub(super) fn acquire(&self, create: impl FnOnce() -> T) -> bool {
+        let mut held = self.lock();
+        if held.is_some() {
+            return false;
+        }
+        *held = Some(create());
+        true
+    }
+
+    /// Returns true only when a held token was dropped (released).
+    pub(super) fn release(&self) -> bool {
+        self.lock().take().is_some()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<T>> {
+        self.token.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+/// Owned NSProcessInfo activity token. Drop always balances beginActivity
+/// with endActivity: exactly once.
+struct ActivityToken(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+// NSProcessInfo documents both activity APIs as thread-safe, so the token is
+// created and released from whichever thread shows or hides the overlay.
+unsafe impl Send for ActivityToken {}
+
+impl Drop for ActivityToken {
+    fn drop(&mut self) {
+        let info = NSProcessInfo::processInfo();
+        // SAFETY: the token is the object returned by beginActivityWithOptions:reason:.
+        unsafe { info.endActivity(&self.0) };
+    }
+}
+
+fn begin_activity_token() -> ActivityToken {
+    let info = NSProcessInfo::processInfo();
+    // Keep App Nap / background throttling away while the overlay is on screen
+    // without blocking idle system sleep or touching any private API.
+    let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+        | NSActivityOptions::LatencyCritical;
+    let reason = NSString::from_str("HearthLens overlay keeps live card tracking responsive");
+    ActivityToken(info.beginActivityWithOptions_reason(options, &reason))
+}
+
+static ACTIVITY: ActivitySlot<ActivityToken> = ActivitySlot::new();
+
+fn hold_activity() {
+    if ACTIVITY.acquire(begin_activity_token) {
+        app_log::info("overlay", "NSProcessInfo activity token acquired");
+    }
+}
+
+fn release_activity() {
+    if ACTIVITY.release() {
+        app_log::info("overlay", "NSProcessInfo activity token released");
+    }
+}
+
+/// Synchronous, idempotent release used when the overlay hides or the app exits.
+pub(super) fn cleanup_activity() {
+    release_activity();
 }
 
 thread_local! {
@@ -172,7 +260,12 @@ pub(super) fn order_overlay_front_macos(
         configure_ns_window(panel);
         panel.setIgnoresMouseEvents(locked);
         panel.orderFrontRegardless();
-        VISIBLE.store(panel.isVisible(), Ordering::Release);
+        let visible = panel.isVisible();
+        VISIBLE.store(visible, Ordering::Release);
+        if visible {
+            // Hold the activity token only while the panel is actually visible.
+            hold_activity();
+        }
         app_log::info(
             "overlay",
             format!(
@@ -189,16 +282,23 @@ pub(super) fn order_overlay_front_macos(
 }
 
 pub(super) fn hide(overlay: &WebviewWindow) -> tauri::Result<()> {
+    // Release synchronously before touching the window so hiding never depends
+    // on the main-thread queue. Idempotent when already released.
+    release_activity();
     on_main(overlay, |_, panel, _| {
         panel.setIgnoresMouseEvents(true);
         panel.orderOut(None);
         VISIBLE.store(false, Ordering::Release);
+        // A queued order_overlay_front_macos may have acquired a token after
+        // the synchronous release above; release again once the panel is out.
+        release_activity();
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn only_overlay_accepts_first_mouse_without_taking_focus() {
@@ -240,5 +340,72 @@ mod tests {
         rect.y = -1080;
         rect.height = 1080;
         assert_eq!(cocoa_frame(rect, 982.).origin, NSPoint::new(-1920., 982.));
+    }
+
+    struct FakeToken(std::sync::Arc<AtomicUsize>);
+
+    impl Drop for FakeToken {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn activity_slot_state_machine_is_idempotent_and_releases_on_drop() {
+        let releases = std::sync::Arc::new(AtomicUsize::new(0));
+        let creations = std::sync::atomic::AtomicUsize::new(0);
+        {
+            let slot: ActivitySlot<FakeToken> = ActivitySlot::new();
+            let create = || {
+                creations.fetch_add(1, Ordering::SeqCst);
+                FakeToken(releases.clone())
+            };
+            assert!(slot.acquire(create));
+            assert!(!slot.acquire(create));
+            assert_eq!(creations.load(Ordering::SeqCst), 1);
+            assert!(slot.release());
+            assert_eq!(releases.load(Ordering::SeqCst), 1);
+            assert!(!slot.release());
+            assert_eq!(releases.load(Ordering::SeqCst), 1);
+            assert!(slot.acquire(create));
+            assert_eq!(creations.load(Ordering::SeqCst), 2);
+        }
+        assert_eq!(releases.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn macos_activity_token_begin_end_and_drop_are_balanced() {
+        let slot: ActivitySlot<ActivityToken> = ActivitySlot::new();
+        assert!(slot.acquire(begin_activity_token));
+        assert!(!slot.acquire(begin_activity_token));
+        assert!(slot.release());
+        assert!(!slot.release());
+        assert!(slot.acquire(begin_activity_token));
+        drop(slot);
+        let empty: ActivitySlot<ActivityToken> = ActivitySlot::new();
+        drop(empty);
+    }
+
+    #[test]
+    fn queued_show_followed_by_hide_leaves_no_activity_token() {
+        // hide() releases on entry before the queued show runs (nothing held
+        // yet), the show on the main thread acquires, then hide's on_main
+        // callback releases again after orderOut.
+        let releases = std::sync::Arc::new(AtomicUsize::new(0));
+        let slot: ActivitySlot<FakeToken> = ActivitySlot::new();
+        assert!(!slot.release());
+        assert!(slot.acquire(|| FakeToken(releases.clone())));
+        assert!(slot.release());
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        // No residual token: a later hide/cleanup is a no-op.
+        assert!(!slot.release());
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cleanup_activity_is_idempotent_without_a_held_token() {
+        cleanup_activity();
+        cleanup_activity();
+        assert!(!ACTIVITY.release());
     }
 }

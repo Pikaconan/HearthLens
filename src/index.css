@@ -234,6 +234,28 @@ html[data-overlay-theme="light"] .fixed.glass-panel[data-dragging="true"] {
   background-color: rgba(248, 248, 251, min(1, calc(var(--overlay-opacity, 0.88) + 0.08)));
 }
 
+/* macOS drag: drop every panel's glass and the edit toolbar blur while any
+   panel is actually moving. The marker lives on the overlay root and is removed
+   synchronously on release/cancel so all glass returns in one frame. */
+html [data-overlay-dragging="true"] .fixed:is(.glass-panel, .opaque-panel) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  transition: none;
+}
+html [data-overlay-dragging="true"] .overlay-edit-toolbar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  transition: none;
+}
+html [data-overlay-dragging="true"] .fixed.glass-panel {
+  background-color: rgba(18, 18, 22, min(1, calc(var(--overlay-opacity, 0.80) + 0.08)));
+}
+html[data-overlay-theme="light"] [data-overlay-dragging="true"] .fixed.glass-panel {
+  background-color: rgba(248, 248, 251, min(1, calc(var(--overlay-opacity, 0.88) + 0.08)));
+}
+
 /* Light Overlay automatic readability adaptation for inner surfaces, dividers, and slate text */
 html[data-overlay-theme="light"] :is(.glass-panel, .opaque-panel) .text-slate-100,
 html[data-overlay-theme="light"] :is(.glass-panel, .opaque-panel) .text-slate-200,

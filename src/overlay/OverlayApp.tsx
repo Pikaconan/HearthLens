@@ -186,6 +186,8 @@ export const OverlayApp: React.FC = () => {
   const interactiveHotspotRef = useRef(false);
   const lastCursorPosRef = useRef<{ inside: boolean; x: number; y: number } | null>(null);
   const activeDragRef = useRef(false);
+  const overlayRootRef = useRef<HTMLDivElement | null>(null);
+  const cancelActiveDragRef = useRef<(() => void) | null>(null);
   const lastNativeWheelAtRef = useRef(0);
   const relatedCacheRef = useRef<Map<string, CardInfo[]>>(new Map());
   const discoverCacheRef = useRef<Map<string, DiscoverPoolPreview | null>>(new Map());
@@ -251,6 +253,10 @@ export const OverlayApp: React.FC = () => {
       interactiveHotspotRef.current = false;
       api.setOverlayInteractive(false).catch(() => {});
     }
+  }, []);
+
+  const registerDragCancel = useCallback((cancel: (() => void) | null) => {
+    cancelActiveDragRef.current = cancel;
   }, []);
 
   const registerInteractiveTarget = useCallback(
@@ -795,6 +801,29 @@ export const OverlayApp: React.FC = () => {
     };
   }, [streamOverlayEnabled]);
 
+  // macOS drag temporarily drops every panel's backdrop-filter through a DOM
+  // attribute on the overlay root. Never leave that marker behind when the
+  // overlay window is hidden or temp-hidden mid-drag.
+  useEffect(() => {
+    if (platformCapabilities.os !== "macos") return;
+    const cancelDragForHiddenOverlay = () => {
+      // Abort the in-flight drag (listeners, data-dragging, transform, cursor)
+      // without committing coordinates, then clear the root marker as fallback.
+      cancelActiveDragRef.current?.();
+      overlayRootRef.current?.removeAttribute("data-overlay-dragging");
+    };
+    const offVisibility = events.onOverlayVisibilityChanged((visible) => {
+      if (!visible) cancelDragForHiddenOverlay();
+    });
+    const offTempHidden = events.onOverlayTempHiddenChanged((hidden) => {
+      if (hidden) cancelDragForHiddenOverlay();
+    });
+    return () => {
+      void offVisibility.then((fn) => fn()).catch(() => {});
+      void offTempHidden.then((fn) => fn()).catch(() => {});
+    };
+  }, [platformCapabilities.os]);
+
   // Track actual native overlay window visibility so the live camera is never
   // mounted or captured while the overlay window is hidden (background/minimized/idle).
   useEffect(() => {
@@ -1215,12 +1244,23 @@ export const OverlayApp: React.FC = () => {
     if (locked) void flushLayout().catch(() => {});
   }, [locked, flushLayout]);
   const macDrag = platformCapabilities.os === "macos";
-  const handleDragMotion = useCallback((moving: boolean) => {
-    void api.setOverlayDragging(moving).catch(() => {});
-  }, []);
+  const handleDragMotion = useCallback(
+    (moving: boolean) => {
+      if (!macDrag) return;
+      // Direct DOM attribute: never re-render React while dragging.
+      const root = overlayRootRef.current;
+      if (root) {
+        if (moving) root.setAttribute("data-overlay-dragging", "true");
+        else root.removeAttribute("data-overlay-dragging");
+      }
+      // Only locked live dragging suppresses the backend 30Hz cursor broadcast.
+      if (locked) void api.setOverlayDragging(moving).catch(() => {});
+    },
+    [locked, macDrag]
+  );
   const controls = {
     directDrag: macDrag,
-    onDragMotion: macDrag && locked ? handleDragMotion : undefined,
+    onDragMotion: macDrag ? handleDragMotion : undefined,
     layout,
     locked,
     positionLocked,
@@ -1230,6 +1270,7 @@ export const OverlayApp: React.FC = () => {
     onMove: handlePanelMove,
     onDragEnd: handleDragEnd,
     onDragStateChange: handleDragStateChange,
+    onDragCancelRegister: registerDragCancel,
     registerInteractiveTarget,
   };
   const targets = { registerTarget, registerInteractiveTarget, registerScrollContainer };
@@ -1237,6 +1278,7 @@ export const OverlayApp: React.FC = () => {
 
   return (
     <div
+      ref={overlayRootRef}
       className={`relative h-screen w-screen overflow-hidden transition-colors ${
         locked ? "bg-transparent" : "bg-black/25 ring-2 ring-inset ring-[#2997ff]/60"
       }`}
@@ -1254,7 +1296,7 @@ export const OverlayApp: React.FC = () => {
       )}
       {/* Unlocked mode floating toolbar */}
       {!locked && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-elevated)]/95 px-4 py-2 text-xs text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
+        <div className="overlay-edit-toolbar fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-elevated)]/95 px-4 py-2 text-xs text-[var(--text-primary)] shadow-2xl backdrop-blur-xl">
           <span className="font-medium">
             布局编辑模式：拖拽面板顶部移动（按{" "}
             <kbd className="rounded bg-[var(--bg-subtle)] border border-[var(--border)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--text-primary)]">
@@ -1276,6 +1318,11 @@ export const OverlayApp: React.FC = () => {
             <Lock className="h-3 w-3" />
             完成并锁定穿透
           </button>
+          {platformCapabilities.os === "macos" && (
+            <span className="whitespace-nowrap text-[10px] font-normal text-[var(--text-secondary)]">
+              全屏拖动卡顿：可在顶部菜单栏关闭「游戏模式」或切窗口模式
+            </span>
+          )}
         </div>
       )}
 

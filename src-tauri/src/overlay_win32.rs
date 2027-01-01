@@ -1442,6 +1442,13 @@ pub fn hide_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     window.hide()
 }
 
+/// Synchronously release process-level overlay resources (the macOS App Nap
+/// activity token). No-op on Windows; safe to call repeatedly.
+pub fn cleanup_overlay() {
+    #[cfg(target_os = "macos")]
+    macos::cleanup_activity();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

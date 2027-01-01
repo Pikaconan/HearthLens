@@ -19,6 +19,7 @@ export interface PanelControls {
   directDrag?: boolean;
   onDragMotion?: (moving: boolean) => void;
   onDragStateChange?: (dragging: boolean) => void;
+  onDragCancelRegister?: (cancel: (() => void) | null) => void;
   registerInteractiveTarget?: OverlayTargets["registerInteractiveTarget"];
 }
 
@@ -43,6 +44,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   directDrag = false,
   onDragMotion,
   onDragStateChange,
+  onDragCancelRegister,
   registerInteractiveTarget,
   children,
 }) => {
@@ -166,6 +168,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     const finishDrag = (ev?: Event) => {
       if (cleanupRef.current !== finishDrag) return;
       cleanupRef.current = null;
+      onDragCancelRegister?.(null);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", finishDrag);
       window.removeEventListener("blur", finishDrag);
@@ -190,6 +193,9 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     };
 
     cleanupRef.current = finishDrag;
+    // Expose an argument-free cancel so the host can abort an in-flight drag
+    // (for example when the overlay window hides) without a mouseup event.
+    onDragCancelRegister?.(() => finishDrag());
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", finishDrag);
     window.addEventListener("blur", finishDrag);

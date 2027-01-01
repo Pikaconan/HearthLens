@@ -592,6 +592,10 @@ export const SettingsPage: React.FC<Props> = ({
                 打开系统设置
               </button>
             </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              <span className="font-semibold text-[var(--text-primary)]">全屏「游戏模式」提示：</span>
+              全屏模式下 macOS 会自动开启「游戏模式」并限制后台浮窗帧率；若遇到浮窗拖动卡顿，可在屏幕顶部菜单栏点击游戏手柄图标关闭「游戏模式」，或将炉石切为窗口模式。
+            </div>
             <p className="text-[11px] leading-relaxed text-[var(--text-tertiary)]">
               授权后请返回本页点击「刷新状态」。
             </p>

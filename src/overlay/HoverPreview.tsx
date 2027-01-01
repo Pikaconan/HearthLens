@@ -131,6 +131,7 @@ function DiscoverPoolCard({
         (pinned ? (
           <div
             ref={registerScrollContainer?.("discover-pool-pinned")}
+            data-discover-pool-scroll="pinned"
             className="mt-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5"
           >
             <div className="grid grid-cols-2 gap-1">

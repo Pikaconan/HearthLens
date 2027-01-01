@@ -249,3 +249,36 @@ test("HoverPreview, OverlayApp, and DraggablePanel wire pinned discover locking,
   assert.match(overlaySrc, /isDiscoverPinnableTarget\(/);
   assert.match(overlaySrc, /if \(!showGameplayPanels \|\| !state\?\.inGame\)/);
 });
+
+
+test("macOS pinned discover pool reserves its scrollbar gutter from the first frame without touching Windows", async () => {
+  const hoverSrc = readFileSync("src/overlay/HoverPreview.tsx", "utf8");
+  assert.ok(hoverSrc.includes('data-discover-pool-scroll="pinned"'));
+  assert.ok(hoverSrc.includes('className="mt-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5"'));
+  const css = readFileSync("src/index.css", "utf8");
+  assert.equal(css.split('[data-discover-pool-scroll="pinned"]').length - 1, 1, "exactly one gutter rule");
+  const selector = 'html [data-overlay-platform="macos"] [data-discover-pool-scroll="pinned"]';
+  const start = css.indexOf(selector);
+  assert.ok(start >= 0, "gutter rule must be scoped to data-overlay-platform=macos");
+  const rule = css.slice(start, css.indexOf("}", start) + 1);
+  assert.ok(rule.includes("overflow-y: scroll;"));
+
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({
+    channel: process.env.HEARTHLENS_TEST_BROWSER || process.env.HSBUDDY_TEST_BROWSER || "chrome",
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(
+      "<style>" + rule + " .overflow-y-auto { overflow-y: auto; }</style>" +
+        '<div id="host" data-overlay-platform="macos"><div id="pool" data-discover-pool-scroll="pinned" class="overflow-y-auto"></div></div>'
+    );
+    const macStyle = await page.evaluate(() => getComputedStyle(document.getElementById("pool")).overflowY);
+    await page.evaluate(() => document.getElementById("host").removeAttribute("data-overlay-platform"));
+    const windowsStyle = await page.evaluate(() => getComputedStyle(document.getElementById("pool")).overflowY);
+    assert.equal(macStyle, "scroll", "macOS reserves the custom scrollbar gutter");
+    assert.equal(windowsStyle, "auto", "Windows keeps overflow-y: auto");
+  } finally {
+    await browser.close();
+  }
+});

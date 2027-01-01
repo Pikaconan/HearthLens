@@ -225,6 +225,16 @@ html[data-overlay-theme="light"] [data-overlay-platform="macos"] .glass-panel {
   backdrop-filter: none;
 }
 
+/* macOS WKWebView: with the custom 6px scrollbar, overflow-y: auto lays out
+   the first frame without the scrollbar gutter and only reserves it after the
+   next layout (hover re-render / scroll), which shrinks the two-column grid
+   and visibly shifts both columns left. Always reserving the gutter with
+   overflow-y: scroll keeps the first frame identical; the transparent track
+   draws no empty slot when the list does not overflow. Windows keeps auto. */
+html [data-overlay-platform="macos"] [data-discover-pool-scroll="pinned"] {
+  overflow-y: scroll;
+}
+
 /* Only hint the compositor for the moving layer. Stationary panels keep their
    glass, and the moving panel keeps its full glass look while dragging. */
 html .fixed:is(.glass-panel, .opaque-panel)[data-dragging="true"] {

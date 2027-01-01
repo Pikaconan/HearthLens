@@ -1214,7 +1214,13 @@ export const OverlayApp: React.FC = () => {
     // Edit mode batches adjacent drops and flushes on Esc. Live drops save now.
     if (locked) void flushLayout().catch(() => {});
   }, [locked, flushLayout]);
+  const macDrag = platformCapabilities.os === "macos";
+  const handleDragMotion = useCallback((moving: boolean) => {
+    void api.setOverlayDragging(moving).catch(() => {});
+  }, []);
   const controls = {
+    directDrag: macDrag,
+    onDragMotion: macDrag && locked ? handleDragMotion : undefined,
     layout,
     locked,
     positionLocked,

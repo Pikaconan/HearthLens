@@ -1390,7 +1390,7 @@ test("LiveCardPanel bottom-anchors at 720p/1080p/1440p in all media states and d
     await page.mouse.move(startX, startY);
     await page.mouse.down();
     await page.mouse.move(startX, startY - 20, { steps: 6 });
-    await page.waitForFunction(() => document.querySelector(".opaque-panel").style.translate !== "");
+    await page.waitForFunction(() => document.querySelector(".opaque-panel").style.transform.startsWith("translate3d"));
     assert.equal(await page.evaluate(() => window.__moves.length), 0);
     const during = await page.locator(".opaque-panel").boundingBox();
     assert.ok(

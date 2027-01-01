@@ -492,3 +492,44 @@ test("live drag coalesces input, guards click-through and commits the final clam
     assert.ok(Object.values(patches[0].layout).some(p => p?.x === 0 && p?.y === result.maxY));
   });
 });
+
+test("Mac drag moves synchronously without layout reads and releases the cursor guard", async () => {
+  const trace = fixture();
+  await replay({ ...trace, macos: true, scenarios: [] }, async (page) => {
+    await page.addStyleTag({ content: ".fixed {position:fixed} .glass-panel {width:160px;height:80px}" });
+    await settingsEvent(page, { ...unlocked, overlayLocked: true, overlayPositionLocked: false });
+    const result = await page.evaluate((live) => {
+      window.replay([["game-state-updated", JSON.stringify(live)]]);
+      const node = document.querySelector(".fixed.glass-panel");
+      const fire = (target, type, x) => target.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, clientX: x, clientY: 10 })
+      );
+      fire(node, "mousedown", 10);
+      fire(window, "mousemove", 11);
+      const belowThreshold = [...window.dragMotion];
+      let reads = 0;
+      const rect = node.getBoundingClientRect.bind(node);
+      node.getBoundingClientRect = () => { reads++; return rect(); };
+      for (const name of ["offsetWidth", "offsetHeight"]) {
+        Object.defineProperty(node, name, { configurable: true, get() { reads++; return 80; } });
+      }
+      fire(window, "mousemove", 45);
+      const first = node.style.transform;
+      fire(window, "mousemove", 90);
+      const second = node.style.transform;
+      const active = node.dataset.dragging;
+      const signals = [...window.dragMotion];
+      fire(window, "mouseup", 90);
+      const cleared = !node.dataset.dragging && !node.style.transform.includes("translate3d");
+      return { belowThreshold, first, second, active, signals, cleared, reads, all: window.dragMotion };
+    }, trace.scenarios[0].frames[0]);
+    assert.deepEqual(result.belowThreshold, []);
+    assert.equal(result.active, "true");
+    assert.match(result.first, /^translate3d/);
+    assert.notEqual(result.first, result.second);
+    assert.equal(result.reads, 0);
+    assert.deepEqual(result.signals, [true]);
+    assert.deepEqual(result.all, [true, false]);
+    assert.equal(result.cleared, true);
+  });
+});

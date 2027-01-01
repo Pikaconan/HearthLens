@@ -154,6 +154,12 @@ pub(crate) async fn set_overlay_locked(
     Ok(updated)
 }
 
+// Keep the two edges ordered on the IPC thread; no async work on this path.
+#[tauri::command]
+pub(crate) fn set_overlay_dragging(dragging: bool, state: State<'_, AppState>) {
+    state.overlay_dragging.store(dragging, Ordering::Relaxed);
+}
+
 #[tauri::command]
 pub(crate) async fn set_overlay_interactive(
     interactive: bool,

@@ -73,6 +73,8 @@ pub struct AppState {
     pub overlay_temp_hidden: AtomicBool,
     /// Whether the overlay was visible right before the hotkey hid it.
     pub overlay_temp_hidden_prev_visible: AtomicBool,
+    /// Only an actual drag suppresses polling. Hovering still needs exit events.
+    pub overlay_dragging: AtomicBool,
 }
 
 impl AppState {
@@ -438,6 +440,7 @@ pub fn run() {
         )),
         overlay_temp_hidden: AtomicBool::new(false),
         overlay_temp_hidden_prev_visible: AtomicBool::new(false),
+        overlay_dragging: AtomicBool::new(false),
     };
     state
         .stream_overlay
@@ -575,6 +578,7 @@ pub fn run() {
             commands::overlay::is_hearthstone_running,
             commands::overlay::set_overlay_locked,
             commands::overlay::set_overlay_interactive,
+            commands::overlay::set_overlay_dragging,
             commands::overlay::open_main_tab,
             commands::cards::copy_to_clipboard,
             commands::cards::get_card_db_status,

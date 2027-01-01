@@ -55,6 +55,7 @@ export async function replay(trace, verifyOverlay, verifyMain) {
         window.revision = 0;
         if (deferRead) window.deferRead = new Promise((resolve) => { window.releaseRead = resolve; });
         window.interactive = [];
+        window.dragMotion = [];
         window.layoutPatches = [];
         window.mulliganQueries = [];
         window.gameListeners = [];
@@ -93,6 +94,7 @@ export async function replay(trace, verifyOverlay, verifyMain) {
               if (window.delayWrite) await window.delayWrite;
               return saved;
             }
+            if (command === "set_overlay_dragging") window.dragMotion.push(args.dragging);
             if (command === "set_overlay_interactive") window.interactive.push(args.interactive);
             if (command === "plugin:event|listen") {
               if (args.event.startsWith("game-")) window.gameListeners.push([args.event, args.target.label]);

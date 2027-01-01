@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import { GripHorizontal } from "lucide-react";
 import {
   type OverlayPanelKey,
@@ -16,6 +16,8 @@ export interface PanelControls {
   onPanelMeasure?: (key: OverlayPanelKey, width: number, height: number) => void;
   onMove: (key: OverlayPanelKey, pos: PanelPosition) => void;
   onDragEnd?: () => void;
+  directDrag?: boolean;
+  onDragMotion?: (moving: boolean) => void;
   onDragStateChange?: (dragging: boolean) => void;
   registerInteractiveTarget?: OverlayTargets["registerInteractiveTarget"];
 }
@@ -38,6 +40,8 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   opaque = false,
   onMove,
   onDragEnd,
+  directDrag = false,
+  onDragMotion,
   onDragStateChange,
   registerInteractiveTarget,
   children,
@@ -48,8 +52,9 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   const measureObserverRef = useRef<ResizeObserver | null>(null);
   const bottomAnchored = pos.y < 0;
 
-  const reportMeasuredSize = (node: HTMLDivElement | null) => {
-    if (!node || !onPanelMeasure) return;
+  const lastSize = useRef<{ width: number; height: number } | null>(null);
+  const reportMeasuredSize = useCallback((node: HTMLDivElement) => {
+    if (!onPanelMeasure || cleanupRef.current) return;
     // Skip synthetic test harnesses without the overlay stylesheet loaded;
     // real fixed panels report their true unscaled DOM box via ResizeObserver.
     if (
@@ -61,8 +66,11 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     }
     const width = node.offsetWidth;
     const height = node.offsetHeight;
-    if (width > 0 && height > 0) onPanelMeasure(panelKey, width, height);
-  };
+    if (width <= 0 || height <= 0) return;
+    if (lastSize.current?.width === width && lastSize.current.height === height) return;
+    lastSize.current = { width, height };
+    onPanelMeasure(panelKey, width, height);
+  }, [onPanelMeasure, panelKey]);
 
   useEffect(() => {
     return () => {
@@ -119,36 +127,42 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     // sample can otherwise switch back to click-through between down and move.
     onDragStateChange?.(true);
 
-    const clamp = (size: DOMRect): PanelPosition => {
-      const maxX = Math.max(0, Math.floor(window.innerWidth - size.width));
-      const maxY = Math.max(0, Math.floor(window.innerHeight - size.height));
-      return {
-        x: Math.max(0, Math.min(maxX, Math.round(origin.x + dx))),
-        y: Math.max(0, Math.min(maxY, Math.round(origin.y + dy))),
-      };
-    };
+    // Cache visual dimensions (including scale) and viewport before the first
+    // style write. Neither the mousemove nor the frame path reads layout.
+    const maxX = Math.max(0, Math.floor(window.innerWidth - rect.width));
+    const maxY = Math.max(0, Math.floor(window.innerHeight - rect.height));
+    const clamp = (): PanelPosition => ({
+      x: Math.max(0, Math.min(maxX, origin.x + dx)),
+      y: Math.max(0, Math.min(maxY, origin.y + dy)),
+    });
+    const originalTransform = node.style.transform;
     const paint = () => {
       frame = undefined;
-      const next = clamp(rect);
-      // CSS translation precedes scale, so pointer deltas stay in CSS pixels.
-      // Leave React's left/top/bottom and transform origin intact until commit.
-      node.style.translate = `${next.x - origin.x}px ${next.y - origin.y}px`;
+      const next = clamp();
+      node.style.transform = `translate3d(${next.x - origin.x}px, ${next.y - origin.y}px, 0) scale(${scale})`;
     };
     const track = (ev: MouseEvent) => {
       dx = ev.clientX - startX;
       dy = ev.clientY - startY;
       if (!moved && Math.hypot(dx, dy) >= (isLiveDrag ? 3 : 1)) {
         moved = true;
-        node.style.willChange = "translate";
-        node.style.zIndex = "40";
+        measureObserverRef.current?.unobserve(node);
+        node.dataset.dragging = "true";
+        onDragMotion?.(true);
         document.body.style.cursor = "grabbing";
       }
     };
     const onMouseMove = (ev: MouseEvent) => {
       track(ev);
-      if (moved && frame === undefined) frame = window.requestAnimationFrame(paint);
+      if (!moved) return;
+      // On ProMotion, non-key WKWebView delivers mouse events faster than rAF.
+      if (directDrag) paint();
+      else if (frame === undefined) frame = window.requestAnimationFrame(paint);
     };
 
+    const cancelIfHidden = () => {
+      if (document.hidden) finishDrag();
+    };
     const finishDrag = (ev?: Event) => {
       if (cleanupRef.current !== finishDrag) return;
       cleanupRef.current = null;
@@ -156,16 +170,21 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
       window.removeEventListener("mouseup", finishDrag);
       window.removeEventListener("blur", finishDrag);
       window.removeEventListener("pagehide", finishDrag);
+      document.removeEventListener("visibilitychange", cancelIfHidden);
       if (frame !== undefined) window.cancelAnimationFrame(frame);
       if (ev instanceof MouseEvent) track(ev);
-      node.style.translate = "";
-      node.style.willChange = "";
-      node.style.zIndex = "";
+      if (moved) {
+        delete node.dataset.dragging;
+        node.style.transform = originalTransform;
+        if (node.isConnected) measureObserverRef.current?.observe(node);
+        onDragMotion?.(false);
+      }
       document.body.style.cursor = cursor;
       onDragStateChange?.(false);
       // Cleanup on unmount or a new lock is cancellation, not a stale save.
       if (moved && ev && node.isConnected) {
-        onMove(panelKey, clamp(node.getBoundingClientRect()));
+        const next = clamp();
+        onMove(panelKey, { x: Math.round(next.x), y: Math.round(next.y) });
         onDragEnd?.();
       }
     };
@@ -175,15 +194,18 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     window.addEventListener("mouseup", finishDrag);
     window.addEventListener("blur", finishDrag);
     window.addEventListener("pagehide", finishDrag);
+    document.addEventListener("visibilitychange", cancelIfHidden);
   };
 
   const liveDragEnabled = locked && !positionLocked;
 
-  const setPanelNode = (node: HTMLDivElement | null) => {
+  // A new callback ref on each game tick would disconnect, measure and
+  // re-observe every panel even if only a timer changed.
+  const setPanelNode = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
     measureObserverRef.current?.disconnect();
     measureObserverRef.current = null;
-    if (node && onPanelMeasure) {
+    if (node && onPanelMeasure && !cleanupRef.current) {
       reportMeasuredSize(node);
       if (typeof ResizeObserver !== "undefined") {
         const observer = new ResizeObserver(() => reportMeasuredSize(node));
@@ -194,7 +216,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     if (liveDragEnabled) {
       registerInteractiveTarget?.(`drag-${panelKey}`)?.(node);
     }
-  };
+  }, [liveDragEnabled, onPanelMeasure, panelKey, registerInteractiveTarget, reportMeasuredSize]);
 
   return (
     <div

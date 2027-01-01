@@ -166,6 +166,8 @@ export const api = {
   isHearthstoneRunning: () => invoke<boolean>("is_hearthstone_running"),
   setOverlayLocked: (locked: boolean) =>
     writeSettings(() => invoke<AppSettings>("set_overlay_locked", { locked })),
+  setOverlayDragging: (dragging: boolean) =>
+    invoke<void>("set_overlay_dragging", { dragging }),
   setOverlayInteractive: (interactive: boolean) =>
     invoke<void>("set_overlay_interactive", { interactive }),
   openMainTab: (tab: string) => invoke<void>("open_main_tab", { tab }),

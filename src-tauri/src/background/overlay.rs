@@ -1,8 +1,17 @@
 use crate::models::{CursorPosEvent, MouseWheelEvent};
 use crate::{overlay_win32, AppState};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+
+fn should_forward_cursor(locked_and_visible: bool, dragging: &AtomicBool) -> bool {
+    if !locked_and_visible {
+        // A hidden webview may be suspended before it can report mouseup.
+        dragging.store(false, Ordering::Relaxed);
+        return false;
+    }
+    !dragging.load(Ordering::Relaxed)
+}
 
 pub(super) fn spawn(app_win: AppHandle) {
     let (wheel_tx, wheel_rx) = std::sync::mpsc::channel::<(i32, i32, i32)>();
@@ -42,6 +51,7 @@ pub(super) fn spawn(app_win: AppHandle) {
 
             if let Some(overlay) = app_win.get_webview_window("overlay") {
                 if temp_hidden {
+                    state.overlay_dragging.store(false, Ordering::Relaxed);
                     while wheel_rx.try_recv().is_ok() {}
                     let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
                     if overlay_win32::overlay_visible(&overlay) {
@@ -202,8 +212,12 @@ pub(super) fn spawn(app_win: AppHandle) {
                     }
                 }
 
-                // Forward cursor coordinates at ~30Hz when overlay is visible & click-through locked
-                if locked && overlay_win32::overlay_visible(&overlay) {
+                // Native mousemove owns the pointer during a live drag. Skip both
+                // the Cocoa geometry queries and JS delivery until release.
+                if should_forward_cursor(
+                    locked && overlay_win32::overlay_visible(&overlay),
+                    &state.overlay_dragging,
+                ) {
                     if let (Some((cx, cy)), Ok(pos), Ok(size), Ok(scale)) = (
                         overlay_win32::get_cursor_pos(),
                         overlay.outer_position(),
@@ -235,4 +249,22 @@ pub(super) fn spawn(app_win: AppHandle) {
             tokio::time::sleep(Duration::from_millis(33)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_polling_resumes_after_drop_or_hidden_drag() {
+        let moving = AtomicBool::new(false);
+        assert!(should_forward_cursor(true, &moving)); // includes button hover
+        moving.store(true, Ordering::Relaxed);
+        assert!(!should_forward_cursor(true, &moving));
+        moving.store(false, Ordering::Relaxed);
+        assert!(should_forward_cursor(true, &moving));
+        moving.store(true, Ordering::Relaxed);
+        assert!(!should_forward_cursor(false, &moving));
+        assert!(should_forward_cursor(true, &moving));
+    }
 }

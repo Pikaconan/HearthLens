@@ -199,8 +199,8 @@ html[data-overlay-theme="light"] .opaque-panel {
 
 .glass-panel {
   background: rgba(18, 18, 22, var(--overlay-opacity, 0.80));
-  backdrop-filter: saturate(160%) blur(var(--overlay-blur, 14px));
   -webkit-backdrop-filter: saturate(160%) blur(var(--overlay-blur, 14px));
+  backdrop-filter: saturate(160%) blur(var(--overlay-blur, 14px));
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   color: #f5f5f7;
@@ -209,51 +209,21 @@ html[data-overlay-theme="light"] .opaque-panel {
 /* Native Overlay Glass Panel — Apple Crisp Light */
 html[data-overlay-theme="light"] .glass-panel {
   background: rgba(248, 248, 251, var(--overlay-opacity, 0.88));
-  backdrop-filter: saturate(180%) blur(var(--overlay-blur, 14px));
   -webkit-backdrop-filter: saturate(180%) blur(var(--overlay-blur, 14px));
+  backdrop-filter: saturate(180%) blur(var(--overlay-blur, 14px));
   border: 1px solid rgba(0, 0, 0, 0.12);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   color: #1d1d1f;
 }
 
-/* Only simplify the moving layer. Stationary panels keep their glass. */
+/* Only hint the compositor for the moving layer. Stationary panels keep their
+   glass, and the moving panel keeps its full glass look while dragging. */
 html .fixed:is(.glass-panel, .opaque-panel)[data-dragging="true"] {
   will-change: transform;
   contain: layout style;
   transition: none;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
   z-index: 40;
   cursor: grabbing;
-}
-html .fixed.glass-panel[data-dragging="true"] {
-  background-color: rgba(18, 18, 22, min(1, calc(var(--overlay-opacity, 0.80) + 0.08)));
-}
-html[data-overlay-theme="light"] .fixed.glass-panel[data-dragging="true"] {
-  background-color: rgba(248, 248, 251, min(1, calc(var(--overlay-opacity, 0.88) + 0.08)));
-}
-
-/* macOS drag: drop every panel's glass and the edit toolbar blur while any
-   panel is actually moving. The marker lives on the overlay root and is removed
-   synchronously on release/cancel so all glass returns in one frame. */
-html [data-overlay-dragging="true"] .fixed:is(.glass-panel, .opaque-panel) {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-  transition: none;
-}
-html [data-overlay-dragging="true"] .overlay-edit-toolbar {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-  transition: none;
-}
-html [data-overlay-dragging="true"] .fixed.glass-panel {
-  background-color: rgba(18, 18, 22, min(1, calc(var(--overlay-opacity, 0.80) + 0.08)));
-}
-html[data-overlay-theme="light"] [data-overlay-dragging="true"] .fixed.glass-panel {
-  background-color: rgba(248, 248, 251, min(1, calc(var(--overlay-opacity, 0.88) + 0.08)));
 }
 
 /* Light Overlay automatic readability adaptation for inner surfaces, dividers, and slate text */

@@ -1094,7 +1094,7 @@ export const SettingsPage: React.FC<Props> = ({
                 type="range"
                 min={0.35}
                 max={0.95}
-                step={0.05}
+                step={0.01}
                 value={settings.overlayOpacity}
                 onChange={(e) => updateSettings({ overlayOpacity: Number(e.target.value) })}
                 className="w-full accent-[var(--accent)]"

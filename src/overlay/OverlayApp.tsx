@@ -1262,6 +1262,7 @@ export const OverlayApp: React.FC = () => {
 
   return (
     <div
+      data-overlay-platform={macDrag ? "macos" : undefined}
       className={`relative h-screen w-screen overflow-hidden transition-colors ${
         locked ? "bg-transparent" : "bg-black/25 ring-2 ring-inset ring-[#2997ff]/60"
       }`}

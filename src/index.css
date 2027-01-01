@@ -216,6 +216,15 @@ html[data-overlay-theme="light"] .glass-panel {
   color: #1d1d1f;
 }
 
+/* macOS transparent NSPanel: WebKit's CABackdropLayer turns backdrop-filter
+   into an opaque black backing, so panels rely on pure-alpha backgrounds and
+   follow the overlay opacity slider instead. Windows keeps its real blur. */
+html [data-overlay-platform="macos"] .glass-panel,
+html[data-overlay-theme="light"] [data-overlay-platform="macos"] .glass-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* Only hint the compositor for the moving layer. Stationary panels keep their
    glass, and the moving panel keeps its full glass look while dragging. */
 html .fixed:is(.glass-panel, .opaque-panel)[data-dragging="true"] {

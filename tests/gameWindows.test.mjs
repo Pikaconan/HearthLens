@@ -586,270 +586,270 @@ test("macOS overlay edit toolbar shows a lightweight game mode hint; Windows and
   });
 });
 
-test("macOS live drag keeps full glass on every panel, drops no visual effects and cancels cleanly on hide", async () => {
+test("macOS overlay uses pure-alpha panels without backdrop-filter, follows opacity, and cancels drags cleanly on hide", async () => {
   const trace = fixture();
   await replay({ ...trace, macos: true, scenarios: [] }, async (page) => {
     await page.addStyleTag({ content: overlayDragStyle });
-    await settingsEvent(page, { ...unlocked, overlayLocked: true, overlayPositionLocked: false });
-    const result = await page.evaluate((live) => {
+    const prefs = { ...unlocked, overlayLocked: true, overlayPositionLocked: false, overlayOpacity: 0.78 };
+    await settingsEvent(page, prefs);
+    const result = await page.evaluate(({ live, prefs }) => {
       window.replay([["game-state-updated", JSON.stringify(live)]]);
       const root = document.getElementById("root").firstElementChild;
+      const html = document.documentElement;
       const panels = [...document.querySelectorAll(".fixed:is(.glass-panel, .opaque-panel)")];
       const node = panels[0];
       const stationary = panels.find((panel) => panel !== node);
-      const blur = (el) => getComputedStyle(el).backdropFilter;
+      const cs = (el) => getComputedStyle(el);
       const fire = (target, type, x, y) =>
         target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
-      const snapshot = () => ({
-        marker: root.getAttribute("data-overlay-dragging"),
-        anyMarker: document.querySelectorAll("[data-overlay-dragging]").length,
-        moving: blur(node),
-        stationary: blur(stationary),
-      });
+      const look = (el) => ({ backdrop: cs(el).backdropFilter, background: cs(el).backgroundColor, shadow: cs(el).boxShadow });
+      const themeStyles = () => {
+        const record = {};
+        for (const theme of ["dark", "light"]) {
+          html.setAttribute("data-overlay-theme", theme);
+          record[theme] = { moving: look(node), stationary: look(stationary) };
+        }
+        html.setAttribute("data-overlay-theme", "dark");
+        return record;
+      };
+      const injectedCss = () => [...document.querySelectorAll("style")].map((el) => el.textContent || "").join(" ");
+      const macRuleText = () => {
+        const text = injectedCss();
+        const start = text.indexOf('html [data-overlay-platform="macos"] .glass-panel,');
+        if (start < 0) return null;
+        return text.slice(start, text.indexOf("}", start) + 1);
+      };
       const before = {
-        ...snapshot(),
-        movingShadow: getComputedStyle(node).boxShadow,
-        stationaryShadow: getComputedStyle(stationary).boxShadow,
+        platform: root.getAttribute("data-overlay-platform"),
+        anyMarker: document.querySelectorAll("[data-overlay-dragging]").length,
         transform: node.style.transform,
+        styles: themeStyles(),
+        rule: macRuleText(),
       };
       fire(node, "mousedown", 10, 10);
       const commits = window.commits;
-      fire(window, "mousemove", 11, 10);
-      const belowThreshold = snapshot();
-      for (let i = 2; i <= 30; i++) fire(window, "mousemove", 10 + i, 10);
+      const belowThreshold = document.querySelectorAll("[data-overlay-dragging]").length;
+      for (let i = 1; i <= 30; i++) fire(window, "mousemove", 10 + i, 10);
       const during = {
-        ...snapshot(),
         dragging: node.dataset.dragging,
-        movingShadow: getComputedStyle(node).boxShadow,
-        stationaryShadow: getComputedStyle(stationary).boxShadow,
-        keepingWillChange: getComputedStyle(node).willChange,
-        zIndex: getComputedStyle(node).zIndex,
-        transform: node.style.transform,
+        keepingWillChange: cs(node).willChange,
+        zIndex: cs(node).zIndex,
         commits: window.commits - commits,
         motion: [...window.dragMotion],
+        styles: themeStyles(),
       };
-      fire(window, "mouseup", 40, 10);
-      const afterRelease = { ...snapshot(), dragging: node.dataset.dragging ?? null };
-      // blur cancels a drag that already crossed the threshold
+      fire(window, "mouseup", 45, 10);
+      const afterRelease = { dragging: node.dataset.dragging ?? null, styles: themeStyles() };
       fire(node, "mousedown", 10, 10);
       fire(window, "mousemove", 40, 10);
-      const cancelArmed = { dragging: node.dataset.dragging, moving: blur(node), stationary: blur(stationary) };
+      const cancelArmed = node.dataset.dragging;
       window.dispatchEvent(new Event("blur"));
-      const afterCancel = { ...snapshot(), dragging: node.dataset.dragging ?? null };
-      // Hiding the overlay mid-drag cancels it with no mouseup at all: the
-      // listeners, moving panel marker and transform must all be cleared.
+      const afterBlur = { dragging: node.dataset.dragging ?? null, transform: node.style.transform };
       const patchesBefore = window.layoutPatches.length;
       fire(node, "mousedown", 10, 10);
       fire(window, "mousemove", 40, 10);
-      const hiddenArmed = { ...snapshot(), dragging: node.dataset.dragging };
+      const hiddenArmed = node.dataset.dragging;
       window.replay([["overlay-temp-hidden-changed", "true"]]);
       const afterTempHidden = {
-        ...snapshot(),
         dragging: node.dataset.dragging ?? null,
         transform: node.style.transform,
         patches: window.layoutPatches.length - patchesBefore,
         motion: [...window.dragMotion],
+        styles: themeStyles(),
       };
       fire(window, "mousemove", 250, 250);
-      const tempHiddenStrayMove = {
-        transform: node.style.transform,
-        dragging: node.dataset.dragging ?? null,
-        patches: window.layoutPatches.length - patchesBefore,
-      };
+      const tempHiddenStrayMove = { transform: node.style.transform, dragging: node.dataset.dragging ?? null, patches: window.layoutPatches.length - patchesBefore };
       fire(node, "mousedown", 10, 10);
       fire(window, "mousemove", 40, 10);
       window.replay([["overlay-visibility-changed", "false"]]);
       const afterHidden = {
-        ...snapshot(),
         dragging: node.dataset.dragging ?? null,
         transform: node.style.transform,
         patches: window.layoutPatches.length - patchesBefore,
+        styles: themeStyles(),
       };
       fire(window, "mousemove", 250, 250);
-      const hiddenStrayMove = {
-        transform: node.style.transform,
-        dragging: node.dataset.dragging ?? null,
-        patches: window.layoutPatches.length - patchesBefore,
+      const hiddenStrayMove = { transform: node.style.transform, dragging: node.dataset.dragging ?? null, patches: window.layoutPatches.length - patchesBefore };
+      const applyOpacity = (revision, opacity) => {
+        window.replay([["overlay-settings-updated", JSON.stringify({ ...prefs, revision, overlayOpacity: opacity })]]);
+        return cs(node).backgroundColor;
       };
+      const opacity = { low: applyOpacity(3, 0.35), high: applyOpacity(4, 0.78) };
       return {
-        panels: panels.length, before, belowThreshold, during, afterRelease, cancelArmed, afterCancel,
-        hiddenArmed, afterTempHidden, tempHiddenStrayMove, afterHidden, hiddenStrayMove,
+        panels: panels.length, before, belowThreshold, during, afterRelease, cancelArmed, afterBlur,
+        hiddenArmed, afterTempHidden, tempHiddenStrayMove, afterHidden, hiddenStrayMove, opacity,
       };
-    }, trace.scenarios[0].frames[0]);
+    }, { live: trace.scenarios[0].frames[0], prefs });
     assert.ok(result.panels > 1, "at least one stationary panel must exist");
-    assert.equal(result.before.marker, null);
+    assert.equal(result.before.platform, "macos");
     assert.equal(result.before.anyMarker, 0);
-    assert.match(result.before.moving, /blur/);
-    assert.match(result.before.stationary, /blur/);
-    assert.equal(result.belowThreshold.marker, null);
-    assert.equal(result.belowThreshold.anyMarker, 0);
-    // Dragging keeps the exact same glass look on the moving and stationary panels.
+    assert.ok(result.before.rule, "macOS backdrop-filter override rule must exist");
+    assert.ok(result.before.rule.includes('html[data-overlay-theme="light"] [data-overlay-platform="macos"] .glass-panel'));
+    assert.ok(result.before.rule.includes("-webkit-backdrop-filter: none;"));
+    assert.ok(result.before.rule.includes("backdrop-filter: none;"));
+    assert.equal(result.belowThreshold, 0);
+    assert.equal(result.before.styles.dark.moving.backdrop, "none");
+    assert.equal(result.before.styles.light.moving.backdrop, "none");
+    assert.equal(result.before.styles.dark.moving.background, "rgba(18, 18, 22, 0.78)");
+    assert.equal(result.before.styles.light.moving.background, "rgba(248, 248, 251, 0.78)");
+    for (const theme of ["dark", "light"]) {
+      const base = result.before.styles[theme];
+      assert.equal(base.moving.backdrop, "none");
+      assert.equal(base.stationary.backdrop, "none");
+      assert.ok(base.moving.shadow !== "none");
+      const drag = result.during.styles[theme];
+      assert.equal(drag.moving.backdrop, "none");
+      assert.equal(drag.stationary.backdrop, "none");
+      assert.equal(drag.moving.background, base.moving.background);
+      assert.equal(drag.stationary.background, base.stationary.background);
+      assert.equal(drag.moving.shadow, base.moving.shadow);
+      assert.equal(drag.stationary.shadow, base.stationary.shadow);
+      assert.equal(result.afterRelease.styles[theme].moving.background, base.moving.background);
+      assert.equal(result.afterRelease.styles[theme].moving.backdrop, "none");
+      assert.equal(result.afterTempHidden.styles[theme].stationary.background, base.stationary.background);
+      assert.equal(result.afterTempHidden.styles[theme].stationary.backdrop, "none");
+      assert.equal(result.afterHidden.styles[theme].moving.backdrop, "none");
+    }
     assert.equal(result.during.dragging, "true");
-    assert.equal(result.during.marker, null);
-    assert.equal(result.during.anyMarker, 0);
-    assert.equal(result.during.moving, result.before.moving);
-    assert.equal(result.during.stationary, result.before.stationary);
-    assert.equal(result.during.movingShadow, result.before.movingShadow);
-    assert.equal(result.during.stationaryShadow, result.before.stationaryShadow);
-    assert.match(result.during.moving, /blur/);
-    assert.match(result.during.stationary, /blur/);
-    assert.notEqual(result.during.movingShadow, "none");
-    assert.match(result.during.keepingWillChange, /transform/);
+    assert.ok(result.during.keepingWillChange.includes("transform"));
     assert.equal(result.during.zIndex, "40");
     assert.equal(result.during.commits, 0, "drag must not re-render React");
     assert.deepEqual(result.during.motion, [true]);
-    assert.equal(result.afterRelease.marker, null);
     assert.equal(result.afterRelease.dragging, null);
-    assert.match(result.afterRelease.moving, /blur/);
-    assert.match(result.afterRelease.stationary, /blur/);
-    assert.equal(result.cancelArmed.dragging, "true");
-    assert.equal(result.cancelArmed.moving, result.before.moving);
-    assert.equal(result.afterCancel.marker, null);
-    assert.equal(result.afterCancel.dragging, null);
-    assert.match(result.afterCancel.stationary, /blur/);
-    assert.equal(result.hiddenArmed.dragging, "true");
-    assert.equal(result.hiddenArmed.marker, null);
-    assert.equal(result.hiddenArmed.anyMarker, 0);
-    assert.equal(result.afterTempHidden.marker, null);
-    assert.equal(result.afterTempHidden.anyMarker, 0);
+    assert.equal(result.cancelArmed, "true");
+    assert.equal(result.afterBlur.dragging, null);
+    assert.equal(result.afterBlur.transform, result.before.transform);
+    assert.equal(result.hiddenArmed, "true");
     assert.equal(result.afterTempHidden.dragging, null);
     assert.equal(result.afterTempHidden.transform, result.before.transform);
-    assert.equal(result.afterTempHidden.moving, result.before.moving);
-    assert.equal(result.afterTempHidden.stationary, result.before.stationary);
     assert.equal(result.afterTempHidden.patches, 0, "hidden cancel must not commit coordinates");
     assert.equal(result.afterTempHidden.motion.at(-1), false);
     assert.equal(result.tempHiddenStrayMove.dragging, null);
     assert.equal(result.tempHiddenStrayMove.transform, result.before.transform);
     assert.equal(result.tempHiddenStrayMove.patches, 0);
-    assert.equal(result.afterHidden.marker, null);
-    assert.equal(result.afterHidden.anyMarker, 0);
     assert.equal(result.afterHidden.dragging, null);
     assert.equal(result.afterHidden.transform, result.before.transform);
-    assert.equal(result.afterHidden.moving, result.before.moving);
-    assert.equal(result.afterHidden.stationary, result.before.stationary);
     assert.equal(result.afterHidden.patches, 0);
     assert.equal(result.hiddenStrayMove.dragging, null);
     assert.equal(result.hiddenStrayMove.transform, result.before.transform);
     assert.equal(result.hiddenStrayMove.patches, 0);
+    assert.equal(result.opacity.low, "rgba(18, 18, 22, 0.35)");
+    assert.equal(result.opacity.high, "rgba(18, 18, 22, 0.78)");
   });
 });
 
-test("macOS and Windows edit drags keep full glass without any root marker; macOS hides cancel the drag", async () => {
+test("macOS edit drags disable backdrop-filter while Windows keeps blur; macOS hides cancel the drag", async () => {
   for (const macos of [true, false]) {
     const trace = fixture();
     await replay({ ...trace, ...(macos ? { macos: true } : {}), scenarios: [] }, async (page) => {
       await page.addStyleTag({ content: overlayDragStyle });
       await settingsEvent(page, { ...unlocked, overlayLocked: false, overlayPositionLocked: false });
-      const result = await page.evaluate((macos) => {
+      const result = await page.evaluate((isMac) => {
         const root = document.getElementById("root").firstElementChild;
+        const html = document.documentElement;
         const panels = [...document.querySelectorAll(".fixed:is(.glass-panel, .opaque-panel)")];
         const node = panels[0];
         const stationary = panels.find((panel) => panel !== node);
         const header = [...node.children].find((child) => child.textContent.includes("拖拽移动"));
+        const cs = (el) => getComputedStyle(el);
         const fire = (target, type, x, y) =>
           target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
-        const blur = (el) => getComputedStyle(el).backdropFilter;
-        const before = {
-          marker: root.getAttribute("data-overlay-dragging"),
-          moving: blur(node),
-          stationary: blur(stationary),
-          movingShadow: getComputedStyle(node).boxShadow,
-          transform: node.style.transform,
+        const look = (el) => ({ backdrop: cs(el).backdropFilter, background: cs(el).backgroundColor, shadow: cs(el).boxShadow });
+        const themeStyles = () => {
+          const record = {};
+          for (const theme of ["dark", "light"]) {
+            html.setAttribute("data-overlay-theme", theme);
+            record[theme] = { moving: look(node), stationary: look(stationary) };
+          }
+          html.setAttribute("data-overlay-theme", "dark");
+          return record;
         };
+        const before = { platform: root.getAttribute("data-overlay-platform"), transform: node.style.transform, styles: themeStyles() };
         fire(header, "mousedown", 10, 10);
         const commits = window.commits;
         fire(window, "mousemove", 14, 10);
         const during = {
-          marker: root.getAttribute("data-overlay-dragging"),
+          platform: root.getAttribute("data-overlay-platform"),
           anyMarker: document.querySelectorAll("[data-overlay-dragging]").length,
-          moving: blur(node),
-          stationary: blur(stationary),
-          movingShadow: getComputedStyle(node).boxShadow,
-          stationaryShadow: getComputedStyle(stationary).boxShadow,
-          keepingWillChange: getComputedStyle(node).willChange,
-          zIndex: getComputedStyle(node).zIndex,
+          dragging: node.dataset.dragging,
+          keepingWillChange: cs(node).willChange,
+          zIndex: cs(node).zIndex,
           commits: window.commits - commits,
           motion: [...window.dragMotion],
-          dragging: node.dataset.dragging,
+          styles: themeStyles(),
         };
         fire(window, "mouseup", 30, 10);
-        const after = { marker: root.getAttribute("data-overlay-dragging"), stationary: blur(stationary) };
+        const after = { dragging: node.dataset.dragging ?? null, styles: themeStyles() };
         const hidden = {};
-        if (macos) {
+        if (isMac) {
           const patchesBefore = window.layoutPatches.length;
           fire(header, "mousedown", 10, 10);
           fire(window, "mousemove", 40, 10);
-          hidden.armed = { dragging: node.dataset.dragging, marker: root.getAttribute("data-overlay-dragging") };
+          hidden.armed = node.dataset.dragging;
           window.replay([["overlay-temp-hidden-changed", "true"]]);
           hidden.afterTempHidden = {
-            marker: root.getAttribute("data-overlay-dragging"),
-            anyMarker: document.querySelectorAll("[data-overlay-dragging]").length,
             dragging: node.dataset.dragging ?? null,
             transform: node.style.transform,
-            moving: blur(node),
-            stationary: blur(stationary),
             patches: window.layoutPatches.length - patchesBefore,
-            motion: [...window.dragMotion],
+            styles: themeStyles(),
           };
           fire(window, "mousemove", 250, 250);
-          hidden.tempHiddenStrayMove = {
-            transform: node.style.transform,
-            dragging: node.dataset.dragging ?? null,
-            patches: window.layoutPatches.length - patchesBefore,
-          };
+          hidden.tempHiddenStrayMove = { dragging: node.dataset.dragging ?? null, transform: node.style.transform, patches: window.layoutPatches.length - patchesBefore };
           fire(header, "mousedown", 10, 10);
           fire(window, "mousemove", 40, 10);
           window.replay([["overlay-visibility-changed", "false"]]);
           hidden.afterHidden = {
-            marker: root.getAttribute("data-overlay-dragging"),
-            anyMarker: document.querySelectorAll("[data-overlay-dragging]").length,
             dragging: node.dataset.dragging ?? null,
             transform: node.style.transform,
-            moving: blur(node),
-            stationary: blur(stationary),
             patches: window.layoutPatches.length - patchesBefore,
+            styles: themeStyles(),
           };
           fire(window, "mousemove", 250, 250);
-          hidden.hiddenStrayMove = {
-            transform: node.style.transform,
-            dragging: node.dataset.dragging ?? null,
-            patches: window.layoutPatches.length - patchesBefore,
-          };
+          hidden.hiddenStrayMove = { dragging: node.dataset.dragging ?? null, transform: node.style.transform, patches: window.layoutPatches.length - patchesBefore };
         }
-        return { panels: panels.length, before, during, after, hidden };
+        return { before, during, after, hidden };
       }, macos);
-      assert.equal(result.before.marker, null);
-      assert.match(result.before.moving, /blur/);
-      assert.match(result.before.stationary, /blur/);
-      assert.equal(result.during.marker, null);
+      assert.equal(result.before.platform, macos ? "macos" : null);
+      assert.equal(result.during.platform, macos ? "macos" : null);
       assert.equal(result.during.anyMarker, 0);
       assert.equal(result.during.dragging, "true");
-      // The moving and every stationary panel keep their original glass and shadows.
-      assert.equal(result.during.moving, result.before.moving);
-      assert.equal(result.during.stationary, result.before.stationary);
-      assert.equal(result.during.movingShadow, result.before.movingShadow);
-      assert.match(result.during.moving, /blur/);
-      assert.match(result.during.stationary, /blur/);
-      assert.notEqual(result.during.movingShadow, "none");
-      assert.notEqual(result.during.stationaryShadow, "none");
-      assert.match(result.during.keepingWillChange, /transform/);
-      assert.equal(result.during.zIndex, "40");
       assert.equal(result.during.commits, 0, "drag must not re-render React");
       assert.deepEqual(result.during.motion, [], "unlocked edits never touch the cursor stream");
-      assert.equal(result.after.marker, null);
-      assert.match(result.after.stationary, /blur/);
+      assert.ok(result.during.keepingWillChange.includes("transform"));
+      assert.equal(result.during.zIndex, "40");
+      for (const theme of ["dark", "light"]) {
+        const base = result.before.styles[theme];
+        const drag = result.during.styles[theme];
+        if (macos) {
+          assert.equal(base.moving.backdrop, "none");
+          assert.equal(base.stationary.backdrop, "none");
+          assert.equal(drag.moving.backdrop, "none");
+          assert.equal(drag.stationary.backdrop, "none");
+        } else {
+          assert.ok(base.moving.backdrop.includes("blur("));
+          assert.ok(base.stationary.backdrop.includes("blur("));
+          assert.ok(drag.moving.backdrop.includes("blur("));
+          assert.ok(drag.stationary.backdrop.includes("blur("));
+        }
+        assert.equal(drag.moving.background, base.moving.background);
+        assert.equal(drag.stationary.background, base.stationary.background);
+        assert.equal(drag.moving.shadow, base.moving.shadow);
+        assert.equal(drag.stationary.shadow, base.stationary.shadow);
+        assert.equal(result.after.styles[theme].moving.backdrop, base.moving.backdrop);
+        assert.equal(result.after.styles[theme].stationary.backdrop, base.stationary.backdrop);
+      }
+      assert.equal(result.after.dragging, null);
       if (macos) {
-        assert.deepEqual(result.hidden.armed, { dragging: "true", marker: null });
+        assert.equal(result.hidden.armed, "true");
         for (const phase of [result.hidden.afterTempHidden, result.hidden.afterHidden]) {
-          assert.equal(phase.marker, null);
-          assert.equal(phase.anyMarker, 0);
           assert.equal(phase.dragging, null);
           assert.equal(phase.transform, result.before.transform);
-          assert.equal(phase.moving, result.before.moving);
-          assert.equal(phase.stationary, result.before.stationary);
           assert.equal(phase.patches, 0, "hidden cancel must not commit coordinates");
+          for (const theme of ["dark", "light"]) {
+            assert.equal(phase.styles[theme].moving.backdrop, "none");
+            assert.equal(phase.styles[theme].moving.background, result.before.styles[theme].moving.background);
+          }
         }
-        assert.deepEqual(result.hidden.afterTempHidden.motion, [], "unlocked edits never touch the cursor stream");
         assert.equal(result.hidden.tempHiddenStrayMove.dragging, null);
         assert.equal(result.hidden.tempHiddenStrayMove.transform, result.before.transform);
         assert.equal(result.hidden.tempHiddenStrayMove.patches, 0);
@@ -861,7 +861,105 @@ test("macOS and Windows edit drags keep full glass without any root marker; macO
   }
 });
 
-test("index.css keeps full glass while dragging and leaves no whole-overlay drag marker or opacity overrides", () => {
+test("Windows live drag keeps blur glass in dark and light themes without any platform marker", async () => {
+  const trace = fixture();
+  await replay({ ...trace, scenarios: [] }, async (page) => {
+    await page.addStyleTag({ content: overlayDragStyle });
+    await settingsEvent(page, { ...unlocked, overlayLocked: true, overlayPositionLocked: false });
+    const result = await page.evaluate((live) => {
+      window.replay([["game-state-updated", JSON.stringify(live)]]);
+      const root = document.getElementById("root").firstElementChild;
+      const html = document.documentElement;
+      const panels = [...document.querySelectorAll(".fixed:is(.glass-panel, .opaque-panel)")];
+      const node = panels[0];
+      const stationary = panels.find((panel) => panel !== node);
+      const cs = (el) => getComputedStyle(el);
+      const fire = (target, type, x, y) =>
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
+      const look = (el) => ({ backdrop: cs(el).backdropFilter, background: cs(el).backgroundColor, shadow: cs(el).boxShadow });
+      const themeStyles = () => {
+        const record = {};
+        for (const theme of ["dark", "light"]) {
+          html.setAttribute("data-overlay-theme", theme);
+          record[theme] = { moving: look(node), stationary: look(stationary) };
+        }
+        html.setAttribute("data-overlay-theme", "dark");
+        return record;
+      };
+      const glassRules = () => {
+        const text = [...document.querySelectorAll("style")].map((el) => el.textContent || "").join(" ");
+        const block = (selector) => {
+          const start = text.indexOf(selector);
+          if (start < 0) return null;
+          return text.slice(start, text.indexOf("}", start) + 1);
+        };
+        return {
+          dark: block(".glass-panel {"),
+          light: block('html[data-overlay-theme="light"] .glass-panel {'),
+        };
+      };
+      const before = { platform: root.getAttribute("data-overlay-platform"), styles: themeStyles(), rules: glassRules() };
+      fire(node, "mousedown", 10, 10);
+      const commits = window.commits;
+      for (let i = 1; i <= 20; i++) fire(window, "mousemove", 10 + i, 10);
+      const during = {
+        platform: root.getAttribute("data-overlay-platform"),
+        dragging: node.dataset.dragging,
+        anyMarker: document.querySelectorAll("[data-overlay-dragging]").length,
+        commits: window.commits - commits,
+        keepingWillChange: cs(node).willChange,
+        zIndex: cs(node).zIndex,
+        styles: themeStyles(),
+      };
+      fire(window, "mouseup", 35, 10);
+      const after = { dragging: node.dataset.dragging ?? null, styles: themeStyles() };
+      return { before, during, after };
+    }, trace.scenarios[0].frames[0]);
+    assert.equal(result.before.platform, null);
+    assert.equal(result.during.platform, null);
+    assert.equal(result.during.dragging, "true");
+    assert.equal(result.during.anyMarker, 0);
+    assert.equal(result.during.commits, 0);
+    assert.ok(result.during.keepingWillChange.includes("transform"));
+    assert.equal(result.during.zIndex, "40");
+    for (const theme of ["dark", "light"]) {
+      const base = result.before.styles[theme];
+      const drag = result.during.styles[theme];
+      assert.ok(base.moving.backdrop.includes("blur("));
+      assert.ok(base.stationary.backdrop.includes("blur("));
+      assert.ok(drag.moving.backdrop.includes("blur("));
+      assert.ok(drag.stationary.backdrop.includes("blur("));
+      assert.equal(drag.moving.background, base.moving.background);
+      assert.equal(drag.stationary.background, base.stationary.background);
+      assert.equal(drag.moving.shadow, base.moving.shadow);
+      assert.equal(drag.stationary.shadow, base.stationary.shadow);
+      assert.equal(result.after.styles[theme].moving.backdrop, base.moving.backdrop);
+    }
+    const weights = { dark: "160", light: "180" };
+    for (const theme of ["dark", "light"]) {
+      const weight = weights[theme];
+      const block = result.before.rules[theme];
+      assert.ok(block, "Windows " + theme + " glass rule must exist");
+      assert.ok(block.includes("-webkit-backdrop-filter: saturate(" + weight + "%) blur(var(--overlay-blur, 14px));"), "Windows -webkit-backdrop-filter kept in " + theme);
+      assert.ok(block.includes("backdrop-filter: saturate(" + weight + "%) blur(var(--overlay-blur, 14px));"), "Windows backdrop-filter kept in " + theme);
+    }
+    assert.equal(result.after.dragging, null);
+  });
+});
+
+test("settings opacity slider keeps 1% steps inside the 35%-95% range", async () => {
+  await replay({ ...fixture(), scenarios: [] }, null, async (page) => {
+    page.setDefaultTimeout(4000);
+    await page.getByRole("button", { name: "系统设置", exact: true }).click();
+    await page.getByText("面板不透明度", { exact: true }).waitFor();
+    const slider = page.locator("label").filter({ hasText: "面板不透明度" }).locator('input[type="range"]');
+    assert.equal(await slider.getAttribute("min"), "0.35");
+    assert.equal(await slider.getAttribute("max"), "0.95");
+    assert.equal(await slider.getAttribute("step"), "0.01");
+  });
+});
+
+test("index.css disables backdrop-filter only on macOS panels while Windows keeps its glass and drag rules stay non-degrading", () => {
   const css = readFileSync("src/index.css", "utf8");
   assert.doesNotMatch(css, /data-overlay-dragging/);
   assert.doesNotMatch(css, /overlay-edit-toolbar/);
@@ -870,20 +968,40 @@ test("index.css keeps full glass while dragging and leaves no whole-overlay drag
     assert.ok(start >= 0, "missing selector: " + selector);
     return css.slice(start, css.indexOf("}", start));
   };
+  const propertyAt = (block, property) => {
+    let from = 0;
+    while (true) {
+      const at = block.indexOf(property + ":", from);
+      if (at < 0) return -1;
+      if (block[at - 1] !== "-") return at;
+      from = at + 1;
+    }
+  };
   const moving = rule('html .fixed:is(.glass-panel, .opaque-panel)[data-dragging="true"]');
   for (const expected of ["will-change: transform", "contain: layout style", "transition: none", "z-index: 40", "cursor: grabbing"]) {
     assert.ok(moving.includes(expected), "moving panel must keep " + expected);
   }
-  assert.ok(!moving.includes("box-shadow"), "moving panel must keep its shadow");
-  assert.ok(!moving.includes("backdrop-filter"), "moving panel must keep its glass");
-  assert.equal(css.includes(".fixed.glass-panel[data-dragging=\"true\"] {"), false, "no drag-time opacity override");
-  assert.equal(css.includes(".fixed.glass-panel[data-dragging=\"true\"]"), false);
+  assert.equal(propertyAt(moving, "box-shadow"), -1);
+  assert.equal(propertyAt(moving, "backdrop-filter"), -1);
+  assert.equal(propertyAt(moving, "-webkit-backdrop-filter"), -1);
+  assert.equal(css.includes('.fixed.glass-panel[data-dragging="true"]'), false, "no drag-time opacity override");
   for (const [selector, weight] of [['.glass-panel {', '160'], ['html[data-overlay-theme="light"] .glass-panel {', '180']]) {
     const glass = rule(selector);
-    const webkit = glass.indexOf('-webkit-backdrop-filter: saturate(' + weight + '%) blur(var(--overlay-blur, 14px));');
-    const standard = glass.indexOf('backdrop-filter: saturate(' + weight + '%) blur(var(--overlay-blur, 14px));');
-    assert.ok(webkit >= 0, 'missing -webkit-backdrop-filter in ' + selector);
-    assert.ok(standard >= 0, 'missing standard backdrop-filter in ' + selector);
-    assert.ok(webkit < standard, '-webkit-backdrop-filter must precede backdrop-filter in ' + selector);
+    const webkit = propertyAt(glass, "-webkit-backdrop-filter");
+    const standard = propertyAt(glass, "backdrop-filter");
+    assert.ok(webkit >= 0, "missing -webkit-backdrop-filter in " + selector);
+    assert.ok(standard >= 0, "missing standard backdrop-filter in " + selector);
+    assert.ok(glass.slice(webkit).startsWith("-webkit-backdrop-filter: saturate(" + weight + "%) blur(var(--overlay-blur, 14px));"), "-webkit value in " + selector);
+    assert.ok(glass.slice(standard).startsWith("backdrop-filter: saturate(" + weight + "%) blur(var(--overlay-blur, 14px));"), "standard value in " + selector);
+    assert.ok(webkit < standard, "-webkit-backdrop-filter must precede backdrop-filter in " + selector);
+    assert.ok(glass.includes("background: rgba("), "glass keeps alpha background in " + selector);
+    assert.ok(glass.includes("box-shadow: 0 "), "glass keeps shadow in " + selector);
   }
+  const lightStart = css.indexOf('html[data-overlay-theme="light"] .glass-panel {');
+  const macStart = css.indexOf('html [data-overlay-platform="macos"] .glass-panel,');
+  assert.ok(lightStart >= 0 && macStart > lightStart, "macOS override must follow both glass rules");
+  const macBlock = css.slice(macStart, css.indexOf("}", macStart));
+  assert.ok(macBlock.includes('html[data-overlay-theme="light"] [data-overlay-platform="macos"] .glass-panel'));
+  assert.ok(macBlock.includes("-webkit-backdrop-filter: none;"));
+  assert.ok(macBlock.includes("backdrop-filter: none;"));
 });

@@ -154,7 +154,7 @@ test("frontend and backend wire platform capability commands and macOS pruning",
   assert.match(settings, /api\.openMacosPrivacySettings/);
   assert.match(settings, /hotkeyAltLabel\(capabilities\)/);
   assert.match(settings, /全局滚轮监听已自动恢复/);
-  assert.match(settings, /api\.openMacosPrivacySettings\(item\.key\)/);
+  assert.match(settings, /api\.openMacosPrivacySettings\("accessibility"\)/);
 
   const matchStats = readFileSync("src/components/MatchStats.tsx", "utf8");
   assert.match(matchStats, /supportsRecording\?: boolean/);

@@ -136,6 +136,7 @@ export const App: React.FC = () => {
   const [cardDb, setCardDb] = useState<CardDbStatus | null>(null);
   const [hearthstoneRunning, setHearthstoneRunning] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState<1 | 2>(1);
+  const [onboardingLog, setOnboardingLog] = useState<"idle" | "saving" | "ready" | "failed">("idle");
   const [syncingOnboardingDb, setSyncingOnboardingDb] = useState(false);
   const [onboardingDbError, setOnboardingDbError] = useState<string | null>(null);
   const [savingRecordingChoice, setSavingRecordingChoice] = useState(false);
@@ -351,6 +352,19 @@ export const App: React.FC = () => {
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
   }, [loadInitialData, refreshDecks, refreshMatches]);
+
+  const applyOnboardingLog = async () => {
+    if (!logConfig || logConfig.configured || onboardingLog === "saving") return;
+    setOnboardingLog("saving");
+    try {
+      const status = await api.applyLogConfig();
+      ++logRequest.current;
+      setLogConfig(status);
+      setOnboardingLog(status.configured ? "ready" : "failed");
+    } catch {
+      setOnboardingLog("failed");
+    }
+  };
 
   const handleOnboardingSyncCardDb = async () => {
     if (syncingOnboardingDb) return;
@@ -727,7 +741,7 @@ export const App: React.FC = () => {
       {/* First-Launch 2-Step Setup Wizard (1. HearthstoneJSON Card DB -> 2. Auto Recording) */}
       {showFirstLaunchWizard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
-          <div className="apple-card w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4">
+          <div className="apple-card max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl p-6 shadow-2xl space-y-4">
             {/* Step Progress Pill */}
             <div className="flex items-center justify-between text-[11px] text-[var(--text-tertiary)]">
               <span className="font-semibold text-[var(--text-secondary)]">首次启动引导</span>
@@ -765,6 +779,28 @@ export const App: React.FC = () => {
                     </p>
                   </div>
                 </div>
+
+                {logConfig && !logConfig.configured ? (
+                  <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-xs">
+                    <p className="text-[var(--text-secondary)]">炉镜需要读取炉石对局日志才能自动记牌。</p>
+                    <button
+                      type="button"
+                      disabled={onboardingLog === "saving"}
+                      className="apple-btn-primary w-full rounded-lg px-3 py-2 disabled:opacity-50"
+                      onClick={() => void applyOnboardingLog()}
+                    >
+                      {onboardingLog === "saving" ? "正在配置…" : "一键开启炉石官方日志（自动备份原配置）"}
+                    </button>
+                    {onboardingLog === "failed" && (
+                      <p role="alert" className="text-rose-600 dark:text-rose-300">日志配置未完成，请重试或稍后在系统设置中配置。</p>
+                    )}
+                  </div>
+                ) : onboardingLog === "ready" && (
+                  <div role="status" className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-200">
+                    <strong>炉石日志已就绪</strong>
+                    <p>若炉石已启动，请重启炉石生效。</p>
+                  </div>
+                )}
 
                 {isCardDbReady ? (
                   <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-700 dark:text-emerald-200">

@@ -394,7 +394,7 @@ test("DraggablePanel bottom-anchors y<0 panels and switches to top coordinates w
   assert.match(src, /const bottomAnchored = pos\.y < 0;/);
   assert.match(src, /bottom: "8px"/);
   assert.match(src, /transformOrigin: bottomAnchored \? "bottom left" : "top left"/);
-  assert.match(src, /origY: bottomAnchored && rect \? rect\.top : pos\.y/);
+  assert.match(src, /y: bottomAnchored \? rect\.top : pos\.y/);
   assert.match(src, /getBoundingClientRect\(\)/);
 });
 
@@ -1293,6 +1293,7 @@ test("LiveCardPanel bottom-anchors at 720p/1080p/1440p in all media states and d
         locked: false,
         positionLocked: false,
         scale: 1,
+        onDragEnd: () => { window.__ends = (window.__ends ?? 0) + 1; },
         onMove: (key, pos) => {
           window.__moves.push([key, pos]);
           setLayout((prev) => ({ ...prev, [key]: pos }));
@@ -1388,17 +1389,22 @@ test("LiveCardPanel bottom-anchors at 720p/1080p/1440p in all media states and d
     const startY = box.y + 10;
     await page.mouse.move(startX, startY);
     await page.mouse.down();
-    await page.mouse.move(startX, startY + 20);
+    await page.mouse.move(startX, startY - 20, { steps: 6 });
+    await page.waitForFunction(() => document.querySelector(".opaque-panel").style.translate !== "");
+    assert.equal(await page.evaluate(() => window.__moves.length), 0);
     const during = await page.locator(".opaque-panel").boundingBox();
     assert.ok(
-      Math.abs(during.y - (box.y + 20)) <= 8,
+      Math.abs(during.y - (box.y - 20)) <= 8,
       `drag start must not jump: before=${box.y}, during=${during.y}`
     );
     await page.mouse.move(startX + 40, startY + 20);
     await page.mouse.up();
     await page.waitForTimeout(30);
     const moves = await page.evaluate(() => window.__moves);
-    assert.ok(moves.length >= 1, "onMove must persist drag coordinates");
+    assert.equal(moves.length, 1);
+    assert.equal(await page.evaluate(() => window.__ends), 1);
+    const final = await page.evaluate(() => window.measurePanel());
+    assert.ok(final.bottom <= final.innerHeight + 0.5, "bottom edge must stay inside");
     const [key, pos] = moves[moves.length - 1];
     assert.equal(key, "liveCard");
     assert.ok(pos.y > 0, "dragged panel leaves bottom-anchored y<0 mode");

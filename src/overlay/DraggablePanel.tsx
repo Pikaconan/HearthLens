@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { GripHorizontal } from "lucide-react";
 import {
   type OverlayPanelKey,
@@ -43,19 +43,9 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
   children,
 }) => {
   const pos = layout[panelKey];
-  const [dragging, setDragging] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const measureObserverRef = useRef<ResizeObserver | null>(null);
-  const dragRef = useRef<{
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    visualWidth: number;
-    visualHeight: number;
-    wasBottomAnchored: boolean;
-  } | null>(null);
   const bottomAnchored = pos.y < 0;
 
   const reportMeasuredSize = (node: HTMLDivElement | null) => {
@@ -111,79 +101,72 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     e.stopPropagation();
 
     cleanupRef.current?.();
-    const rect = panelRef.current?.getBoundingClientRect();
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      // Start from the currently rendered layout coordinate so automatic scaling
-      // and viewport remapping never cause a drag jump.
-      origX: pos.x,
-      // Bottom-anchored panels (y < 0) switch to normal top coordinates from the
-      // current visual top so dragging starts without a jump.
-      origY: bottomAnchored && rect ? rect.top : pos.y,
-      visualWidth: rect?.width ?? 0,
-      visualHeight: rect?.height ?? 0,
-      wasBottomAnchored: bottomAnchored,
+    const node = panelRef.current;
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    const origin = {
+      x: pos.x,
+      y: bottomAnchored ? rect.top : pos.y,
     };
-    let dragActivated = !isLiveDrag;
-    if (dragActivated) {
-      setDragging(true);
-    }
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const cursor = document.body.style.cursor;
+    let moved = false;
+    let frame: number | undefined;
+    let dx = 0;
+    let dy = 0;
+    // Reserve the hotspot before the live-drag threshold. A 30 Hz cursor
+    // sample can otherwise switch back to click-through between down and move.
+    onDragStateChange?.(true);
 
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!dragRef.current) return;
-      const dx = ev.clientX - dragRef.current.startX;
-      const dy = ev.clientY - dragRef.current.startY;
-      if (!dragActivated) {
-        if (Math.hypot(dx, dy) < 3) return;
-        dragActivated = true;
-        setDragging(true);
+    const clamp = (size: DOMRect): PanelPosition => {
+      const maxX = Math.max(0, Math.floor(window.innerWidth - size.width));
+      const maxY = Math.max(0, Math.floor(window.innerHeight - size.height));
+      return {
+        x: Math.max(0, Math.min(maxX, Math.round(origin.x + dx))),
+        y: Math.max(0, Math.min(maxY, Math.round(origin.y + dy))),
+      };
+    };
+    const paint = () => {
+      frame = undefined;
+      const next = clamp(rect);
+      // CSS translation precedes scale, so pointer deltas stay in CSS pixels.
+      // Leave React's left/top/bottom and transform origin intact until commit.
+      node.style.translate = `${next.x - origin.x}px ${next.y - origin.y}px`;
+    };
+    const track = (ev: MouseEvent) => {
+      dx = ev.clientX - startX;
+      dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) >= (isLiveDrag ? 3 : 1)) {
+        moved = true;
+        node.style.willChange = "translate";
+        node.style.zIndex = "40";
         document.body.style.cursor = "grabbing";
-        onDragStateChange?.(true);
       }
-      let liveWidth = dragRef.current.visualWidth;
-      let liveHeight = dragRef.current.visualHeight;
-      const liveNode = panelRef.current;
-      if (
-        liveNode &&
-        typeof window.getComputedStyle === "function" &&
-        window.getComputedStyle(liveNode).position === "fixed"
-      ) {
-        const liveRect = liveNode.getBoundingClientRect();
-        if (liveRect.width > 0 && liveRect.height > 0) {
-          liveWidth = liveRect.width;
-          liveHeight = liveRect.height;
-        }
-      }
-      const canClampReal =
-        !dragRef.current.wasBottomAnchored &&
-        liveWidth > 0 &&
-        liveWidth <= window.innerWidth &&
-        liveHeight > 0 &&
-        liveHeight <= window.innerHeight;
-      const maxX = Math.max(0, window.innerWidth - (canClampReal ? liveWidth : 40));
-      const maxY = Math.max(0, window.innerHeight - (canClampReal ? liveHeight : 32));
-      const nx = Math.min(maxX, Math.max(0, dragRef.current.origX + dx));
-      const ny = Math.min(maxY, Math.max(0, dragRef.current.origY + dy));
-      onMove(panelKey, { x: Math.round(nx), y: Math.round(ny) });
+    };
+    const onMouseMove = (ev: MouseEvent) => {
+      track(ev);
+      if (moved && frame === undefined) frame = window.requestAnimationFrame(paint);
     };
 
-    let ended = false;
-    const finishDrag = () => {
-      if (ended) return;
-      ended = true;
-      dragRef.current = null;
+    const finishDrag = (ev?: Event) => {
+      if (cleanupRef.current !== finishDrag) return;
+      cleanupRef.current = null;
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", finishDrag);
       window.removeEventListener("blur", finishDrag);
-      cleanupRef.current = null;
-      if (dragActivated) {
-        setDragging(false);
-        document.body.style.cursor = "";
-        if (isLiveDrag) {
-          onDragStateChange?.(false);
-          onDragEnd?.();
-        }
+      window.removeEventListener("pagehide", finishDrag);
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      if (ev instanceof MouseEvent) track(ev);
+      node.style.translate = "";
+      node.style.willChange = "";
+      node.style.zIndex = "";
+      document.body.style.cursor = cursor;
+      onDragStateChange?.(false);
+      // Cleanup on unmount or a new lock is cancellation, not a stale save.
+      if (moved && ev && node.isConnected) {
+        onMove(panelKey, clamp(node.getBoundingClientRect()));
+        onDragEnd?.();
       }
     };
 
@@ -191,6 +174,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", finishDrag);
     window.addEventListener("blur", finishDrag);
+    window.addEventListener("pagehide", finishDrag);
   };
 
   const liveDragEnabled = locked && !positionLocked;
@@ -225,11 +209,7 @@ export const DraggablePanel: React.FC<DraggablePanelProps> = ({
       className={`fixed rounded-2xl ${opaque ? "opaque-panel" : "glass-panel"} text-slate-100 transition-shadow ${
         !locked
           ? "ring-2 ring-[#2997ff]/70 cursor-move"
-          : dragging
-            ? "ring-2 ring-sky-400/80 shadow-2xl z-40 cursor-grabbing select-none"
-            : liveDragEnabled
-              ? "cursor-default select-none"
-              : ""
+          : liveDragEnabled ? "cursor-default select-none" : ""
       }`}
     >
       {!locked && (

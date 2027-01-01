@@ -654,10 +654,7 @@ export const OverlayApp: React.FC = () => {
       }),
       events.onCursorPos((cursor) => {
         lastCursorPosRef.current = cursor;
-        if (activeDragRef.current) {
-          setHovered(null);
-          return;
-        }
+        if (activeDragRef.current) return;
         if (!cursor.inside) {
           setHovered(null);
           syncInteractiveHotspot();
@@ -1213,9 +1210,10 @@ export const OverlayApp: React.FC = () => {
       setPinnedHoveredCandidate(null);
     }
   }, [showGameplayPanels, state?.inGame]);
-  const handleLiveDragEnd = useCallback(() => {
-    void flushLayout().catch(() => {});
-  }, [flushLayout]);
+  const handleDragEnd = useCallback(() => {
+    // Edit mode batches adjacent drops and flushes on Esc. Live drops save now.
+    if (locked) void flushLayout().catch(() => {});
+  }, [locked, flushLayout]);
   const controls = {
     layout,
     locked,
@@ -1224,7 +1222,7 @@ export const OverlayApp: React.FC = () => {
     viewportHeight: viewport.height,
     onPanelMeasure: handlePanelMeasure,
     onMove: handlePanelMove,
-    onDragEnd: handleLiveDragEnd,
+    onDragEnd: handleDragEnd,
     onDragStateChange: handleDragStateChange,
     registerInteractiveTarget,
   };

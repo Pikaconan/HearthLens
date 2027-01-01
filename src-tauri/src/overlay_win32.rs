@@ -1394,6 +1394,9 @@ pub fn is_own_process_frontmost() -> bool {
 #[path = "overlay_macos.rs"]
 mod macos;
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::configure_macos_input;
+
 pub fn configure_overlay_window(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     if let Err(err) = macos::setup(window) {
@@ -1406,14 +1409,30 @@ pub fn configure_overlay_window(window: &tauri::WebviewWindow) {
 pub fn show_overlay(window: &tauri::WebviewWindow, locked: bool) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        window.set_focusable(!locked)?;
-        macos::order_overlay_front_macos(window)
+        macos::order_overlay_front_macos(window, locked)
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = locked;
         window.show()
     }
+}
+
+pub fn overlay_visible(window: &tauri::WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        macos::visible()
+    }
+    #[cfg(not(target_os = "macos"))]
+    window.is_visible().unwrap_or(false)
+}
+
+pub fn set_overlay_passthrough(window: &tauri::WebviewWindow, ignore: bool) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_passthrough(window, ignore);
+    #[cfg(not(target_os = "macos"))]
+    window.set_ignore_cursor_events(ignore)
 }
 
 pub fn hide_overlay(window: &tauri::WebviewWindow) -> tauri::Result<()> {

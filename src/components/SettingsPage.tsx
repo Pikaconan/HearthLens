@@ -542,7 +542,7 @@ export const SettingsPage: React.FC<Props> = ({
               <div>
                 <div className="text-sm font-semibold text-[var(--text-primary)]">macOS 系统权限状态</div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  用于全局快捷键、穿透浮窗滚轮与窗口识别；核心记牌功能无需额外授权即可使用
+                  未授权不影响核心记牌、浮窗置顶与 Ctrl+Shift+H 快捷键。
                 </div>
               </div>
             </div>
@@ -557,59 +557,43 @@ export const SettingsPage: React.FC<Props> = ({
             </button>
           </div>
           <div className="p-5 space-y-3">
-            {[
-              {
-                key: "accessibility" as const,
-                title: "辅助功能（Accessibility）",
-                granted: capabilities.macosAccessibilityGranted,
-                impact: "用于监听全局鼠标滚轮与识别窗口前台状态；未授权时浮窗滚轮穿透将不可用。",
-              },
-              {
-                key: "screen_recording" as const,
-                title: "屏幕录制（Screen Recording）",
-                granted: capabilities.macosScreenRecordingGranted,
-                impact: "用于枚举《炉石传说》游戏窗口并跟随其位置；未授权时可能无法自动对齐窗口。",
-              },
-            ].map((item) => (
-              <div
-                key={item.key}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-3"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                    {item.granted ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    ) : (
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                    )}
-                    <span>{item.title}</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                        item.granted
-                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                      }`}
-                    >
-                      {item.granted ? "已授权" : "未授权"}
-                    </span>
-                  </div>
-                  <div className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                    {item.impact}
-                  </div>
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-3"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                  {capabilities.macosAccessibilityGranted ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  )}
+                  <span>辅助功能权限（可选）</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      capabilities.macosAccessibilityGranted
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    {capabilities.macosAccessibilityGranted ? "已授权" : "未授权"}
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void api.openMacosPrivacySettings(item.key).catch((err) => setMsg(String(err)))
-                  }
-                  className="apple-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
-                >
-                  打开系统设置
-                </button>
+                <div className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  仅用于锁定穿透状态下使用滚轮滚动长牌库。
+                </div>
               </div>
-            ))}
+              <button
+                type="button"
+                onClick={() =>
+                  void api.openMacosPrivacySettings("accessibility").catch((err) => setMsg(String(err)))
+                }
+                className="apple-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+              >
+                打开系统设置
+              </button>
+            </div>
             <p className="text-[11px] leading-relaxed text-[var(--text-tertiary)]">
-              授权后请返回本页点击「刷新状态」。macOS 版当前不包含自动录屏、帧率监测、自动抓帧排名徽章与战网账号切换。
+              授权后请返回本页点击「刷新状态」。
             </p>
           </div>
         </section>

@@ -432,3 +432,63 @@ test("settings rechecks Power.log on entry and ignores a late prior visit", asyn
     assert.equal(await page.evaluate(() => window.logReads), 2);
   });
 });
+
+test("first launch offers log setup only if missing and confirms a successful write", async () => {
+  for (const logReady of [false, true]) {
+    await replay({ ...fixture(), scenarios: [], macos: true, firstRun: true, logReady }, null, async (page) => {
+      page.setDefaultTimeout(3500);
+      await page.getByText("首次启动引导", { exact: true }).waitFor();
+      const button = page.getByRole("button", { name: "一键开启炉石官方日志（自动备份原配置）" });
+      if (!logReady) {
+        await button.click();
+        await page.getByText("若炉石已启动，请重启炉石生效。").waitFor();
+      }
+      assert.equal(await button.count(), 0);
+      assert.equal(await page.getByText("炉石日志已就绪").count(), logReady ? 0 : 1);
+      assert.equal(await page.evaluate(() => window.logApplies ?? 0), logReady ? 0 : 1);
+    });
+  }
+});
+
+test("macOS settings explain optional scroll access without a screen recording prompt", async () => {
+  await replay({ ...fixture(), scenarios: [], macos: true }, null, async (page) => {
+    page.setDefaultTimeout(3500);
+    await page.getByRole("button", { name: "系统设置", exact: true }).click();
+    const card = page.locator("section").filter({ hasText: "macOS 系统权限状态" });
+    await card.getByText("辅助功能权限（可选）").waitFor();
+    assert.match(await card.innerText(), /未授权不影响核心记牌、浮窗置顶与 Ctrl\+Shift\+H/);
+    assert.match(await card.innerText(), /锁定穿透状态下使用滚轮滚动长牌库/);
+    assert.doesNotMatch(await card.innerText(), /屏幕录制|Screen Recording/);
+    assert.equal(await card.getByRole("button", { name: "打开系统设置" }).count(), 1);
+  });
+});
+
+test("live drag coalesces input, guards click-through and commits the final clamped point once", async () => {
+  const trace = fixture();
+  await replay({ ...trace, scenarios: [] }, async (page) => {
+    await page.addStyleTag({ content: ".fixed {position:fixed} .glass-panel {width:160px;height:80px}" });
+    await settingsEvent(page, { ...unlocked, overlayLocked: true, overlayPositionLocked: false });
+    const result = await page.evaluate((live) => {
+      window.replay([["game-state-updated", JSON.stringify(live)]]);
+      const node = document.querySelector(".fixed.glass-panel");
+      const fire = (target, type, clientX, clientY) =>
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, clientY }));
+      const outside = () => window.replay([["overlay-cursor-pos", JSON.stringify({inside:false,x:0,y:0})]]);
+      window.interactive.length = 0;
+      fire(node, "mousedown", 10, 10);
+      outside();
+      const before = window.commits;
+      for (let i = 1; i <= 80; i++) fire(window, "mousemove", 10+i, 10+i);
+      outside();
+      const mid = { events: [...window.interactive], writes: window.layoutPatches.length, commits: window.commits-before };
+      fire(window, "mouseup", -1000, 5000);
+      const bounds = node.getBoundingClientRect();
+      return { mid, maxY: Math.floor(innerHeight - bounds.height) };
+    }, trace.scenarios[0].frames[0]);
+    assert.deepEqual(result.mid, {events:[true], writes:0, commits:0});
+    await page.waitForFunction(() => window.layoutPatches.length > 0, null, {timeout:3000});
+    const patches = await page.evaluate(() => window.layoutPatches);
+    assert.equal(patches.length, 1);
+    assert.ok(Object.values(patches[0].layout).some(p => p?.x === 0 && p?.y === result.maxY));
+  });
+});

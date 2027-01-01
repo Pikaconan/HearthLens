@@ -1,5 +1,5 @@
 use crate::models::AppSettings;
-use crate::AppState;
+use crate::{overlay_win32, AppState};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Serializes settings/hotkey updates without holding the `settings` mutex while
@@ -327,7 +327,7 @@ pub(crate) async fn patch_settings(
     }
     if lock_changed {
         if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = overlay.set_ignore_cursor_events(merged.overlay_locked);
+            let _ = overlay_win32::set_overlay_passthrough(&overlay, merged.overlay_locked);
         }
     }
     let _ = app.emit("overlay-settings-updated", &merged);
@@ -467,7 +467,7 @@ pub(crate) async fn save_settings(
     crate::seed_stream_overlay_snapshot(&state).await;
     apply_main_window_theme(&app, &merged.theme_mode);
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_ignore_cursor_events(merged.overlay_locked);
+        let _ = overlay_win32::set_overlay_passthrough(&overlay, merged.overlay_locked);
     }
     let _ = app.emit("overlay-settings-updated", &merged);
     Ok(merged)

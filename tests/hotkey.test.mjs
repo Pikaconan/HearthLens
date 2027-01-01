@@ -148,7 +148,7 @@ test("hotkey settings UI, commands, state machine and event wiring are present",
   assert.match(gameBg, /is_create_game[\s\S]{0,160}set_overlay_temp_hidden/);
   const lib = readFileSync("src-tauri/src/lib.rs", "utf8");
   assert.match(lib, /overlay_locked = true/);
-  assert.match(lib, /set_ignore_cursor_events\(true\)/);
+  assert.match(lib, /set_overlay_passthrough\(&overlay, true\)/);
   assert.match(lib, /overlay-temp-hidden-changed/);
   assert.match(lib, /ensure_overlay_unlock_allowed/);
   const overlayCommands = readFileSync("src-tauri/src/commands/overlay.rs", "utf8");

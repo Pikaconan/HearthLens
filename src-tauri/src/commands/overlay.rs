@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[tauri::command]
 pub(crate) async fn get_overlay_visible(app: AppHandle) -> Result<bool, String> {
     if let Some(overlay) = app.get_webview_window("overlay") {
-        return Ok(overlay.is_visible().unwrap_or(false));
+        return Ok(overlay_win32::overlay_visible(&overlay));
     }
     Ok(false)
 }
@@ -42,11 +42,11 @@ pub(crate) async fn set_overlay_visible(
                 overlay_win32::apply_overlay_rect(&overlay, &r);
             }
             if state.overlay_temp_hidden.load(Ordering::SeqCst) {
-                let _ = overlay.set_ignore_cursor_events(true);
+                let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
                 return Err("浮窗已临时隐藏，请先恢复显示后再显示浮窗".into());
             }
             let locked = state.settings.lock().unwrap().overlay_locked;
-            let _ = overlay.set_ignore_cursor_events(locked);
+            let _ = overlay_win32::set_overlay_passthrough(&overlay, locked);
             overlay_win32::show_overlay(&overlay, locked).map_err(|e| e.to_string())?;
         } else {
             overlay_win32::hide_overlay(&overlay).map_err(|e| e.to_string())?;
@@ -127,14 +127,14 @@ pub(crate) async fn set_overlay_locked(
                 })
         };
         if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = overlay.set_ignore_cursor_events(true);
+            let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
             let _ = overlay_win32::hide_overlay(&overlay);
         }
         let _ = app.emit("overlay-settings-updated", &relocked);
         return Err("浮窗已临时隐藏，请先恢复显示后再解锁布局".into());
     }
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_ignore_cursor_events(locked);
+        let _ = overlay_win32::set_overlay_passthrough(&overlay, locked);
         if !locked {
             if let Some(rect) = target_rect {
                 if !rect.is_minimized && rect.width > 0 && rect.height > 0 {
@@ -146,8 +146,6 @@ pub(crate) async fn set_overlay_locked(
             let _ = overlay.set_focus();
             let _ = app.emit("overlay-visibility-changed", true);
         } else {
-            #[cfg(target_os = "macos")]
-            let _ = overlay.set_focusable(false);
             // When locking back to click-through, return input focus to Hearthstone cleanly
             let _ = overlay_win32::focus_hearthstone_window();
         }
@@ -164,7 +162,7 @@ pub(crate) async fn set_overlay_interactive(
 ) -> Result<(), String> {
     if state.overlay_temp_hidden.load(Ordering::SeqCst) {
         if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = overlay.set_ignore_cursor_events(true);
+            let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
         }
         return Ok(());
     }
@@ -173,7 +171,7 @@ pub(crate) async fn set_overlay_interactive(
         return Ok(());
     }
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_ignore_cursor_events(!interactive);
+        let _ = overlay_win32::set_overlay_passthrough(&overlay, !interactive);
         if !interactive {
             #[cfg(target_os = "windows")]
             if let Ok(hwnd) = overlay.hwnd() {

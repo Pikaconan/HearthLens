@@ -1,15 +1,32 @@
-//! AppKit owns the nonactivating Space host. The original TaoWindow stays
-//! intact (including its Rust ivars, delegate, sendEvent: and WKWebView).
+//! Only the nonactivating panel receives mouse events. Tao retains its original
+//! window, delegate and content container for geometry and lifecycle calls.
 use super::WindowRect;
 use crate::app_log;
 use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSPanel, NSPopUpMenuWindowLevel, NSScreen, NSWindow,
-    NSWindowCollectionBehavior as Behavior, NSWindowOrderingMode, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSPanel, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow,
+    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::cell::OnceCell;
-use tauri::WebviewWindow;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{utils::config::WindowConfig, WebviewWindow};
+
+// WKWebView must receive the first press without activating the desktop.
+pub(crate) fn configure_macos_input(windows: &mut [WindowConfig]) {
+    if let Some(overlay) = windows.iter_mut().find(|w| w.label == "overlay") {
+        overlay.accept_first_mouse = true;
+        overlay.focus = false;
+        overlay.focusable = false;
+    }
+}
+
+// Background cursor polling must follow the panel, not the hidden TaoWindow.
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn visible() -> bool {
+    VISIBLE.load(Ordering::Acquire)
+}
 
 thread_local! {
     // One overlay per application. Access is confined to AppKit's main thread.
@@ -40,6 +57,8 @@ fn new_panel(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSPanel> {
     );
     // Lifetime is managed by Retained, not by close.
     unsafe { panel.setReleasedWhenClosed(false) };
+    panel.setMovable(false);
+    panel.setMovableByWindowBackground(false);
     panel.setFloatingPanel(true);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setOpaque(false);
@@ -75,17 +94,47 @@ fn on_main(
 }
 
 pub(super) fn setup(overlay: &WebviewWindow) -> tauri::Result<()> {
-    on_main(overlay, |window, panel, _| {
-        let obj: &AnyObject = window.as_ref();
-        app_log::info(
-            "overlay",
-            format!(
-                "class={} host=NSPanel style={:#x}",
-                obj.class().name().to_string_lossy(),
-                panel.styleMask().bits()
-            ),
-        );
-        configure_ns_window(window);
+    overlay.set_focusable(false)?;
+    overlay.with_webview(|webview| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        // Tauri supplies both borrowed AppKit objects inside its main-thread
+        // callback. Move only the WKWebView, never replace Tao's class or
+        // remove its root view (Tao uses contentView().unwrap()).
+        let (Some(window), Some(view)) = (unsafe {
+            (
+                webview.ns_window().cast::<NSWindow>().as_ref(),
+                webview.inner().cast::<NSView>().as_ref(),
+            )
+        }) else {
+            app_log::error("overlay", "Missing AppKit window or WKWebView");
+            return;
+        };
+        window.setIgnoresMouseEvents(true);
+        window.orderOut(None);
+        HOST.with(|host| {
+            let panel = host.get_or_init(|| new_panel(mtm, window.frame()));
+            panel.setContentView(Some(view));
+            let obj: &AnyObject = window.as_ref();
+            app_log::info(
+                "overlay",
+                format!(
+                    "class={} host=NSPanel style={:#x} webview_attached={} tao_visible={}",
+                    obj.class().name().to_string_lossy(),
+                    panel.styleMask().bits(),
+                    view.window()
+                        .is_some_and(|w| w.windowNumber() == panel.windowNumber()),
+                    window.isVisible()
+                ),
+            );
+        });
+    })
+}
+
+pub(super) fn set_passthrough(overlay: &WebviewWindow, ignore: bool) -> tauri::Result<()> {
+    on_main(overlay, move |_, panel, _| {
+        panel.setIgnoresMouseEvents(ignore);
     })
 }
 
@@ -115,53 +164,61 @@ pub(super) fn place(overlay: &WebviewWindow, rect: WindowRect) -> tauri::Result<
     })
 }
 
-pub(super) fn order_overlay_front_macos(overlay: &WebviewWindow) -> tauri::Result<()> {
-    on_main(overlay, |window, panel, _| {
+pub(super) fn order_overlay_front_macos(
+    overlay: &WebviewWindow,
+    locked: bool,
+) -> tauri::Result<()> {
+    on_main(overlay, move |_, panel, _| {
         configure_ns_window(panel);
-        configure_ns_window(window);
-        // Establish the host on the active Space before attaching a hidden
-        // TaoWindow, which may still belong to the desktop on first show.
+        panel.setIgnoresMouseEvents(locked);
         panel.orderFrontRegardless();
-        window.orderFrontRegardless();
-        if window.parentWindow().is_none() {
-            // The panel is a distinct, app-owned top-level window. The child
-            // continues to receive normal Tao input and resize notifications.
-            unsafe { panel.addChildWindow_ordered(window, NSWindowOrderingMode::Above) };
-        }
-        // Tao show() calls makeKeyAndOrderFront:. Order both directly instead
-        // so an automatic show never activates HearthLens over the game.
-        window.orderFrontRegardless();
+        VISIBLE.store(panel.isVisible(), Ordering::Release);
         app_log::info(
             "overlay",
             format!(
-                "ordered id={} host={} level={} frame={:?} active_space={} visible={}",
-                window.windowNumber(),
+                "ordered panel={} level={} frame={:?} active_space={} visible={} passthrough={}",
                 panel.windowNumber(),
-                window.level(),
-                window.frame(),
-                window.isOnActiveSpace(),
-                window.isVisible()
+                panel.level(),
+                panel.frame(),
+                panel.isOnActiveSpace(),
+                panel.isVisible(),
+                panel.ignoresMouseEvents()
             ),
         );
     })
 }
 
 pub(super) fn hide(overlay: &WebviewWindow) -> tauri::Result<()> {
-    on_main(overlay, |window, panel, _| {
-        if window
-            .parentWindow()
-            .is_some_and(|p| std::ptr::eq(&*p, &**panel))
-        {
-            panel.removeChildWindow(window);
-        }
-        window.orderOut(None);
+    on_main(overlay, |_, panel, _| {
+        panel.setIgnoresMouseEvents(true);
         panel.orderOut(None);
+        VISIBLE.store(false, Ordering::Release);
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_overlay_accepts_first_mouse_without_taking_focus() {
+        let mut windows = [
+            WindowConfig {
+                label: "main".into(),
+                focus: true,
+                focusable: true,
+                accept_first_mouse: false,
+                ..Default::default()
+            },
+            WindowConfig {
+                label: "overlay".into(),
+                ..Default::default()
+            },
+        ];
+        configure_macos_input(&mut windows);
+        assert!(windows[0].focus && windows[0].focusable && !windows[0].accept_first_mouse);
+        assert!(!windows[1].focus && !windows[1].focusable && windows[1].accept_first_mouse);
+    }
 
     #[test]
     fn quartz_to_appkit_preserves_fullscreen_menu_inset_and_secondary_origins() {

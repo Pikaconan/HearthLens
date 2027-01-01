@@ -238,6 +238,22 @@ mod tests {
     }
 
     #[test]
+    fn first_launch_creates_logging_without_a_spurious_backup() {
+        let dir = std::env::temp_dir().join(format!("hearthlens-first-{}", uuid::Uuid::new_v4()));
+        let cfg = dir.join("log.config");
+        ensure_log_config_at(&cfg).unwrap();
+        let content = fs::read_to_string(&cfg).unwrap();
+        let sections = parse_ini(&content);
+        for &section in REQUIRED_SECTIONS {
+            assert_eq!(sections[section]["FilePrinting"], "true");
+            assert_eq!(sections[section]["LogLevel"], "1");
+        }
+        assert_eq!(sections["Power"]["Verbose"], "true");
+        assert!(!cfg.with_extension("config.hearthlens.bak").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn test_ensure_log_config_at_refuses_invalid_utf8_and_preserves_custom_sections() {
         let dir = std::env::temp_dir().join(format!("hearthlens-logcfg-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();

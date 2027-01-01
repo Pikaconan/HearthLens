@@ -137,7 +137,7 @@ pub(crate) fn set_overlay_temp_hidden(app: &AppHandle, state: &AppState, hidden:
         if !was_hidden {
             if let Some(overlay) = app.get_webview_window("overlay") {
                 state.overlay_temp_hidden_prev_visible.store(
-                    overlay.is_visible().unwrap_or(false),
+                    overlay_win32::overlay_visible(&overlay),
                     Ordering::SeqCst,
                 );
             }
@@ -167,7 +167,7 @@ pub(crate) fn set_overlay_temp_hidden(app: &AppHandle, state: &AppState, hidden:
             let _ = app.emit("overlay-settings-updated", &updated);
         }
         if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = overlay.set_ignore_cursor_events(true);
+            let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
             let _ = overlay_win32::hide_overlay(&overlay);
         }
         let _ = app.emit("overlay-visibility-changed", false);
@@ -178,7 +178,7 @@ pub(crate) fn set_overlay_temp_hidden(app: &AppHandle, state: &AppState, hidden:
             .swap(false, Ordering::SeqCst);
         let auto_follow = state.settings.lock().unwrap().auto_follow_hearthstone;
         if let Some(overlay) = app.get_webview_window("overlay") {
-            let _ = overlay.set_ignore_cursor_events(true);
+            let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
             if !auto_follow
                 && prev_visible
                 && overlay_win32::find_hearthstone_hwnd_and_pid().is_some()
@@ -643,7 +643,16 @@ pub fn run() {
             commands::stream_overlay::import_stream_media_file,
             commands::stream_overlay::clear_stream_media_file,
         ])
-        .build(tauri::generate_context!())
+        .build({
+            let context = tauri::generate_context!();
+            #[cfg(target_os = "macos")]
+            let context = {
+                let mut context = context;
+                overlay_win32::configure_macos_input(&mut context.config_mut().app.windows);
+                context
+            };
+            context
+        })
         .expect("error while building HearthLens Tauri application");
 
     app.run(|app_handle, event| {

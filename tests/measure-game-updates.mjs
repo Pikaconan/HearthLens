@@ -47,7 +47,7 @@ export async function replay(trace, verifyOverlay, verifyMain) {
         ? route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' })
         : route.abort());
       await page.goto("https://fixture.invalid/");
-      await page.evaluate(({ label, decks, initial, summary, mulligan, deferRead }) => {
+      await page.evaluate(({ label, decks, initial, summary, mulligan, deferRead, firstRun, logReady, macos }) => {
         window.label = label;
         window.commits = 0;
         const listeners = {};
@@ -59,11 +59,12 @@ export async function replay(trace, verifyOverlay, verifyMain) {
         window.mulliganQueries = [];
         window.gameListeners = [];
         const results = {
-          get_settings: { revision: 0, recordingPrompted: true, themeMode: "light", overlayLocked: true, overlayPositionLocked: true },
+          get_settings: { revision: 0, recordingPrompted: !firstRun, themeMode: "light", overlayLocked: true, overlayPositionLocked: true },
           list_decks: decks, get_game_state: initial, get_game_summary: summary,
           list_matches: [], resolve_deck_cards: initial.playerDeck, list_deck_mulligan_guides: [],
           list_recordings_with_match: [],
-          get_log_config_status: { configured: true, missingSections: [] }, get_card_db_status: { source: "local-cache" },
+          get_platform_capabilities: macos ? { os: "macos" } : null,
+          get_log_config_status: { configured: logReady ?? true, missingSections: [] }, get_card_db_status: { source: "local-cache", cardCount: 42, locale: "zhCN" },
           get_match_stats: { totalGames: 0, byDeck: [], byOpponentClass: [], byFormat: [] }, get_recorder_status: { recording: false },
           get_fps_metrics: { monitoring: false }, lookup_mulligan_guide: mulligan ?? {},
         };
@@ -71,6 +72,10 @@ export async function replay(trace, verifyOverlay, verifyMain) {
         window.__TAURI_INTERNALS__ = {
           transformCallback: (fn) => fn,
           invoke: async (command, args) => {
+            if (command === "apply_log_config") {
+              window.logApplies = (window.logApplies ?? 0) + 1;
+              return { configured: true, missingSections: [] };
+            }
             if (command === "lookup_mulligan_guide") window.mulliganQueries.push(args);
             if (command === "get_settings" && window.deferRead) {
               const initialPrefs = results.get_settings;
@@ -116,7 +121,7 @@ export async function replay(trace, verifyOverlay, verifyMain) {
           return { commits: window.commits - start, bytes };
         };
       }, {
-        label, initial: trace.initial, summary: trace.summary, deferRead: trace.deferRead,
+        label, initial: trace.initial, summary: trace.summary, deferRead: trace.deferRead, firstRun: trace.firstRun, logReady: trace.logReady, macos: trace.macos,
         decks: [trace.deck, ...(trace.otherDecks ?? [])], mulligan: trace.mulligan,
       });
       await page.addScriptTag({ content: bundle.outputFiles[0].text });

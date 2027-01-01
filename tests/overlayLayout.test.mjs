@@ -308,9 +308,10 @@ test("OverlayApp reacts to resize, maps/clamps layout, persists reference viewpo
   assert.equal(src.includes("saveOverlayLayoutReference"), false);
   const drag = readFileSync("src/overlay/DraggablePanel.tsx", "utf8");
   assert.match(drag, /OverlayPanelKey/);
-  assert.match(drag, /origX: pos\.x/);
+  assert.match(drag, /x: pos\.x/);
   assert.match(drag, /ResizeObserver/);
-  assert.match(drag, /canClampReal/);
+  assert.match(drag, /window\.requestAnimationFrame\(paint\)/);
+  assert.match(drag, /window\.cancelAnimationFrame\(frame\)/);
   const types = readFileSync("src/types/tracker.ts", "utf8");
   assert.match(types, /export type OverlayPanelKey = Exclude<keyof OverlayLayout, "referenceWidth" \| "referenceHeight">/);
   assert.match(types, /referenceWidth\?: number \| null/);

@@ -43,8 +43,8 @@ pub(super) fn spawn(app_win: AppHandle) {
             if let Some(overlay) = app_win.get_webview_window("overlay") {
                 if temp_hidden {
                     while wheel_rx.try_recv().is_ok() {}
-                    let _ = overlay.set_ignore_cursor_events(true);
-                    if overlay.is_visible().unwrap_or(false) {
+                    let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
+                    if overlay_win32::overlay_visible(&overlay) {
                         let _ = overlay_win32::hide_overlay(&overlay);
                         let _ = app_win.emit("overlay-visibility-changed", false);
                     }
@@ -57,7 +57,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                 was_temp_hidden = false;
                 // Drain pass-through global mouse wheel events and forward relative logical coordinates to overlay
                 while let Ok((wx, wy, delta)) = wheel_rx.try_recv() {
-                    if locked && overlay.is_visible().unwrap_or(false) {
+                    if locked && overlay_win32::overlay_visible(&overlay) {
                         if let (Ok(pos), Ok(size), Ok(scale)) = (
                             overlay.outer_position(),
                             overlay.outer_size(),
@@ -125,7 +125,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                             }
                             s.clone()
                         };
-                        let _ = overlay.set_ignore_cursor_events(true);
+                        let _ = overlay_win32::set_overlay_passthrough(&overlay, true);
                         let _ = overlay_win32::hide_overlay(&overlay);
                         last_auto_visible = Some(false);
                         let _ = app_win.emit("overlay-settings-updated", &relocked);
@@ -178,7 +178,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                                     objc2_app_kit::NSPopUpMenuWindowLevel,
                                 ));
                                 if allow_show {
-                                    let _ = overlay.set_ignore_cursor_events(locked);
+                                    let _ = overlay_win32::set_overlay_passthrough(&overlay, locked);
                                     let _ = overlay_win32::show_overlay(&overlay, locked);
                                 } else {
                                     let _ = overlay_win32::hide_overlay(&overlay);
@@ -203,7 +203,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                 }
 
                 // Forward cursor coordinates at ~30Hz when overlay is visible & click-through locked
-                if locked && overlay.is_visible().unwrap_or(false) {
+                if locked && overlay_win32::overlay_visible(&overlay) {
                     if let (Some((cx, cy)), Ok(pos), Ok(size), Ok(scale)) = (
                         overlay_win32::get_cursor_pos(),
                         overlay.outer_position(),

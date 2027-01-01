@@ -773,6 +773,17 @@ export interface OverlayHotkeyStatus {
   error?: string | null;
 }
 
+/** Runtime desktop capabilities reported by the Rust `get_platform_capabilities` command. */
+export interface PlatformCapabilities {
+  os: "windows" | "macos" | "linux";
+  supportsRecording: boolean;
+  supportsFpsMonitor: boolean;
+  supportsStreamRankAutoCapture: boolean;
+  supportsBnetAccountSwitch: boolean;
+  macosAccessibilityGranted: boolean;
+  macosScreenRecordingGranted: boolean;
+}
+
 export interface AiAdvisorConnectionResult {
   ok: boolean;
   latencyMs: number;

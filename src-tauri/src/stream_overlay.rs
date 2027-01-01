@@ -307,6 +307,16 @@ pub fn normalize_stream_overlay_config(mut cfg: StreamOverlayConfig) -> StreamOv
     cfg
 }
 
+/// Runtime rank-mode fallback: platforms without window capture (macOS) always
+/// run in manual mode so no capture thread or error loop can start.
+pub fn effective_rank_mode_for_platform(rank_mode: &str, auto_capture_supported: bool) -> String {
+    if auto_capture_supported {
+        rank_mode.to_string()
+    } else {
+        "manual".to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamOverlayState {
@@ -716,6 +726,8 @@ impl StreamOverlayManager {
     }
 
     pub fn sync_capture(&self, want: bool) {
+        // Platforms without window-capture support never spawn a capture thread.
+        let want = want && crate::platform::supports_stream_rank_auto_capture();
         let mut slot = self.capture_stop.lock().unwrap();
         if want {
             if slot.is_some() {
@@ -781,7 +793,13 @@ impl StreamOverlayManager {
     }
 
     pub fn apply_settings(&self, enabled: bool, config: &StreamOverlayConfig) {
-        let normalized = normalize_stream_overlay_config(config.clone());
+        let mut normalized = normalize_stream_overlay_config(config.clone());
+        // On platforms without GDI/window capture (macOS) the runtime safely
+        // falls back to manual rank mode instead of logging capture errors.
+        normalized.rank_mode = effective_rank_mode_for_platform(
+            &normalized.rank_mode,
+            crate::platform::supports_stream_rank_auto_capture(),
+        );
         let was_enabled = self.inner.enabled.load(Ordering::Relaxed);
         let (config_changed, was_mock) = {
             let mut live = self.inner.live.lock().unwrap();
@@ -922,7 +940,11 @@ impl StreamOverlayManager {
             live.config.clone()
         };
         if self.is_enabled() {
-            self.sync_capture(config.rank_mode == "auto_capture" && !enabled);
+            self.sync_capture(
+                config.rank_mode == "auto_capture"
+                    && !enabled
+                    && crate::platform::supports_stream_rank_auto_capture(),
+            );
         }
         self.inner.emit_state();
         self.inner.build_state()
@@ -1192,6 +1214,7 @@ pub fn compute_rank_capture_region(
 /// Out-of-bounds coordinates are filled naturally by clamping to the nearest
 /// edge pixel. The non-black check only counts in-bounds pixels so replicated
 /// edge fill cannot make an empty/black frame look valid.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn extract_rank_region_from_bgra(
     bgra: &[u8],
     buffer_width: usize,
@@ -1921,13 +1944,52 @@ fn pick_media_file_dialog(kind: StreamMediaKind) -> Result<Option<String>, Strin
     Ok(Some(String::from_utf16_lossy(&file_buffer[..len])))
 }
 
+/// macOS native file picker via AppleScript `choose file` (no shell, fixed
+/// script, only a whitelisted kind token is passed as argv).
+#[cfg(target_os = "macos")]
+fn pick_media_file_dialog(kind: StreamMediaKind) -> Result<Option<String>, String> {
+    let kind_arg = match kind {
+        StreamMediaKind::Video => "video",
+        StreamMediaKind::Image => "image",
+    };
+    let script = r#"on run argv
+set theKind to item 1 of argv
+if theKind is "video" then
+  set pickedFile to choose file with prompt "选择本地视频文件"
+else
+  set pickedFile to choose file with prompt "选择虚拟形象图片/动图" of type {"public.image"}
+end if
+return POSIX path of pickedFile
+end run"#;
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .arg(kind_arg)
+        .output()
+        .map_err(|err| format!("无法打开 macOS 文件选择框：{err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // AppleScript returns -128 when the user cancels the dialog.
+        if stderr.contains("-128") || stderr.to_ascii_lowercase().contains("user canceled") {
+            return Ok(None);
+        }
+        return Err(format!("macOS 文件选择框未能正常完成：{}", stderr.trim()));
+    }
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if selected.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(selected))
+    }
+}
+
 /// Show the native picker and import the selected file into the cache directory.
 pub(crate) fn pick_and_import_stream_media(
     kind_raw: &str,
     cache_dir: &std::path::Path,
 ) -> Result<Option<String>, String> {
     let kind = StreamMediaKind::parse(kind_raw)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let Some(selected) = pick_media_file_dialog(kind)? else {
             return Ok(None);
@@ -1939,7 +2001,7 @@ pub(crate) fn pick_and_import_stream_media(
         )?;
         Ok(Some(cached))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (kind, cache_dir);
         Err("当前平台不支持原生文件选择框，请手动填写本地媒体路径".to_string())
@@ -2177,6 +2239,20 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_platform_rank_mode_falls_back_to_manual() {
+        assert_eq!(
+            effective_rank_mode_for_platform("auto_capture", false),
+            "manual"
+        );
+        assert_eq!(
+            effective_rank_mode_for_platform("auto_capture", true),
+            "auto_capture"
+        );
+        assert_eq!(effective_rank_mode_for_platform("manual", true), "manual");
+        assert_eq!(effective_rank_mode_for_platform("manual", false), "manual");
+    }
+
+    #[test]
     fn local_day_start_is_local_midnight() {
         let now = Local
             .with_ymd_and_hms(2026, 12, 29, 15, 42, 7)
@@ -2386,6 +2462,7 @@ mod tests {
         assert!(!manager.state().enabled);
 
         let auto = StreamOverlayConfig::default();
+        let auto_supported = crate::platform::supports_stream_rank_auto_capture();
         manager.apply_settings(false, &auto);
         assert!(!manager.is_enabled());
         assert!(manager.capture_stop.lock().unwrap().is_none());
@@ -2395,7 +2472,16 @@ mod tests {
 
         manager.apply_settings(true, &auto);
         assert!(manager.is_enabled());
-        assert!(manager.capture_stop.lock().unwrap().is_some());
+        assert_eq!(
+            manager.capture_stop.lock().unwrap().is_some(),
+            auto_supported,
+            "capture thread only exists on platforms with window-capture support"
+        );
+        assert_eq!(
+            manager.state().rank_mode,
+            if auto_supported { "auto_capture" } else { "manual" },
+            "unsupported platforms fall back to manual rank mode"
+        );
         manager.sync_game(&snapshot_for("deck-on", "开启后套牌"));
         assert_eq!(manager.state().active_deck_name.as_deref(), Some("开启后套牌"));
 
@@ -2406,11 +2492,11 @@ mod tests {
 
         // Auto mode restarts capture, mock mode temporarily pauses it.
         manager.apply_settings(true, &auto);
-        assert!(manager.capture_stop.lock().unwrap().is_some());
+        assert_eq!(manager.capture_stop.lock().unwrap().is_some(), auto_supported);
         manager.set_mock_mode(true);
         assert!(manager.capture_stop.lock().unwrap().is_none());
         manager.set_mock_mode(false);
-        assert!(manager.capture_stop.lock().unwrap().is_some());
+        assert_eq!(manager.capture_stop.lock().unwrap().is_some(), auto_supported);
 
         // Disabling stops & joins the capture thread and clears mock/probe flags.
         manager.set_camera_probe(true);

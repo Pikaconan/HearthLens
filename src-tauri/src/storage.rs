@@ -2364,14 +2364,31 @@ impl Storage {
                 if let Ok(url) = crate::ai_advisor::validate_ai_base_url(&s.ai_advisor_base_url) {
                     s.ai_advisor_base_url = url;
                 }
-                if let Ok(key) = crate::secret::stored(&s) {
-                    let migrated = key != s.ai_advisor_api_key;
-                    s.ai_advisor_api_key = key;
-                    s.ai_advisor_has_api_key = !s.ai_advisor_api_key.is_empty();
+                if let Ok(stored_key) = crate::secret::stored(&s) {
+                    let migrated = stored_key != s.ai_advisor_api_key;
                     if migrated {
-                        if self.save_settings(&s).is_err() {
-                            crate::app_log::warn("settings", "API Key migration pending");
+                        // Persist the reference first; only adopt the new Keychain
+                        // value after a successful DB write. On failure delete the
+                        // freshly created Keychain item and keep the original DB
+                        // value untouched (never write plaintext either).
+                        let mut next = s.clone();
+                        next.ai_advisor_api_key = stored_key.clone();
+                        next.ai_advisor_has_api_key = !stored_key.is_empty();
+                        if self.save_settings(&next).is_ok() {
+                            s = next;
+                        } else {
+                            crate::secret::apply_transition_cleanup(
+                                &s.ai_advisor_api_key,
+                                &stored_key,
+                                false,
+                            );
+                            crate::app_log::warn(
+                                "settings",
+                                "API Key migration pending; original storage preserved",
+                            );
                         }
+                    } else {
+                        s.ai_advisor_has_api_key = !s.ai_advisor_api_key.is_empty();
                     }
                 }
                 s
@@ -2381,6 +2398,11 @@ impl Storage {
     }
 
     /// Caller holds the application settings mutex. Publish only a durable snapshot.
+    ///
+    /// The returned/published settings always carry the exact persisted secret
+    /// reference (not a stale legacy plaintext that was converted during this
+    /// write), so later replace/clear operations can delete the right Keychain
+    /// item and in-memory state never diverges from SQLite.
     pub(crate) fn commit_settings(
         &self,
         current: &mut AppSettings,
@@ -2390,23 +2412,44 @@ impl Storage {
             return Err("设置已在其他窗口更新，请刷新后重试".into());
         }
         next.revision = current.revision.checked_add(1).ok_or("设置版本号异常")?;
-        self.save_settings(&next)?;
-        *current = next.clone();
-        Ok(next)
+        let persisted = self.persist_settings(&next)?;
+        *current = persisted.clone();
+        Ok(persisted)
+    }
+
+    /// Persist `settings`, returning the actually-published snapshot whose
+    /// `ai_advisor_api_key` is the durable stored reference.
+    ///
+    /// If SQLite write fails after `secret::stored()` created a brand-new
+    /// Keychain item from legacy plaintext, delete ONLY that newly created
+    /// reference and leave the previous/old item untouched.
+    fn persist_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
+        let original_key = settings.ai_advisor_api_key.as_str();
+        // Serialize first so later failures cannot leave a freshly created
+        // macOS Keychain item stranded.
+        let mut value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+        let stored_key = crate::secret::stored(settings)?;
+        let mut persisted = settings.clone();
+        persisted.ai_advisor_api_key = stored_key.clone();
+        persisted.ai_advisor_has_api_key = !stored_key.is_empty();
+        value["aiAdvisorApiKey"] = stored_key.clone().into();
+        let json = value.to_string();
+        if let Err(err) = self.conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        ) {
+            // If `stored()` migrated legacy plaintext into a new Keychain item,
+            // roll back only that newly created item. Plaintext is never written
+            // to SQLite and an existing old reference is never deleted here.
+            crate::secret::apply_transition_cleanup(original_key, &stored_key, false);
+            return Err(err.to_string());
+        }
+        Ok(persisted)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
-        let mut value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
-        value["aiAdvisorApiKey"] = crate::secret::stored(settings)?.into();
-        let json = value.to_string();
-        self.conn
-            .execute(
-                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-                params![json],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        self.persist_settings(settings).map(|_| ())
     }
 
     // ==================== Battle.net Accounts CRUD ====================
@@ -3532,6 +3575,256 @@ mod tests {
         assert_eq!(row["id"], "old");
         assert_eq!(row["hasReview"], true);
         assert_eq!(row["hasTimeline"], true);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn legacy_secret_ref_prefix() -> &'static str {
+        if cfg!(target_os = "macos") {
+            crate::secret::KEYCHAIN_PREFIX
+        } else {
+            crate::secret::DPAPI_PREFIX
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn insert_legacy_plaintext_settings(db: &Storage, url: &str, key: &str) {
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old["aiAdvisorBaseUrl"] = url.into();
+        old["aiAdvisorApiKey"] = key.into();
+        db.conn
+            .execute(
+                "INSERT OR REPLACE INTO settings(key,value_json) VALUES('app_settings',?1)",
+                [old.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn inject_settings_write_failure(db: &Storage) {
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_settings_update BEFORE UPDATE ON settings
+                 BEGIN SELECT RAISE(ABORT, 'injected settings write failure'); END;",
+            )
+            .unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn clear_settings_write_failure(db: &Storage) {
+        db.conn
+            .execute_batch("DROP TRIGGER fail_settings_update;")
+            .unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    struct SecretCleanupGuard {
+        refs: Vec<String>,
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl SecretCleanupGuard {
+        fn track(&mut self, reference: &str) {
+            if crate::secret::parse_keychain_reference(reference).is_some() {
+                self.refs.push(reference.to_string());
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl Drop for SecretCleanupGuard {
+        fn drop(&mut self) {
+            for reference in &self.refs {
+                crate::secret::cleanup_reference(reference);
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn two_databases_migrate_plaintext_independently_and_rollback_isolated() {
+        let db_a = Storage::open_in_memory().unwrap();
+        let db_b = Storage::open_in_memory().unwrap();
+        let url_a = "https://a.example.com/v1";
+        let url_b = "https://b.example.com/v1";
+        insert_legacy_plaintext_settings(&db_a, url_a, "secret-alpha");
+        insert_legacy_plaintext_settings(&db_b, url_b, "secret-beta");
+        let mut cleanup = SecretCleanupGuard { refs: Vec::new() };
+
+        // A migrates successfully to its own isolated reference.
+        let a_settings = db_a.load_settings();
+        let a_ref = a_settings.ai_advisor_api_key.clone();
+        cleanup.track(&a_ref);
+        assert!(a_ref.starts_with(legacy_secret_ref_prefix()));
+        assert!(!a_ref.contains("secret-alpha"));
+        assert_eq!(crate::secret::bound(&a_settings, url_a).unwrap(), "secret-alpha");
+        assert_eq!(crate::secret::bound(&a_settings, url_b).unwrap(), "");
+
+        // B migration persistence fails: its freshly created reference is rolled
+        // back, DB B keeps the untouched legacy value, and A remains readable.
+        inject_settings_write_failure(&db_b);
+        let b_failed = db_b.load_settings();
+        assert_eq!(
+            b_failed.ai_advisor_api_key, "secret-beta",
+            "failed migration must keep the original in-memory value"
+        );
+        let raw_b: String = db_b
+            .conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key='app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_b.contains("secret-beta"));
+        assert!(!raw_b.contains(legacy_secret_ref_prefix()));
+        let a_after_b_failure = db_a.load_settings();
+        assert_eq!(a_after_b_failure.ai_advisor_api_key, a_ref);
+        assert_eq!(
+            crate::secret::bound(&a_after_b_failure, url_a).unwrap(),
+            "secret-alpha"
+        );
+
+        // B retries through commit_settings after the DB recovers: DB and the
+        // published/returned in-memory snapshot share a distinct reference.
+        clear_settings_write_failure(&db_b);
+        let mut current_b = b_failed;
+        let mut next_b = current_b.clone();
+        next_b.theme_mode = "dark".to_string();
+        let saved_b = db_b.commit_settings(&mut current_b, next_b).unwrap();
+        let b_ref = current_b.ai_advisor_api_key.clone();
+        cleanup.track(&b_ref);
+        assert!(b_ref.starts_with(legacy_secret_ref_prefix()));
+        assert_ne!(b_ref, "secret-beta");
+        assert_eq!(saved_b.ai_advisor_api_key, b_ref);
+        assert!(saved_b.ai_advisor_has_api_key);
+        let raw_b_after: String = db_b
+            .conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key='app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_b_after.contains(&b_ref));
+        assert!(!raw_b_after.contains("secret-beta"));
+        assert_eq!(crate::secret::bound(&current_b, url_b).unwrap(), "secret-beta");
+
+        // Distinct databases/plaintext secrets never collide or overwrite.
+        assert_ne!(a_ref, b_ref);
+        let a_final = db_a.load_settings();
+        assert_eq!(a_final.ai_advisor_api_key, a_ref);
+        assert_eq!(crate::secret::bound(&a_final, url_a).unwrap(), "secret-alpha");
+        assert_eq!(crate::secret::bound(&a_final, url_b).unwrap(), "");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn failed_load_migration_recovers_through_commit_settings_with_persisted_reference() {
+        let db = Storage::open_in_memory().unwrap();
+        let url = "https://retry.example.com/v1";
+        insert_legacy_plaintext_settings(&db, url, "secret-retry");
+        let mut cleanup = SecretCleanupGuard { refs: Vec::new() };
+
+        inject_settings_write_failure(&db);
+        let mut current = db.load_settings();
+        assert_eq!(
+            current.ai_advisor_api_key, "secret-retry",
+            "temporary persistence failure keeps legacy plaintext in memory"
+        );
+
+        // Later unrelated settings commit retries persistence: the converted
+        // reference must land in BOTH SQLite and the published in-memory state.
+        clear_settings_write_failure(&db);
+        let mut next = current.clone();
+        next.overlay_opacity = 0.75;
+        let saved = db.commit_settings(&mut current, next).unwrap();
+        cleanup.track(&current.ai_advisor_api_key);
+        assert!(current.ai_advisor_api_key.starts_with(legacy_secret_ref_prefix()));
+        assert!(!current.ai_advisor_api_key.contains("secret-retry"));
+        assert_eq!(saved.ai_advisor_api_key, current.ai_advisor_api_key);
+        assert!(saved.ai_advisor_has_api_key);
+        assert!((saved.overlay_opacity - 0.75).abs() < 1e-9);
+        assert_eq!(
+            crate::secret::bound(&current, url).unwrap(),
+            "secret-retry",
+            "published settings must resolve through the persisted reference"
+        );
+        let raw: String = db
+            .conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key='app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw.contains(&current.ai_advisor_api_key));
+        assert!(!raw.contains("secret-retry"));
+        let reloaded = db.load_settings();
+        assert_eq!(reloaded.ai_advisor_api_key, current.ai_advisor_api_key);
+
+        // The persisted reference in memory is the exact one a later clear/replace
+        // plans for cleanup (macOS Keychain reference; Windows DPAPI needs no item delete).
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                crate::secret::cleanup_refs_for_transition(&current.ai_advisor_api_key, "", true),
+                vec![current.ai_advisor_api_key.clone()]
+            );
+            let replacement = "keychain:v1:replacement-account";
+            assert_eq!(
+                crate::secret::cleanup_refs_for_transition(
+                    &current.ai_advisor_api_key,
+                    replacement,
+                    true
+                ),
+                vec![current.ai_advisor_api_key.clone()]
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn plaintext_migrates_to_keychain_reference_and_never_serializes() {
+        let db = Storage::open_in_memory().unwrap();
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        let url = "https://example.com/v1";
+        old["aiAdvisorBaseUrl"] = url.into();
+        old["aiAdvisorApiKey"] = "private-token-migrate".into();
+        db.conn
+            .execute(
+                "INSERT OR REPLACE INTO settings(key,value_json) VALUES('app_settings',?1)",
+                [old.to_string()],
+            )
+            .unwrap();
+        struct CleanupGuard(String);
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                crate::secret::cleanup_reference(&self.0);
+            }
+        }
+        let s = db.load_settings();
+        let reference = s.ai_advisor_api_key.clone();
+        let _cleanup = CleanupGuard(reference.clone());
+        assert!(
+            reference.starts_with(crate::secret::KEYCHAIN_PREFIX),
+            "migrated value must be an opaque keychain reference"
+        );
+        let raw: String = db
+            .conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key='app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw.contains("keychain:v1:") && !raw.contains("private-token-migrate"));
+        assert_eq!(
+            crate::secret::bound(&db.load_settings(), url).unwrap(),
+            "private-token-migrate"
+        );
+        // Cleanup the isolated test item from the login Keychain.
+        crate::secret::cleanup_reference(&reference);
+        assert!(crate::secret::bound(&s, url).is_err());
     }
 
     #[cfg(windows)]

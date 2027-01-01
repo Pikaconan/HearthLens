@@ -10,6 +10,23 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 const SIZES = [16, 24, 32, 48, 64, 128, 256];
+// Apple ICNS container uses standard PNG chunks. `icp4/icp5/icp6` cover
+// 16/32/64, `ic07/ic08/ic09/ic10` cover 128/256/512/1024, and the retina
+// aliases `ic11..ic14` reuse 32/64/256/512 for crisp Finder/Dock rendering.
+const ICNS_EXTRA_SIZES = [512, 1024];
+const ICNS_TYPES = [
+  ["icp4", 16],
+  ["icp5", 32],
+  ["icp6", 64],
+  ["ic07", 128],
+  ["ic08", 256],
+  ["ic09", 512],
+  ["ic10", 1024],
+  ["ic11", 32],
+  ["ic12", 64],
+  ["ic13", 256],
+  ["ic14", 512],
+];
 const SUPERSAMPLE = 4;
 const LOGICAL_SIZE = 64;
 
@@ -518,6 +535,27 @@ function buildIco(frames) {
   return Buffer.concat([header, ...frames.map((frame) => frame.png)]);
 }
 
+// Build a standard Apple ICNS container:
+//   "icns" + 4-byte big-endian total file length + repeated
+//   [4-byte ASCII chunk type][4-byte big-endian chunk length incl. 8-byte header][PNG bytes]
+function buildIcns(frames) {
+  const pngBySize = new Map(frames.map((frame) => [frame.size, frame.png]));
+  const chunks = [];
+  for (const [type, size] of ICNS_TYPES) {
+    const png = pngBySize.get(size);
+    if (!png) throw new Error(`ICNS ${type}: missing ${size}x${size} PNG frame`);
+    const header = Buffer.alloc(8);
+    header.write(type, 0, 4, "ascii");
+    header.writeUInt32BE(8 + png.length, 4);
+    chunks.push(Buffer.concat([header, png]));
+  }
+  const body = Buffer.concat(chunks);
+  const fileHeader = Buffer.alloc(8);
+  fileHeader.write("icns", 0, 4, "ascii");
+  fileHeader.writeUInt32BE(8 + body.length, 4);
+  return Buffer.concat([fileHeader, body]);
+}
+
 function alphaAt(rgba, size, x, y) {
   return rgba[(y * size + x) * 4 + 3];
 }
@@ -575,10 +613,28 @@ function main() {
   fs.writeFileSync(path.join(iconsDir, "icon.ico"), ico);
   const png32 = frames.find((frame) => frame.size === 32).png;
   const png128 = frames.find((frame) => frame.size === 128).png;
+  const png256 = frames.find((frame) => frame.size === 256).png;
   fs.writeFileSync(path.join(iconsDir, "32x32.png"), png32);
   fs.writeFileSync(path.join(iconsDir, "128x128.png"), png128);
+  fs.writeFileSync(path.join(iconsDir, "128x128@2x.png"), png256);
+
+  // Render the extra large sizes needed only by the macOS ICNS container.
+  const icnsFrames = frames.slice();
+  for (const size of ICNS_EXTRA_SIZES) {
+    const rgba = renderTarget(size);
+    const center = pixelAt(rgba, size, Math.floor(size / 2), Math.floor(size / 2));
+    if (center[3] !== 255 || center[2] <= center[0]) {
+      throw new Error(`${size}x${size}: ICNS frame sanity check failed`);
+    }
+    const png = encodePngRgba(size, size, rgba);
+    icnsFrames.push({ size, png });
+    console.log(`${size}x${size}: png=${png.length} bytes (ICNS)`);
+  }
+  const icns = buildIcns(icnsFrames);
+  fs.writeFileSync(path.join(iconsDir, "icon.icns"), icns);
+
   console.log(
-    `Wrote icon.ico (${ico.length} bytes, 7 frames), 32x32.png (${png32.length} bytes), 128x128.png (${png128.length} bytes)`
+    `Wrote icon.ico (${ico.length} bytes, 7 frames), 32x32.png (${png32.length} bytes), 128x128.png (${png128.length} bytes), 128x128@2x.png (${png256.length} bytes), icon.icns (${icns.length} bytes, ${ICNS_TYPES.length} chunks)`
   );
 }
 

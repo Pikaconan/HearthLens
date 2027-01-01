@@ -40,7 +40,8 @@ export function parseHotkey(input: string): { value: ParsedHotkey | null; error:
     if (lower === "ctrl" || lower === "control") {
       if (ctrl) return { value: null, error: "快捷键修饰键重复：Ctrl" };
       ctrl = true;
-    } else if (lower === "alt") {
+    } else if (lower === "alt" || lower === "option" || lower === "opt") {
+      // macOS "Option" is an accepted alias for Alt and normalizes to Alt.
       if (alt) return { value: null, error: "快捷键修饰键重复：Alt" };
       alt = true;
     } else if (lower === "shift") {

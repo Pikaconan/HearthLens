@@ -2,7 +2,7 @@ use crate::models::{AppSettings, OverlayHotkeyStatus};
 use crate::{overlay_win32, AppState};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub(crate) async fn get_overlay_visible(app: AppHandle) -> Result<bool, String> {
@@ -38,8 +38,8 @@ pub(crate) async fn set_overlay_visible(
                 }
             }
             if !r.is_minimized && r.width > 0 && r.height > 0 {
-                let _ = overlay.set_position(PhysicalPosition::new(r.x, r.y));
-                let _ = overlay.set_size(PhysicalSize::new(r.width as u32, r.height as u32));
+                // Handles physical (Windows) vs logical point (macOS) coordinates.
+                overlay_win32::apply_overlay_rect(&overlay, &r);
             }
             if state.overlay_temp_hidden.load(Ordering::SeqCst) {
                 let _ = overlay.set_ignore_cursor_events(true);
@@ -138,9 +138,7 @@ pub(crate) async fn set_overlay_locked(
         if !locked {
             if let Some(rect) = target_rect {
                 if !rect.is_minimized && rect.width > 0 && rect.height > 0 {
-                    let _ = overlay.set_position(PhysicalPosition::new(rect.x, rect.y));
-                    let _ =
-                        overlay.set_size(PhysicalSize::new(rect.width as u32, rect.height as u32));
+                    overlay_win32::apply_overlay_rect(&overlay, &rect);
                 }
             }
             let _ = overlay.show();

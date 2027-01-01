@@ -124,7 +124,30 @@ pub(crate) async fn open_recording_folder(
                 .map_err(|e| e.to_string())?;
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        // Reveal the specific file in Finder (-R) when present; otherwise
+        // open its parent directory with a plain shell-free `open -- <dir>`.
+        if path.exists() {
+            std::process::Command::new("/usr/bin/open")
+                .args(["-R", "--"])
+                .arg(&path)
+                .spawn()
+                .map_err(|e| format!("无法在访达中显示录像文件: {e}"))?;
+        } else {
+            let parent = path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| path.clone());
+            let _ = std::fs::create_dir_all(&parent);
+            std::process::Command::new("/usr/bin/open")
+                .arg("--")
+                .arg(&parent)
+                .spawn()
+                .map_err(|e| format!("无法打开录像目录: {e}"))?;
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = path;
     }
@@ -142,6 +165,14 @@ pub(crate) async fn open_recordings_root(state: State<'_, AppState>) -> Result<(
             .arg(&dir)
             .spawn()
             .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg("--")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开录像目录: {e}"))?;
     }
     Ok(())
 }

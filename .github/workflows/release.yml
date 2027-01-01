@@ -160,3 +160,143 @@ jobs:
           prerelease: false
           files: |
             release-assets/HearthLens-*.exe
+
+  release-macos:
+    needs: release-windows
+    runs-on: macos-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust with universal macOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Verify tag and versions before build
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          head="$(git rev-parse --verify HEAD)"
+          target="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          if [ -z "$head" ] || [ -z "$target" ] || [ "$head" != "$target" ]; then
+            echo "Unexpected release commit" >&2
+            exit 1
+          fi
+          remote="$(git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+          printf '%s\n' "$remote" | grep -q "$head" || { echo "Remote tag moved" >&2; exit 1; }
+          version="${tag#v}"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --locked --format-version 1 > /tmp/cargo-meta.json
+          node -e '
+            const fs = require("fs");
+            const version = process.argv[1];
+            for (const file of ["package.json", "src-tauri/tauri.conf.json"]) {
+              if (JSON.parse(fs.readFileSync(file, "utf8")).version !== version) {
+                console.error(file + " version mismatch");
+                process.exit(1);
+              }
+            }
+            const meta = JSON.parse(fs.readFileSync("/tmp/cargo-meta.json", "utf8"));
+            const pkg = meta.packages.find((p) => p.name === "hearthlens");
+            if (!pkg || pkg.version !== version) {
+              console.error("Cargo version mismatch");
+              process.exit(1);
+            }
+          ' "$version"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build universal macOS DMG
+        run: npm run tauri build -- --config src-tauri/tauri.macos.conf.json --target universal-apple-darwin --bundles dmg
+
+      - name: Prepare macOS DMG artifact
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          dmg_src="$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -type f | head -n 1)"
+          if [ -z "$dmg_src" ]; then
+            echo "Built DMG not found under src-tauri/target/universal-apple-darwin/release/bundle/dmg" >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "$dmg_src" "release-assets/HearthLens-${tag}-universal.dmg"
+          ls -lh release-assets
+
+      - name: Verify tag and versions before publishing
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          head="$(git rev-parse --verify HEAD)"
+          target="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          if [ -z "$head" ] || [ -z "$target" ] || [ "$head" != "$target" ]; then
+            echo "Unexpected release commit" >&2
+            exit 1
+          fi
+          remote="$(git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+          printf '%s\n' "$remote" | grep -q "$head" || { echo "Remote tag moved" >&2; exit 1; }
+          version="${tag#v}"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --locked --format-version 1 > /tmp/cargo-meta.json
+          node -e '
+            const fs = require("fs");
+            const version = process.argv[1];
+            for (const file of ["package.json", "src-tauri/tauri.conf.json"]) {
+              if (JSON.parse(fs.readFileSync(file, "utf8")).version !== version) {
+                console.error(file + " version mismatch");
+                process.exit(1);
+              }
+            }
+            const meta = JSON.parse(fs.readFileSync("/tmp/cargo-meta.json", "utf8"));
+            const pkg = meta.packages.find((p) => p.name === "hearthlens");
+            if (!pkg || pkg.version !== version) {
+              console.error("Cargo version mismatch");
+              process.exit(1);
+            }
+          ' "$version"
+
+      - name: Attach macOS DMG to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/HearthLens-*-universal.dmg

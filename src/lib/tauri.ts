@@ -43,6 +43,7 @@ import type {
   MulliganLookupResult,
   MulliganSyncResult,
   OverlayHotkeyStatus,
+  PlatformCapabilities,
   RecorderStatus,
   RecordingInfo,
   RecordingListItem,
@@ -53,6 +54,7 @@ import type {
   StreamOverlayConfig,
   StreamOverlayState,
 } from "../types/tracker";
+import { normalizePlatformCapabilities } from "./platform";
 
 // All windows use the revision committed by SQLite. Within a window keep
 // writes in gesture order, even when a command awaits backend work.
@@ -155,6 +157,12 @@ export const api = {
     invoke<boolean>("set_overlay_temp_hidden", { hidden }),
   getOverlayHotkeyStatus: () =>
     invoke<OverlayHotkeyStatus>("get_overlay_hotkey_status"),
+  getPlatformCapabilities: () =>
+    invoke<PlatformCapabilities>("get_platform_capabilities")
+      .then((caps) => normalizePlatformCapabilities(caps))
+      .catch(() => normalizePlatformCapabilities(null)),
+  openMacosPrivacySettings: (pane: "accessibility" | "screen_recording") =>
+    invoke<void>("open_macos_privacy_settings", { pane }),
   isHearthstoneRunning: () => invoke<boolean>("is_hearthstone_running"),
   setOverlayLocked: (locked: boolean) =>
     writeSettings(() => invoke<AppSettings>("set_overlay_locked", { locked })),

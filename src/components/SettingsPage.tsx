@@ -13,6 +13,7 @@ import {
   Palette,
   RefreshCw,
   Save,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Sun,
@@ -29,6 +30,11 @@ import {
 } from "../lib/hotkey";
 import { api, events } from "../lib/tauri";
 import {
+  hotkeyAltLabel,
+  normalizePlatformCapabilities,
+  showsRecordingUi,
+} from "../lib/platform";
+import {
   normalizeOverlayThemeMode,
   normalizeThemeMode,
 } from "../lib/theme";
@@ -39,6 +45,7 @@ import type {
   FfmpegDetectResult,
   LogConfigStatus,
   OverlayThemeMode,
+  PlatformCapabilities,
   RecordingCodec,
   RecordingQuality,
   RecordingStorageSummary,
@@ -51,6 +58,7 @@ interface Props {
   logConfig: LogConfigStatus | null;
   cardDb: CardDbStatus | null;
   storageSummary: RecordingStorageSummary | null;
+  platformCapabilities?: PlatformCapabilities;
   onSettingsChanged: (s: AppSettings) => void;
   onLogConfigChanged: (c: LogConfigStatus) => void;
   onCardDbChanged: (c: CardDbStatus) => void;
@@ -206,6 +214,7 @@ export const SettingsPage: React.FC<Props> = ({
   logConfig,
   cardDb,
   storageSummary,
+  platformCapabilities,
   onSettingsChanged,
   onLogConfigChanged,
   onCardDbChanged,
@@ -226,6 +235,27 @@ export const SettingsPage: React.FC<Props> = ({
   const [hotkeyPreview, setHotkeyPreview] = useState<string | null>(null);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const [overlayTempHidden, setOverlayTempHidden] = useState(false);
+  const [capabilities, setCapabilities] = useState<PlatformCapabilities>(() =>
+    normalizePlatformCapabilities(platformCapabilities)
+  );
+  const [refreshingCapabilities, setRefreshingCapabilities] = useState(false);
+
+  useEffect(() => {
+    setCapabilities(normalizePlatformCapabilities(platformCapabilities));
+  }, [platformCapabilities]);
+
+  const refreshCapabilities = async () => {
+    setRefreshingCapabilities(true);
+    try {
+      const next = await api.getPlatformCapabilities();
+      if (!capabilities.macosAccessibilityGranted && next.macosAccessibilityGranted) {
+        setMsg("已检测到辅助功能授权，全局滚轮监听已自动恢复");
+      }
+      setCapabilities(next);
+    } finally {
+      setRefreshingCapabilities(false);
+    }
+  };
 
   useEffect(() => {
     api
@@ -501,6 +531,90 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       )}
 
+      {/* macOS system permission status */}
+      {capabilities.os === "macos" && (
+        <section className="apple-card rounded-2xl overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                <ShieldCheck className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-[var(--text-primary)]">macOS 系统权限状态</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  用于全局快捷键、穿透浮窗滚轮与窗口识别；核心记牌功能无需额外授权即可使用
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={refreshingCapabilities}
+              onClick={() => void refreshCapabilities()}
+              className="apple-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingCapabilities ? "animate-spin" : ""}`} />
+              刷新状态
+            </button>
+          </div>
+          <div className="p-5 space-y-3">
+            {[
+              {
+                key: "accessibility" as const,
+                title: "辅助功能（Accessibility）",
+                granted: capabilities.macosAccessibilityGranted,
+                impact: "用于监听全局鼠标滚轮与识别窗口前台状态；未授权时浮窗滚轮穿透将不可用。",
+              },
+              {
+                key: "screen_recording" as const,
+                title: "屏幕录制（Screen Recording）",
+                granted: capabilities.macosScreenRecordingGranted,
+                impact: "用于枚举《炉石传说》游戏窗口并跟随其位置；未授权时可能无法自动对齐窗口。",
+              },
+            ].map((item) => (
+              <div
+                key={item.key}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-3"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                    {item.granted ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    )}
+                    <span>{item.title}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                        item.granted
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      }`}
+                    >
+                      {item.granted ? "已授权" : "未授权"}
+                    </span>
+                  </div>
+                  <div className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {item.impact}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.openMacosPrivacySettings(item.key).catch((err) => setMsg(String(err)))
+                  }
+                  className="apple-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                >
+                  打开系统设置
+                </button>
+              </div>
+            ))}
+            <p className="text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+              授权后请返回本页点击「刷新状态」。macOS 版当前不包含自动录屏、帧率监测、自动抓帧排名徽章与战网账号切换。
+            </p>
+          </div>
+        </section>
+      )}
+
       {/* 0. Appearance & Theme */}
       <section className="apple-card rounded-2xl overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
@@ -619,6 +733,8 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       </section>
 
+      {showsRecordingUi(capabilities) && (
+        <>
       {/* 1. Video Recording & Replay */}
       <section className="apple-card rounded-2xl overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
@@ -890,7 +1006,8 @@ export const SettingsPage: React.FC<Props> = ({
           </div>
         </div>
       </section>
-
+        </>
+      )}
       {/* 2. Overlay Visuals, Interaction & FPS Monitor */}
       <section className="apple-card rounded-2xl overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
@@ -1047,42 +1164,46 @@ export const SettingsPage: React.FC<Props> = ({
                 />
               }
             />
-            <SettingRow
-              title="显示游戏帧率监测浮窗"
-              description="在游戏内显示实时游戏 FPS、1% 低帧及录屏编码帧率（不会被录进视频）"
-              right={
-                <div className="flex items-center gap-2">
-                  <Activity className="h-3.5 w-3.5 text-emerald-500" />
-                  <ToggleSwitch
-                    checked={settings.fpsMonitorEnabled}
-                    onChange={(v) =>
-                      updateSettings({
-                        fpsMonitorEnabled: v,
-                        ...(v ? {} : { fpsMonitorAlwaysVisible: false }),
-                      })
-                    }
-                    accent="emerald"
-                  />
-                </div>
-              }
-            />
-            <SettingRow
-              indent
-              title="非对局时单独常驻显示帧率浮窗"
-              description="开启后在大厅、收藏、选牌界面也会单独显示左上角帧率条（记牌器面板仍保持隐藏）"
-              right={
-                <ToggleSwitch
-                  checked={settings.fpsMonitorAlwaysVisible}
-                  onChange={(v) =>
-                    updateSettings({
-                      fpsMonitorAlwaysVisible: v,
-                      ...(v ? { fpsMonitorEnabled: true } : {}),
-                    })
+            {capabilities.supportsFpsMonitor && (
+              <>
+                <SettingRow
+                  title="显示游戏帧率监测浮窗"
+                  description="在游戏内显示实时游戏 FPS、1% 低帧及录屏编码帧率（不会被录进视频）"
+                  right={
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-3.5 w-3.5 text-emerald-500" />
+                      <ToggleSwitch
+                        checked={settings.fpsMonitorEnabled}
+                        onChange={(v) =>
+                          updateSettings({
+                            fpsMonitorEnabled: v,
+                            ...(v ? {} : { fpsMonitorAlwaysVisible: false }),
+                          })
+                        }
+                        accent="emerald"
+                      />
+                    </div>
                   }
-                  accent="emerald"
                 />
-              }
-            />
+                <SettingRow
+                  indent
+                  title="非对局时单独常驻显示帧率浮窗"
+                  description="开启后在大厅、收藏、选牌界面也会单独显示左上角帧率条（记牌器面板仍保持隐藏）"
+                  right={
+                    <ToggleSwitch
+                      checked={settings.fpsMonitorAlwaysVisible}
+                      onChange={(v) =>
+                        updateSettings({
+                          fpsMonitorAlwaysVisible: v,
+                          ...(v ? { fpsMonitorEnabled: true } : {}),
+                        })
+                      }
+                      accent="emerald"
+                    />
+                  }
+                />
+              </>
+            )}
             <SettingRow
               title="自适应游戏窗口缩放"
               description="根据当前游戏窗口高度自动缩放浮窗（0.65×–1.35× 再乘整体缩放），并自动映射锚点坐标与防越界兜底"
@@ -1095,7 +1216,7 @@ export const SettingsPage: React.FC<Props> = ({
             />
             <SettingRow
               title="全局快捷键隐藏 / 恢复所有浮窗"
-              description="按下快捷键立即隐藏或恢复全部浮窗（含直播浮窗），新一局开始时自动解除隐藏；支持 Ctrl / Alt / Shift + 字母 / 数字 / F1-F12"
+              description={`按下快捷键立即隐藏或恢复全部浮窗（含直播浮窗），新一局开始时自动解除隐藏；支持 Ctrl / ${hotkeyAltLabel(capabilities)} / Shift + 字母 / 数字 / F1-F12`}
               right={
                 <div className="flex flex-col items-end gap-1.5">
                   <div className="flex flex-wrap items-center justify-end gap-2">

@@ -54,6 +54,8 @@ interface Props {
   recorderStatus: RecorderStatus | null;
   storageSummary: RecordingStorageSummary | null;
   maxRecordingCount: number;
+  /** Recording / replay features are Windows-only; macOS hides them cleanly. */
+  supportsRecording?: boolean;
   onRefresh: () => void;
 }
 
@@ -83,6 +85,7 @@ export const MatchStats: React.FC<Props> = ({
   recorderStatus,
   storageSummary,
   maxRecordingCount,
+  supportsRecording = true,
   onRefresh,
 }) => {
   const top = React.useRef<HTMLDivElement>(null);
@@ -195,8 +198,19 @@ export const MatchStats: React.FC<Props> = ({
   }, [fetchMatchPage, allStats, matches]);
 
   useEffect(() => {
-    void fetchAllRecordings();
-  }, [fetchAllRecordings, allStats, matches, storageSummary]);
+    if (supportsRecording) {
+      void fetchAllRecordings();
+    } else {
+      setAllRecordings([]);
+      setLoadingRecordings(false);
+    }
+  }, [fetchAllRecordings, allStats, matches, storageSummary, supportsRecording]);
+
+  useEffect(() => {
+    if (!supportsRecording && subTab === "recordings") {
+      setSubTab("overview");
+    }
+  }, [supportsRecording, subTab]);
 
   useEffect(() => {
     let active = true;
@@ -482,30 +496,32 @@ export const MatchStats: React.FC<Props> = ({
                 {totalFilteredCount}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={() => setSubTab("recordings")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-all ${
-                subTab === "recordings"
-                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-strong)] font-semibold"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Film className="h-3 w-3 text-[var(--accent)]" />
-              <span>录像管理</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-secondary)] ${
-                  subTab === "recordings" ? "bg-[var(--bg-subtle)]" : "bg-[var(--bg-elevated)]"
+            {supportsRecording && (
+              <button
+                type="button"
+                onClick={() => setSubTab("recordings")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                  subTab === "recordings"
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-strong)] font-semibold"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {allRecordings.length}
-              </span>
-              {unlinkedRecCount > 0 && (
-                <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
-                  {unlinkedRecCount} 未绑定
+                <Film className="h-3 w-3 text-[var(--accent)]" />
+                <span>录像管理</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-secondary)] ${
+                    subTab === "recordings" ? "bg-[var(--bg-subtle)]" : "bg-[var(--bg-elevated)]"
+                  }`}
+                >
+                  {allRecordings.length}
                 </span>
-              )}
-            </button>
+                {unlinkedRecCount > 0 && (
+                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                    {unlinkedRecCount} 未绑定
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -569,7 +585,7 @@ export const MatchStats: React.FC<Props> = ({
         </div>
 
         {/* Secondary status strip: recording state + quick recording storage shortcut (keeps main toolbar balanced) */}
-        {(recorderStatus?.recording || subTab === "matches") && (
+        {supportsRecording && (recorderStatus?.recording || subTab === "matches") && (
           <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
             {recorderStatus?.recording && (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/12 px-2.5 py-1 font-medium text-rose-700 dark:text-rose-200">
@@ -1370,7 +1386,7 @@ export const MatchStats: React.FC<Props> = ({
                         <th className="py-2 pr-3">回合</th>
                         <th className="py-2 pr-3">耗时</th>
                         <th className="py-2 pr-3">时间</th>
-                        <th className="py-2 pr-3">录像回放</th>
+                        {supportsRecording && <th className="py-2 pr-3">录像回放</th>}
                         <th className="py-2 text-right">操作</th>
                       </tr>
                     </thead>
@@ -1441,62 +1457,64 @@ export const MatchStats: React.FC<Props> = ({
                                 minute: "2-digit",
                               })}
                             </td>
-                            <td className="py-2.5 pr-3">
-                              {rec ? (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <button
-                                    onClick={() => setActiveReplayMatch(m)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:brightness-105 transition"
-                                  >
-                                    <Play className="h-3 w-3 fill-current" /> 回放
-                                  </button>
-                                  <span className="text-[11px] text-[var(--text-secondary)]">
-                                    {formatBytes(rec.fileSizeBytes)}
-                                  </span>
-                                  {rec.compressed && (
-                                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                                      已压
+                            {supportsRecording && (
+                              <td className="py-2.5 pr-3">
+                                {rec ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      onClick={() => setActiveReplayMatch(m)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:brightness-105 transition"
+                                    >
+                                      <Play className="h-3 w-3 fill-current" /> 回放
+                                    </button>
+                                    <span className="text-[11px] text-[var(--text-secondary)]">
+                                      {formatBytes(rec.fileSizeBytes)}
                                     </span>
-                                  )}
-                                  <button
-                                    onClick={() => handleTogglePin(rec.id, rec.pinned)}
-                                    className={`rounded p-1 transition ${
-                                      rec.pinned
-                                        ? "text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                                        : "text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                    title={rec.pinned ? "已收藏（豁免自动清理）" : "收藏锁定该录像"}
-                                  >
-                                    {rec.pinned ? (
-                                      <Pin className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <PinOff className="h-3.5 w-3.5" />
+                                    {rec.compressed && (
+                                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                        已压
+                                      </span>
                                     )}
-                                  </button>
-                                  <button
-                                    disabled={Boolean(recorderStatus?.compressingId)}
-                                    onClick={() => handleCompressRow(rec.id)}
-                                    className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] disabled:opacity-40 transition"
-                                    title="使用本机 FFmpeg 手动压缩体积"
-                                  >
-                                    {isRowCompressing ? (
-                                      <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                                    ) : (
-                                      <Minimize2 className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
-                                  <button
-                                    onClick={() => api.openRecordingFolder(rec.id)}
-                                    className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition"
-                                    title="打开 MP4 所在位置"
-                                  >
-                                    <FolderOpen className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-[var(--text-tertiary)]">-</span>
-                              )}
-                            </td>
+                                    <button
+                                      onClick={() => handleTogglePin(rec.id, rec.pinned)}
+                                      className={`rounded p-1 transition ${
+                                        rec.pinned
+                                          ? "text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                          : "text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                      }`}
+                                      title={rec.pinned ? "已收藏（豁免自动清理）" : "收藏锁定该录像"}
+                                    >
+                                      {rec.pinned ? (
+                                        <Pin className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <PinOff className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                    <button
+                                      disabled={Boolean(recorderStatus?.compressingId)}
+                                      onClick={() => handleCompressRow(rec.id)}
+                                      className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] disabled:opacity-40 transition"
+                                      title="使用本机 FFmpeg 手动压缩体积"
+                                    >
+                                      {isRowCompressing ? (
+                                        <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                      ) : (
+                                        <Minimize2 className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                    <button
+                                      onClick={() => api.openRecordingFolder(rec.id)}
+                                      className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition"
+                                      title="打开 MP4 所在位置"
+                                    >
+                                      <FolderOpen className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-[var(--text-tertiary)]">-</span>
+                                )}
+                              </td>
+                            )}
                             <td className="py-2.5 text-right">
                               <div className="inline-flex items-center justify-end gap-1">
                                 {reviewableMatches[m.id] && (
@@ -1572,7 +1590,7 @@ export const MatchStats: React.FC<Props> = ({
       )}
 
       {/* Sub-Tab 3: Standalone Recording Manager (B4) */}
-      {subTab === "recordings" && (
+      {supportsRecording && subTab === "recordings" && (
         <div className="apple-card rounded-2xl p-4 space-y-3">
           {rowMessage && (
             <div className="flex items-center justify-between rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2 text-xs text-[var(--accent-text)]">

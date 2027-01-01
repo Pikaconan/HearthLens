@@ -9,10 +9,22 @@ use uuid::Uuid;
 
 static SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Battle.net account switching depends on Windows-only Battle.net process,
+/// registry and cookie handling. On platforms without support every bnet
+/// command fails fast with a clear message instead of partially running.
+fn ensure_bnet_supported() -> Result<(), String> {
+    if crate::platform::supports_bnet_account_switch() {
+        Ok(())
+    } else {
+        Err("当前平台暂不支持战网账号管理（仅 Windows 版提供）".to_string())
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn get_bnet_status(
     state: State<'_, AppState>,
 ) -> Result<BnetStatusSnapshot, String> {
+    ensure_bnet_supported()?;
     let custom_path = state.settings.lock().unwrap().bnet_exe_path.clone();
     let in_game = state.game_state.lock().unwrap().in_game;
     let accounts = state.storage.lock().unwrap().list_bnet_accounts()?;
@@ -50,6 +62,7 @@ pub(crate) async fn get_bnet_status(
 pub(crate) async fn list_bnet_accounts(
     state: State<'_, AppState>,
 ) -> Result<Vec<BnetAccount>, String> {
+    ensure_bnet_supported()?;
     let custom_path = state.settings.lock().unwrap().bnet_exe_path.clone();
     let mut accounts = state.storage.lock().unwrap().list_bnet_accounts()?;
 
@@ -89,6 +102,7 @@ pub(crate) async fn save_current_bnet_account(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<BnetAccount, String> {
+    ensure_bnet_supported()?;
     let custom_path = state.settings.lock().unwrap().bnet_exe_path.clone();
     let should_close = close_bnet_first.unwrap_or(true);
 
@@ -199,6 +213,7 @@ pub(crate) async fn switch_bnet_account(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<BnetSwitchResult, String> {
+    ensure_bnet_supported()?;
     let _switch = SWITCH.lock().await;
     let target = state
         .storage
@@ -348,6 +363,7 @@ pub(crate) async fn login_new_bnet_account(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<BnetSwitchResult, String> {
+    ensure_bnet_supported()?;
     let _switch = SWITCH.lock().await;
     let custom_path = state.settings.lock().unwrap().bnet_exe_path.clone();
     let force = force_if_hs_running.unwrap_or(false);
@@ -411,6 +427,7 @@ pub(crate) async fn update_bnet_account(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<BnetAccount, String> {
+    ensure_bnet_supported()?;
     if display_name
         .as_deref()
         .is_some_and(|name| name.trim().is_empty())
@@ -442,6 +459,7 @@ pub(crate) async fn delete_bnet_account(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
+    ensure_bnet_supported()?;
     state
         .storage
         .lock()
@@ -456,6 +474,7 @@ pub(crate) async fn delete_bnet_account(
 pub(crate) async fn detect_bnet_path(
     custom_path: Option<String>,
 ) -> Result<BnetPathDetectResult, String> {
+    ensure_bnet_supported()?;
     tokio::task::spawn_blocking(move || bnet_account::detect_bnet_exe_path(custom_path.as_deref()))
         .await
         .map_err(|e| format!("探测战网路径失败: {}", e))
@@ -463,6 +482,7 @@ pub(crate) async fn detect_bnet_path(
 
 #[tauri::command]
 pub(crate) async fn launch_bnet_client(state: State<'_, AppState>) -> Result<(), String> {
+    ensure_bnet_supported()?;
     let custom_path = state.settings.lock().unwrap().bnet_exe_path.clone();
     tokio::task::spawn_blocking(move || {
         let path_detect = bnet_account::detect_bnet_exe_path(if custom_path.trim().is_empty() {

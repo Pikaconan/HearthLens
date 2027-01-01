@@ -207,7 +207,23 @@ fn launch_validated_url(target: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn launch_validated_url(target: &str) -> Result<(), String> {
+    // `open -- <url>` never invokes a shell, so `&` / `;` in query strings are
+    // passed through literally. `--` terminates option parsing.
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("--")
+        .arg(target)
+        .status()
+        .map_err(|e| format!("无法打开系统浏览器：{e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("无法打开系统浏览器（/usr/bin/open 失败）".to_string())
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn launch_validated_url(_target: &str) -> Result<(), String> {
     Err("当前系统暂不支持外部打开".to_string())
 }

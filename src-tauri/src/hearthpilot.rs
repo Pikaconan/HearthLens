@@ -952,10 +952,14 @@ pub fn open_plugin_url(url: &str) -> Result<(), String> {
 }
 
 pub fn pick_local_path(mode: &str, initial_dir: Option<&str>) -> Result<Option<String>, String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        return pick_local_path_macos(mode, initial_dir);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (mode, initial_dir);
-        return Err("当前仅支持 Windows 文件选择框".to_string());
+        return Err("当前平台不支持原生文件选择框".to_string());
     }
 
     #[cfg(target_os = "windows")]
@@ -1015,6 +1019,45 @@ pub fn pick_local_path(mode: &str, initial_dir: Option<&str>) -> Result<Option<S
         } else {
             Ok(Some(chosen))
         }
+    }
+}
+
+/// macOS native picker via AppleScript (fixed script, shell-free).
+/// The initial directory is passed as an `osascript` argv item and never
+/// interpolated into script source, preventing AppleScript injection.
+#[cfg(target_os = "macos")]
+fn pick_local_path_macos(mode: &str, initial_dir: Option<&str>) -> Result<Option<String>, String> {
+    let init_arg = initial_dir
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty() && Path::new(s).exists())
+        .unwrap_or("");
+    let (chooser, prompt) = match mode {
+        "folder" => ("choose folder", "选择 HearthPilot 仓库根目录"),
+        "python" => ("choose file", "选择 Python 可执行文件"),
+        "log_file" => ("choose file", "选择炉石 Power.log 进行离线回放测试"),
+        _ => return Err("不支持的路径选择模式".to_string()),
+    };
+    let script = format!(
+        "on run argv\nset startPath to item 1 of argv\nif startPath is not \"\" then\nset picked to {chooser} with prompt \"{prompt}\" default location (POSIX file startPath)\nelse\nset picked to {chooser} with prompt \"{prompt}\"\nend if\nreturn POSIX path of picked\nend run"
+    );
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(&script)
+        .arg(init_arg)
+        .output()
+        .map_err(|e| format!("无法打开 macOS 选择窗口: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("-128") || stderr.to_ascii_lowercase().contains("user canceled") {
+            return Ok(None);
+        }
+        return Err(format!("文件选择框未能正常完成: {}", stderr.trim()));
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(chosen))
     }
 }
 

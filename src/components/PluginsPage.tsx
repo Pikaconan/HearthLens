@@ -44,10 +44,12 @@ import {
   type AiAdvisorConnectionResult,
   type HearthPilotEnvCheck,
   type HearthPilotState,
+  type PlatformCapabilities,
   type ReviewableMatchItem,
   type StreamOverlayState,
 } from "../types/tracker";
 import { resolveStreamOverlayBadge } from "../lib/streamOverlay";
+import { normalizePlatformCapabilities } from "../lib/platform";
 import { AiReviewModal } from "./AiReviewModal";
 import { StreamOverlayPluginDetail } from "./StreamOverlayPluginDetail";
 
@@ -87,6 +89,7 @@ interface PluginsPageProps {
   settings: AppSettings | null;
   hearthstoneRunning: boolean;
   onSettingsChanged: (s: AppSettings) => void;
+  platformCapabilities?: PlatformCapabilities;
 }
 
 const HearthPilotDetail: React.FC<PluginsPageProps> = ({
@@ -1510,7 +1513,9 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
   settings,
   hearthstoneRunning,
   onSettingsChanged,
+  platformCapabilities,
 }) => {
+  const capabilities = normalizePlatformCapabilities(platformCapabilities);
   const [selected, setSelected] = useState<PluginTab | null>(null);
   const [hpState, setHpState] = useState<HearthPilotState | null>(null);
   const [streamState, setStreamState] = useState<StreamOverlayState | null>(null);
@@ -1819,6 +1824,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = ({
           settings={settings}
           onSettingsChanged={onSettingsChanged}
           onStateChange={setStreamState}
+          supportsAutoCapture={capabilities.supportsStreamRankAutoCapture}
         />
       )}
     </div>

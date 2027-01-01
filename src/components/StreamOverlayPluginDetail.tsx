@@ -35,6 +35,8 @@ interface StreamOverlayPluginDetailProps {
   settings: AppSettings | null;
   onSettingsChanged: (s: AppSettings) => void;
   onStateChange?: (state: StreamOverlayState) => void;
+  /** macOS has no window-capture support: hide auto capture and keep manual. */
+  supportsAutoCapture?: boolean;
 }
 
 type Notice = { kind: "ok" | "err" | "info"; text: string };
@@ -112,6 +114,7 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
   settings,
   onSettingsChanged,
   onStateChange,
+  supportsAutoCapture = true,
 }) => {
   const config = useMemo(
     () => normalizeStreamOverlayConfig(settings?.streamOverlay),
@@ -136,7 +139,9 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
   const [alwaysVisible, setAlwaysVisible] = useState(config.alwaysVisible);
   const [streamerName, setStreamerName] = useState(config.streamerName);
   const [tagline, setTagline] = useState(config.tagline);
-  const [rankMode, setRankMode] = useState(config.rankMode);
+  const [rankMode, setRankMode] = useState(() =>
+    supportsAutoCapture ? config.rankMode : "manual"
+  );
   const [manualRankInput, setManualRankInput] = useState(String(config.manualRank));
   const [manualRankLabel, setManualRankLabel] = useState(config.manualRankLabel);
   const [captureX, setCaptureX] = useState(config.rankCaptureX);
@@ -186,7 +191,7 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
     setAlwaysVisible(next.alwaysVisible);
     setStreamerName(next.streamerName);
     setTagline(next.tagline);
-    setRankMode(next.rankMode);
+    setRankMode(supportsAutoCapture ? next.rankMode : "manual");
     setManualRankInput(String(next.manualRank));
     setManualRankLabel(next.manualRankLabel);
     setCaptureX(next.rankCaptureX);
@@ -202,11 +207,15 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
     setCameraMirror(next.cameraMirror);
     setCameraDeviceId(next.cameraDeviceId);
     setCameraAspect(next.cameraAspect);
-  }, []);
+  }, [supportsAutoCapture]);
 
   useEffect(() => {
     applyConfigToLocal(config);
   }, [applyConfigToLocal, config]);
+
+  useEffect(() => {
+    if (!supportsAutoCapture && rankMode !== "manual") setRankMode("manual");
+  }, [supportsAutoCapture, rankMode]);
 
   useEffect(() => {
     if (!enabled) {
@@ -385,7 +394,7 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
   };
 
   const refreshRankBadgeIfAuto = async () => {
-    if (!enabled || rankMode !== "auto_capture") return;
+    if (!supportsAutoCapture || !enabled || rankMode !== "auto_capture") return;
     setCaptureBusy(true);
     try {
       const next = await api.captureStreamOverlayRankBadge();
@@ -796,19 +805,24 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
         <div className="space-y-2.5">
           <div className="text-[11px] font-medium text-[var(--text-secondary)]">段位模式</div>
           <Segmented
-            value={rankMode}
-            options={[
-              { id: "auto_capture", label: "自动抓取左下角" },
-              { id: "manual", label: "手动数字" },
-            ]}
+            value={supportsAutoCapture ? rankMode : "manual"}
+            options={
+              supportsAutoCapture
+                ? [
+                    { id: "auto_capture", label: "自动抓取左下角" },
+                    { id: "manual", label: "手动数字" },
+                  ]
+                : [{ id: "manual", label: "手动段位" }]
+            }
             onChange={(id) => {
+              if (!supportsAutoCapture && id !== "manual") return;
               setRankMode(id);
               void saveConfig({ rankMode: id });
             }}
           />
         </div>
 
-        {rankMode === "auto_capture" && (
+        {supportsAutoCapture && rankMode === "auto_capture" && (
           <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -951,7 +965,7 @@ export const StreamOverlayPluginDetail: React.FC<StreamOverlayPluginDetailProps>
           </div>
         )}
 
-        {rankMode === "manual" && (
+        {(!supportsAutoCapture || rankMode === "manual") && (
           <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3.5">
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">

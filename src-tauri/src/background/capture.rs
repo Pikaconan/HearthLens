@@ -45,7 +45,7 @@ impl CaptureSchedule {
                 gs.current_player_id == gs.local_player_id,
             )
         };
-        let (rec_enabled, rec_quality, rec_codec, rec_dir, fps_mon_enabled, fps_mon_always) = {
+        let (rec_enabled_raw, rec_quality, rec_codec, rec_dir, fps_mon_enabled_raw, fps_mon_always) = {
             let s = state.settings.lock().unwrap();
             (
                 s.recording_enabled,
@@ -56,6 +56,15 @@ impl CaptureSchedule {
                 s.fps_monitor_always_visible,
             )
         };
+        // Safe short-circuit on platforms without WGC/Media Foundation capture:
+        // an enabled setting is silently skipped (no recording or FPS thread is
+        // ever spawned and no error is logged). Windows keeps full behavior.
+        let (rec_enabled, fps_mon_enabled) = effective_capture_flags(
+            rec_enabled_raw,
+            fps_mon_enabled_raw,
+            crate::platform::supports_recording(),
+            crate::platform::supports_fps_monitor(),
+        );
         let (is_recording, is_rec_busy) = {
             let r = state.recorder.lock().unwrap();
             (r.is_recording(), r.is_busy())
@@ -225,6 +234,20 @@ impl CaptureSchedule {
     }
 }
 
+/// Safe short-circuit for platforms without native recording/FPS capture.
+/// Enabled settings are skipped silently instead of spawning unsupported threads.
+fn effective_capture_flags(
+    recording_enabled: bool,
+    fps_monitor_enabled: bool,
+    recording_supported: bool,
+    fps_supported: bool,
+) -> (bool, bool) {
+    (
+        recording_enabled && recording_supported,
+        fps_monitor_enabled && fps_supported,
+    )
+}
+
 const REC_START_INTERVAL: Duration = Duration::from_secs(3);
 const HEARTHSTONE_WINDOW_MISSING_GRACE: Duration = Duration::from_secs(2);
 const NON_GAMEPLAY_REC_GRACE: Duration = Duration::from_secs(10);
@@ -309,6 +332,39 @@ fn take_due_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_platform_skips_recording_and_fps_without_error() {
+        // macOS (unsupported): enabled settings must become no-ops.
+        assert_eq!(effective_capture_flags(true, true, false, false), (false, false));
+        assert_eq!(effective_capture_flags(false, true, false, false), (false, false));
+        // Windows (supported): settings pass through unchanged.
+        assert_eq!(effective_capture_flags(true, true, true, true), (true, true));
+        assert_eq!(effective_capture_flags(false, true, true, true), (false, true));
+    }
+
+    #[test]
+    fn minimized_or_other_space_window_present_never_resets_match() {
+        // macOS window detection keeps reporting window_present=true while the
+        // game is minimized or on another Space (only a real process exit is
+        // None). Such a state must NEVER trigger reset_to_hub even after the
+        // missing-window grace would otherwise have expired.
+        for in_game in [true, false] {
+            let visible = plan_capture_tick(
+                in_game, true, false, false, false, true, true, true, false,
+            );
+            assert!(
+                !visible.reset_to_hub && !visible.finalize_recording,
+                "minimized/other-space game must stay tracked (in_game={in_game})"
+            );
+        }
+        // Truly exited Hearthstone (window_present=false) after grace still resets.
+        let exited = plan_capture_tick(
+            true, true, false, false, false, true, false, true, false,
+        );
+        assert!(exited.reset_to_hub, "only a genuinely missing process resets to HUB");
+        assert!(!exited.start_recording);
+    }
 
     #[test]
     fn vanished_window_after_recording_start_finalizes_and_resets_in_game() {

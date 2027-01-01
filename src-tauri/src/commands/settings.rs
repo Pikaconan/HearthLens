@@ -170,6 +170,40 @@ pub(crate) fn normalize_ai_settings(settings: &mut AppSettings) -> Result<(), St
     Ok(())
 }
 
+/// Removes replaced/newly-created macOS Keychain items around a settings
+/// transition. If the request fails anywhere before commit (validation,
+/// hotkey re-registration, SQLite commit), Drop deletes the freshly created
+/// reference and keeps the old one intact. On successful commit the replaced
+/// old reference is deleted after durability is established.
+struct SecretTransitionGuard {
+    old_key: String,
+    new_key: String,
+    committed: bool,
+}
+
+impl SecretTransitionGuard {
+    fn new(old_key: String, new_key: String) -> Self {
+        Self {
+            old_key,
+            new_key,
+            committed: false,
+        }
+    }
+
+    fn commit_succeeded(mut self) {
+        self.committed = true;
+        crate::secret::apply_transition_cleanup(&self.old_key, &self.new_key, true);
+    }
+}
+
+impl Drop for SecretTransitionGuard {
+    fn drop(&mut self) {
+        if !self.committed {
+            crate::secret::apply_transition_cleanup(&self.old_key, &self.new_key, false);
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn patch_settings(
     patch: serde_json::Value,
@@ -182,6 +216,7 @@ pub(crate) async fn patch_settings(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (
         next_candidate,
+        secret_guard,
         prev_media_path,
         theme_changed,
         lock_changed,
@@ -191,7 +226,11 @@ pub(crate) async fn patch_settings(
     ) = {
         let guard = state.settings.lock().unwrap();
         let prev_media_path = guard.stream_overlay.media_file_path.clone();
+        let prev_api_key = guard.ai_advisor_api_key.clone();
         let mut next = apply_settings_patch(&guard, &patch)?;
+        // Created immediately after seal() so ANY later validation/hotkey/commit
+        // failure rolls back a freshly created Keychain item.
+        let secret_guard = SecretTransitionGuard::new(prev_api_key, next.ai_advisor_api_key.clone());
         crate::stream_overlay::sanitize_stream_overlay_media_path(
             &mut next.stream_overlay,
             &cache_root,
@@ -206,6 +245,7 @@ pub(crate) async fn patch_settings(
             || next.overlay_toggle_hotkey != guard.overlay_toggle_hotkey;
         (
             next,
+            secret_guard,
             prev_media_path,
             theme_changed,
             lock_changed,
@@ -241,6 +281,10 @@ pub(crate) async fn patch_settings(
             }
         }
     };
+    // DB commit is durable: now it is safe to delete a replaced old Keychain
+    // item (overwrite or clear). On any earlier error path the guard's Drop
+    // already removed the newly created item instead.
+    secret_guard.commit_succeeded();
     drop(_write_guard);
     if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
         // Re-check the latest authoritative reference while holding the settings lock so an
@@ -328,8 +372,9 @@ pub(crate) async fn save_settings(
     let _write_guard = SETTINGS_HOTKEY_WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (next_candidate, prev_media_path, ai_disabled, hotkey_changed) = {
+    let (next_candidate, secret_guard, prev_media_path, ai_disabled, hotkey_changed) = {
         let guard = state.settings.lock().unwrap();
+        let prev_api_key = guard.ai_advisor_api_key.clone();
         let prev_media_path = guard.stream_overlay.media_file_path.clone();
         let mut next = settings;
         next.active_deck_id = guard.active_deck_id.clone();
@@ -345,9 +390,12 @@ pub(crate) async fn save_settings(
         next.ai_advisor_api_key = if next.ai_advisor_base_url == guard.ai_advisor_base_url {
             guard.ai_advisor_api_key.clone()
         } else {
+            // Changing endpoint clears the bound key; the old Keychain item is
+            // removed only after this commit succeeds.
             String::new()
         };
         next.ai_advisor_has_api_key = !next.ai_advisor_api_key.is_empty();
+        let secret_guard = SecretTransitionGuard::new(prev_api_key, next.ai_advisor_api_key.clone());
         normalize_counter_settings(&mut next);
         normalize_stream_overlay_settings(&mut next);
         crate::stream_overlay::sanitize_stream_overlay_media_path(
@@ -355,7 +403,7 @@ pub(crate) async fn save_settings(
             &cache_root,
         );
         let ai_disabled = guard.ai_advisor_enabled && !next.ai_advisor_enabled;
-        (next, prev_media_path, ai_disabled, hotkey_changed)
+        (next, secret_guard, prev_media_path, ai_disabled, hotkey_changed)
     };
     if hotkey_changed {
         if let Err(err) = crate::apply_overlay_hotkey(&app, &next_candidate) {
@@ -382,6 +430,8 @@ pub(crate) async fn save_settings(
             }
         }
     };
+    // Durable commit: delete a replaced/cleared old Keychain reference now.
+    secret_guard.commit_succeeded();
     drop(_write_guard);
     if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
         // Re-check the latest authoritative reference while holding the settings lock so an

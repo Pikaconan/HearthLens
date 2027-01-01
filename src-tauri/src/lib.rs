@@ -24,6 +24,7 @@ mod overlay_profiles;
 pub mod overlay_win32;
 pub mod parser;
 mod pending;
+pub mod platform;
 pub mod recorder;
 mod recording_files;
 mod recording_session;
@@ -503,7 +504,14 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // macOS Carbon hotkey operations must run on the main thread; register
+            // the dispatcher before any hotkey apply/shutdown call.
+            crate::hotkey::register_main_dispatcher(app.handle().clone());
             apply_main_window_theme(app.handle(), &startup_theme_mode);
+            // macOS: full-screen Space overlay level/collection behavior (no-op on Windows).
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                overlay_win32::configure_overlay_window(&overlay);
+            }
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.show();
                 let _ = main_win.unminimize();
@@ -578,6 +586,8 @@ pub fn run() {
             commands::cards::get_card_facets,
             commands::cards::get_card_detail,
             commands::diagnostics::get_log_config_status,
+            commands::platform::get_platform_capabilities,
+            commands::platform::open_macos_privacy_settings,
             commands::diagnostics::apply_log_config,
             commands::meta::get_meta_cloud_manifest,
             commands::meta::refresh_meta_cloud_manifest,
@@ -664,6 +674,15 @@ mod secret;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_capability_builders_cover_desktop_contract() {
+        let windows = platform::build_capabilities("windows", true, true);
+        assert!(windows.supports_recording && windows.supports_stream_rank_auto_capture);
+        let macos = platform::build_capabilities("macos", false, true);
+        assert!(!macos.supports_recording && !macos.supports_bnet_account_switch);
+        assert!(!macos.macos_accessibility_granted && macos.macos_screen_recording_granted);
+    }
 
     #[test]
     fn temp_hidden_state_blocks_overlay_unlock_until_restored() {

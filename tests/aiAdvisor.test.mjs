@@ -348,9 +348,24 @@ test("summary, cloud refresh and local mulligan paths stay independent", () => {
 });
 test("release checks tag input before checkout and verifies commit and versions twice", () => {
   const workflow = readFileSync(".github/workflows/release.yml", "utf8");
-  assert.ok(workflow.indexOf("-cnotmatch") < workflow.indexOf("actions/checkout"));
-  assert.match(workflow, /ref: refs\/tags\//);
-  for (const part of ["git rev-parse --verify HEAD","git ls-remote","src-tauri/tauri.conf.json","cargo metadata"]) {
-    assert.equal(workflow.split(part).length, 3);
+  const macJobIndex = workflow.indexOf("release-macos:");
+  assert.ok(macJobIndex > 0, "release-macos job must exist");
+  const windowsJob = workflow.slice(0, macJobIndex);
+  const macosJob = workflow.slice(macJobIndex);
+  // Windows keeps its original tag-input-before-checkout guard.
+  assert.ok(windowsJob.indexOf("-cnotmatch") < windowsJob.indexOf("actions/checkout"));
+  for (const job of [windowsJob, macosJob]) {
+    assert.match(job, /ref: refs\/tags\//);
+    for (const part of ["git rev-parse --verify HEAD","git ls-remote","src-tauri/tauri.conf.json","cargo metadata"]) {
+      assert.equal(job.split(part).length, 3, `${part} must be checked twice per release job`);
+    }
   }
+  // Each job resolves/validates its tag before checkout and installs the macOS
+  // universal targets only in the macOS job.
+  const macCheckout = macosJob.indexOf("actions/checkout");
+  assert.ok(macosJob.indexOf("Resolve release tag") < macCheckout);
+  assert.ok(macosJob.indexOf("Verify tag and versions before build") > macCheckout);
+  assert.match(macosJob, /aarch64-apple-darwin,x86_64-apple-darwin/);
+  assert.match(macosJob, /--config src-tauri\/tauri\.macos\.conf\.json --target universal-apple-darwin --bundles dmg/);
+  assert.match(macosJob, /needs: release-windows/);
 });

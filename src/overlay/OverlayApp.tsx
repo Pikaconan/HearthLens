@@ -5,6 +5,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { appLocalDataDir } from "@tauri-apps/api/path";
 import { Lock, RotateCcw } from "lucide-react";
 import { api, events } from "../lib/tauri";
+import { normalizePlatformCapabilities } from "../lib/platform";
 import { subscribeOverlayVisibility } from "../lib/streamOverlay";
 import {
   normalizeMulliganRank,
@@ -36,6 +37,7 @@ import {
   type OverlayPanelKey,
   type OverlayPanelLayout,
   type PanelPosition,
+  type PlatformCapabilities,
   type RecorderStatus,
   type StreamOverlayState,
 } from "../types/tracker";
@@ -68,6 +70,9 @@ export const OverlayApp: React.FC = () => {
   const [measuredPanelSizes, setMeasuredPanelSizes] = useState<
     Partial<Record<OverlayPanelKey, OverlayPanelSize>>
   >({});
+  const [platformCapabilities, setPlatformCapabilities] = useState<PlatformCapabilities>(() =>
+    normalizePlatformCapabilities(null)
+  );
   const [recorderStatus, setRecorderStatus] = useState<RecorderStatus | null>(null);
   const [fpsMetrics, setFpsMetrics] = useState<FpsMetrics | null>(null);
   const [hpState, setHpState] = useState<HearthPilotState | null>(null);
@@ -615,6 +620,10 @@ export const OverlayApp: React.FC = () => {
     window.addEventListener("wheel", onNativeWheel, { passive: true, capture: true });
     window.addEventListener("contextmenu", onContextMenu, { capture: true });
     window.addEventListener("dblclick", onDblClick, { capture: true });
+    api
+      .getPlatformCapabilities()
+      .then(setPlatformCapabilities)
+      .catch(() => {});
     api.getRecorderStatus().then(setRecorderStatus).catch(console.error);
     api.getFpsMetrics().then(setFpsMetrics).catch(console.error);
     api.getHearthPilotState().then(setHpState).catch(() => {});
@@ -1282,6 +1291,8 @@ export const OverlayApp: React.FC = () => {
         recorderStatus={recorderStatus}
         fpsMetrics={fpsMetrics}
         showGameplayPanels={showGameplayPanels}
+        supportsRecording={platformCapabilities.supportsRecording}
+        supportsFpsMonitor={platformCapabilities.supportsFpsMonitor}
       />
       <LiveCardPanel
         controls={controls}

@@ -246,3 +246,54 @@ test("generator is pure vector using built-in modules only and never reads git m
   assert.equal(/git\s+show|execFileSync|execSync|spawnSync/.test(src), false, "no git master dependency");
   assert.equal(/HEAD:src-tauri/.test(src), false, "must not read ICO from git HEAD");
 });
+
+test("128x128@2x.png matches the 256px ICO frame and icon.icns is a valid ICNS container", () => {
+  const { frames } = loadIconSet();
+  const png256 = readFileSync("src-tauri/icons/128x128@2x.png");
+  const frame256 = frames.find((frame) => frame.width === 256);
+  assert.ok(frame256);
+  assert.equal(png256.equals(frame256.png), true, "128x128@2x.png must equal the 256px ICO frame");
+  assert.equal(decodePngRgba(png256, "128x128@2x.png").width, 256);
+
+  const icns = readFileSync("src-tauri/icons/icon.icns");
+  assert.equal(icns.toString("ascii", 0, 4), "icns");
+  assert.equal(icns.readUInt32BE(4), icns.length, "ICNS total length header must match file size");
+  let offset = 8;
+  const chunks = new Map();
+  while (offset < icns.length) {
+    assert.ok(offset + 8 <= icns.length, "ICNS chunk header fits");
+    const type = icns.toString("ascii", offset, offset + 4);
+    const length = icns.readUInt32BE(offset + 4);
+    assert.ok(length >= 8, `${type}: chunk length includes header`);
+    assert.ok(offset + length <= icns.length, `${type}: chunk payload fits`);
+    const payload = icns.subarray(offset + 8, offset + length);
+    assert.ok(payload.subarray(0, 8).equals(PNG_SIGNATURE), `${type}: PNG payload`);
+    assert.equal(chunks.has(type), false, `${type}: unique chunk`);
+    chunks.set(type, payload);
+    offset += length;
+  }
+  assert.equal(offset, icns.length, "ICNS chunks fill the container exactly");
+  const expected = {
+    icp4: 16,
+    icp5: 32,
+    icp6: 64,
+    ic07: 128,
+    ic08: 256,
+    ic09: 512,
+    ic10: 1024,
+  };
+  for (const [type, size] of Object.entries(expected)) {
+    const payload = chunks.get(type);
+    assert.ok(payload, `missing ICNS chunk ${type}`);
+    const decoded = decodePngRgba(payload, `ICNS ${type}`);
+    assert.equal(decoded.width, size, `${type}: width`);
+    assert.equal(decoded.height, size, `${type}: height`);
+    assert.equal(decoded.bitDepth, 8);
+    assert.equal(decoded.colorType, 6);
+  }
+  // Retina aliases reuse the same crisp PNG frames.
+  assert.ok(chunks.get("ic11").equals(chunks.get("icp5")));
+  assert.ok(chunks.get("ic12").equals(chunks.get("icp6")));
+  assert.ok(chunks.get("ic13").equals(chunks.get("ic08")));
+  assert.ok(chunks.get("ic14").equals(chunks.get("ic09")));
+});

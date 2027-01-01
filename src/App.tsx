@@ -23,6 +23,14 @@ import {
 } from "lucide-react";
 import { api, events } from "./lib/tauri";
 import {
+  normalizePlatformCapabilities,
+  onboardingStepCount as onboardingStepsFor,
+  resolveMainTab,
+  showsRecordingUi,
+  visibleNavTabs,
+  type MainTabId,
+} from "./lib/platform";
+import {
   applyMainTheme,
   normalizeThemeMode,
   readCachedThemeMode,
@@ -38,6 +46,7 @@ import type {
   MatchRecord,
   MatchStatsOverview,
   MetaCompareRequest,
+  PlatformCapabilities,
   RecorderStatus,
   RecordingStorageSummary,
   ThemeMode,
@@ -135,6 +144,13 @@ export const App: React.FC = () => {
   const [recordingSummary, setRecordingSummary] = useState<RecordingStorageSummary | null>(null);
   const [initErrors, setInitErrors] = useState<string[]>([]);
   const [overlayTempHidden, setOverlayTempHidden] = useState(false);
+  const [platformCapabilities, setPlatformCapabilities] = useState<PlatformCapabilities>(() =>
+    normalizePlatformCapabilities(null)
+  );
+  // Ref keeps long-lived event subscriptions stable across capability updates
+  // so they never resubscribe or replay buffered events.
+  const platformCapabilitiesRef = useRef(platformCapabilities);
+  platformCapabilitiesRef.current = platformCapabilities;
 
   // Sync resolved theme to DOM whenever mode or OS preference changes
   useEffect(() => {
@@ -242,6 +258,10 @@ export const App: React.FC = () => {
     const prefs = subscribeGame(events.onSettingsUpdated, api.getSettings, setSettings);
     settingsSubscription.current = prefs;
     const tasks: Array<{ label: string; run: () => Promise<void> }> = [
+      {
+        label: "平台能力检测",
+        run: () => api.getPlatformCapabilities().then(setPlatformCapabilities),
+      },
       { label: "卡组库", run: () => api.listDecks().then(setDecks) },
       { label: "对局状态", run: game.refresh },
       { label: "战绩总览", run: () => api.getMatchStats().then(setStats) },
@@ -301,7 +321,7 @@ export const App: React.FC = () => {
         ) {
           setStatsDeck(null);
           setFocusDeckId(null);
-          setTab(nextTab);
+          setTab(resolveMainTab(nextTab as MainTabId, platformCapabilitiesRef.current));
         }
       }),
     ];
@@ -346,6 +366,28 @@ export const App: React.FC = () => {
     }
   };
 
+  const supportsRecording = platformCapabilities.supportsRecording;
+  const supportsBnetAccountSwitch = platformCapabilities.supportsBnetAccountSwitch;
+  const onboardingStepCount = onboardingStepsFor(platformCapabilities);
+
+  // macOS: never show the recording onboarding step; complete from step 1.
+  useEffect(() => {
+    if (!supportsRecording && onboardingStep === 2) setOnboardingStep(1);
+  }, [supportsRecording, onboardingStep]);
+
+  // Hide Battle.net accounts on unsupported platforms and fall back to a safe tab.
+  useEffect(() => {
+    if (!supportsBnetAccountSwitch && tab === "accounts") setTab("decks");
+  }, [supportsBnetAccountSwitch, tab]);
+
+  const handleOnboardingAdvance = () => {
+    if (!supportsRecording) {
+      void handleRecordingOnboardingChoice(false);
+      return;
+    }
+    setOnboardingStep(2);
+  };
+
   const isCardDbReady = Boolean(
     cardDb && (cardDb.source === "hearthstonejson" || cardDb.source === "local-cache")
   );
@@ -380,7 +422,7 @@ export const App: React.FC = () => {
 
           {/* Nav */}
           <nav className="space-y-1">
-            {navItems.map((item) => {
+            {visibleNavTabs(navItems, platformCapabilities).map((item) => {
               const active = tab === item.id;
               return (
                 <button
@@ -625,10 +667,11 @@ export const App: React.FC = () => {
               recorderStatus={recorderStatus}
               storageSummary={recordingSummary}
               maxRecordingCount={settings?.recordingMaxCount ?? 10}
+              supportsRecording={showsRecordingUi(platformCapabilities)}
               onRefresh={refreshMatches}
             />
           )}
-          {tab === "accounts" && (
+          {tab === "accounts" && supportsBnetAccountSwitch && (
             <BnetAccountManager
               settings={settings}
               hearthstoneRunning={hearthstoneRunning}
@@ -641,6 +684,7 @@ export const App: React.FC = () => {
               settings={settings}
               hearthstoneRunning={hearthstoneRunning}
               onSettingsChanged={setSettings}
+              platformCapabilities={platformCapabilities}
             />
           )}
           {tab === "settings" && (
@@ -649,6 +693,7 @@ export const App: React.FC = () => {
               logConfig={logConfig}
               cardDb={cardDb}
               storageSummary={recordingSummary}
+              platformCapabilities={platformCapabilities}
               onSettingsChanged={setSettings}
               onLogConfigChanged={setLogConfig}
               onCardDbChanged={setCardDb}
@@ -672,16 +717,20 @@ export const App: React.FC = () => {
                     onboardingStep === 1 ? "bg-[var(--accent)]" : "bg-emerald-500"
                   }`}
                 />
-                <span
-                  className={`h-1.5 w-6 rounded-full transition-colors ${
-                    onboardingStep === 2 ? "bg-[var(--accent)]" : "bg-[var(--border-strong)]"
-                  }`}
-                />
-                <span className="ml-1 font-mono">{onboardingStep}/2</span>
+                {supportsRecording && (
+                  <span
+                    className={`h-1.5 w-6 rounded-full transition-colors ${
+                      onboardingStep === 2 ? "bg-[var(--accent)]" : "bg-[var(--border-strong)]"
+                    }`}
+                  />
+                )}
+                <span className="ml-1 font-mono">
+                  {Math.min(onboardingStep, onboardingStepCount)}/{onboardingStepCount}
+                </span>
               </div>
             </div>
 
-            {onboardingStep === 1 ? (
+            {onboardingStep === 1 || !supportsRecording ? (
               <>
                 <div className="flex items-start gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -745,7 +794,7 @@ export const App: React.FC = () => {
                     type="button"
                     disabled={syncingOnboardingDb}
                     onClick={() =>
-                      isCardDbReady ? handleOnboardingSyncCardDb() : setOnboardingStep(2)
+                      isCardDbReady ? handleOnboardingSyncCardDb() : handleOnboardingAdvance()
                     }
                     className="apple-btn-secondary rounded-xl px-3.5 py-2 text-xs font-medium"
                   >
@@ -754,10 +803,10 @@ export const App: React.FC = () => {
                   {isCardDbReady ? (
                     <button
                       type="button"
-                      onClick={() => setOnboardingStep(2)}
+                      onClick={handleOnboardingAdvance}
                       className="apple-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
                     >
-                      下一步
+                      {supportsRecording ? "下一步" : "完成引导"}
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   ) : (

@@ -2,16 +2,45 @@ use crate::log_watcher::find_latest_power_log;
 use crate::models::LogConfigStatus;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const REQUIRED_SECTIONS: &[&str] = &["Power", "LoadingScreen", "Decks"];
 
+/// Resolve Hearthstone's `log.config` path for an arbitrary target OS.
+///
+/// - Windows: `%LOCALAPPDATA%\Blizzard\Hearthstone\log.config`
+/// - macOS: `~/Library/Preferences/Blizzard/Hearthstone/log.config`
+///   (Hearthstone on macOS reads the file from the user's Preferences
+///   directory, NOT from `Library/Application Support`.)
+///
+/// Pure so Windows CI can directly unit-test the macOS mapping.
+pub fn log_config_path_for(
+    target_os: &str,
+    home_dir: Option<&Path>,
+    data_local_dir: Option<&Path>,
+) -> PathBuf {
+    match target_os {
+        "macos" => home_dir
+            .unwrap_or_else(|| Path::new("."))
+            .join("Library")
+            .join("Preferences")
+            .join("Blizzard")
+            .join("Hearthstone")
+            .join("log.config"),
+        _ => data_local_dir
+            .unwrap_or_else(|| Path::new("."))
+            .join("Blizzard")
+            .join("Hearthstone")
+            .join("log.config"),
+    }
+}
+
 pub fn log_config_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Blizzard")
-        .join("Hearthstone")
-        .join("log.config")
+    log_config_path_for(
+        std::env::consts::OS,
+        dirs::home_dir().as_deref(),
+        dirs::data_local_dir().as_deref(),
+    )
 }
 
 fn parse_ini(content: &str) -> BTreeMap<String, BTreeMap<String, String>> {
@@ -152,6 +181,48 @@ pub fn ensure_log_config() -> Result<LogConfigStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_log_config_path_matches_each_platform_layout() {
+        let home = Path::new("/Users/tester");
+        let mac_data = home.join("Library").join("Application Support");
+        let expected_mac = home
+            .join("Library")
+            .join("Preferences")
+            .join("Blizzard")
+            .join("Hearthstone")
+            .join("log.config");
+        assert_eq!(
+            log_config_path_for("macos", Some(home), Some(&mac_data)),
+            expected_mac,
+            "macOS Hearthstone reads log.config from Preferences, not Application Support"
+        );
+        // Build the Windows expectation from the same host Path::join so the
+        // assertion stays separator-correct on POSIX (macOS CI) and Windows.
+        let win_home = Path::new("C:\\Users\\tester");
+        let win_local = win_home
+            .join("AppData")
+            .join("Local");
+        let expected_win = win_local
+            .join("Blizzard")
+            .join("Hearthstone")
+            .join("log.config");
+        assert_eq!(
+            log_config_path_for("windows", Some(win_home), Some(&win_local)),
+            expected_win
+        );
+        // Missing home on macOS must never fall back to data_local_dir; the
+        // relative path keeps the exact Preferences/.../log.config suffix.
+        let fallback = log_config_path_for("macos", None, Some(&mac_data));
+        let expected_relative = PathBuf::from(".")
+            .join("Library")
+            .join("Preferences")
+            .join("Blizzard")
+            .join("Hearthstone")
+            .join("log.config");
+        assert_eq!(fallback, expected_relative);
+        assert!(!fallback.to_string_lossy().contains("Application Support"));
+    }
 
     #[test]
     fn test_ini_roundtrip_preserves_custom_sections() {

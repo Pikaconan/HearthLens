@@ -8,15 +8,23 @@ interface StatusPanelsProps {
   recorderStatus: RecorderStatus | null;
   fpsMetrics: FpsMetrics | null;
   showGameplayPanels: boolean;
+  supportsRecording?: boolean;
+  supportsFpsMonitor?: boolean;
 }
 
 export function StatusPanels({
-  controls, settings, recorderStatus, fpsMetrics, showGameplayPanels,
+  controls,
+  settings,
+  recorderStatus,
+  fpsMetrics,
+  showGameplayPanels,
+  supportsRecording = true,
+  supportsFpsMonitor = true,
 }: StatusPanelsProps) {
   const { locked } = controls;
   return (
     <>
-      {(recorderStatus?.recording || !locked) && (
+      {supportsRecording && (recorderStatus?.recording || !locked) && (
         <DraggablePanel
           panelKey="recordingIndicator"
           {...controls}
@@ -53,9 +61,10 @@ export function StatusPanels({
         </DraggablePanel>
       )}
 
-      {(((settings?.fpsMonitorEnabled ?? true) &&
-        (showGameplayPanels || Boolean(settings?.fpsMonitorAlwaysVisible))) ||
-        !locked) && (
+      {supportsFpsMonitor &&
+        (((settings?.fpsMonitorEnabled ?? true) &&
+          (showGameplayPanels || Boolean(settings?.fpsMonitorAlwaysVisible))) ||
+          !locked) && (
         <DraggablePanel
           panelKey="fpsMonitor"
           {...controls}

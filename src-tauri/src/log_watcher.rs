@@ -3,38 +3,83 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-fn candidate_logs_dirs() -> Vec<PathBuf> {
+/// Resolve candidate Hearthstone `Logs` directories for an arbitrary OS.
+///
+/// The live install directory (derived from the running process) always comes
+/// first, followed by conventional install locations and finally the Blizzard
+/// per-user preferences directories. Duplicates are removed while preserving
+/// priority order. Pure so Windows CI can verify the macOS list.
+pub fn candidate_logs_dirs_for(
+    target_os: &str,
+    install_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    data_local_dir: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut dirs_list = Vec::new();
-    // 1. Live running Hearthstone.exe directory (most accurate on any drive/custom install)
-    if let Some(install_dir) = find_hearthstone_install_dir() {
-        dirs_list.push(install_dir.join("Logs"));
-    }
-    // 2. Common Windows Hearthstone installation paths
-    for p in [
-        r"C:\Program Files (x86)\Hearthstone\Logs",
-        r"C:\Program Files\Hearthstone\Logs",
-        r"D:\Hearthstone\Logs",
-        r"D:\Games\Hearthstone\Logs",
-        r"D:\Battle.net\Hearthstone\Logs",
-        r"E:\Hearthstone\Logs",
-        r"E:\Games\Hearthstone\Logs",
-        r"C:\Hearthstone\Logs",
-    ] {
-        let pb = PathBuf::from(p);
+    let mut push_unique = |pb: PathBuf| {
         if !dirs_list.contains(&pb) {
             dirs_list.push(pb);
         }
+    };
+
+    // 1. Live running Hearthstone process directory (most accurate on any drive/custom install)
+    if let Some(install_dir) = install_dir {
+        push_unique(install_dir.join("Logs"));
     }
-    // 3. Fallback: %LOCALAPPDATA%\Blizzard\Hearthstone\Logs
-    let local = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Blizzard")
-        .join("Hearthstone")
-        .join("Logs");
-    if !dirs_list.contains(&local) {
-        dirs_list.push(local);
+
+    match target_os {
+        "macos" => {
+            let home = home_dir.unwrap_or_else(|| Path::new("."));
+            push_unique(PathBuf::from("/Applications/Hearthstone/Logs"));
+            push_unique(home.join("Applications").join("Hearthstone").join("Logs"));
+            push_unique(
+                home.join("Library")
+                    .join("Preferences")
+                    .join("Blizzard")
+                    .join("Hearthstone")
+                    .join("Logs"),
+            );
+            push_unique(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("Blizzard")
+                    .join("Hearthstone")
+                    .join("Logs"),
+            );
+        }
+        _ => {
+            // 2. Common Windows Hearthstone installation paths
+            for p in [
+                r"C:\Program Files (x86)\Hearthstone\Logs",
+                r"C:\Program Files\Hearthstone\Logs",
+                r"D:\Hearthstone\Logs",
+                r"D:\Games\Hearthstone\Logs",
+                r"D:\Battle.net\Hearthstone\Logs",
+                r"E:\Hearthstone\Logs",
+                r"E:\Games\Hearthstone\Logs",
+                r"C:\Hearthstone\Logs",
+            ] {
+                push_unique(PathBuf::from(p));
+            }
+            // 3. Fallback: %LOCALAPPDATA%\Blizzard\Hearthstone\Logs
+            let local = data_local_dir
+                .unwrap_or_else(|| Path::new("."))
+                .join("Blizzard")
+                .join("Hearthstone")
+                .join("Logs");
+            push_unique(local);
+        }
     }
     dirs_list
+}
+
+fn candidate_logs_dirs() -> Vec<PathBuf> {
+    candidate_logs_dirs_for(
+        std::env::consts::OS,
+        find_hearthstone_install_dir().as_deref(),
+        dirs::home_dir().as_deref(),
+        dirs::data_local_dir().as_deref(),
+    )
 }
 
 /// Find the newest Hearthstone session directory (`Hearthstone_YYYY_MM_DD_HH_MM_SS`),
@@ -757,6 +802,83 @@ fn read_latest_scene_from_file(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_logs_dirs_macos_prefers_running_install_and_dedupes() {
+        let home = Path::new("/Users/tester");
+        let install = Path::new("/Applications/Hearthstone");
+        let mac_data = home.join("Library").join("Application Support");
+        let list = candidate_logs_dirs_for("macos", Some(install), Some(home), Some(&mac_data));
+        let expected = vec![
+            install.join("Logs"),
+            home.join("Applications").join("Hearthstone").join("Logs"),
+            home.join("Library")
+                .join("Preferences")
+                .join("Blizzard")
+                .join("Hearthstone")
+                .join("Logs"),
+            home.join("Library")
+                .join("Application Support")
+                .join("Blizzard")
+                .join("Hearthstone")
+                .join("Logs"),
+        ];
+        assert_eq!(
+            list, expected,
+            "macOS candidates must keep priority order and dedupe /Applications/Hearthstone/Logs"
+        );
+    }
+
+    #[test]
+    fn candidate_logs_dirs_macos_includes_all_standard_locations_without_running_process() {
+        let home = Path::new("/Users/tester");
+        let list = candidate_logs_dirs_for("macos", None, Some(home), None);
+        let expected = [
+            PathBuf::from("/Applications/Hearthstone/Logs"),
+            home.join("Applications").join("Hearthstone").join("Logs"),
+            home.join("Library")
+                .join("Preferences")
+                .join("Blizzard")
+                .join("Hearthstone")
+                .join("Logs"),
+            home.join("Library")
+                .join("Application Support")
+                .join("Blizzard")
+                .join("Hearthstone")
+                .join("Logs"),
+        ];
+        for needle in expected {
+            assert!(
+                list.contains(&needle),
+                "missing macOS candidate {needle:?}"
+            );
+        }
+        let mut deduped = list.clone();
+        deduped.dedup();
+        assert_eq!(deduped.len(), list.len(), "candidates must stay deduplicated");
+    }
+
+    #[test]
+    fn candidate_logs_dirs_windows_keeps_running_install_first_and_localappdata_last() {
+        let data = Path::new("C:\\Users\\tester\\AppData\\Local");
+        let install = Path::new("D:\\Custom\\Hearthstone");
+        let list = candidate_logs_dirs_for(
+            "windows",
+            Some(install),
+            Some(Path::new("C:\\Users\\tester")),
+            Some(data),
+        );
+        // Compare against host-joined expectations so POSIX macOS CI does not
+        // expect backslash separators from Path::join.
+        assert_eq!(list.first().unwrap(), &install.join("Logs"));
+        assert_eq!(
+            list.last().unwrap(),
+            &data.join("Blizzard").join("Hearthstone").join("Logs")
+        );
+        assert!(list
+            .iter()
+            .any(|p| p == Path::new("C:\\Program Files (x86)\\Hearthstone\\Logs")));
+    }
 
     #[test]
     fn test_decks_log_tailer_parses_collection_and_selected_deck() {

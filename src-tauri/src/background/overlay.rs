@@ -2,7 +2,7 @@ use crate::models::{CursorPosEvent, MouseWheelEvent};
 use crate::{overlay_win32, AppState};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub(super) fn spawn(app_win: AppHandle) {
     let (wheel_tx, wheel_rx) = std::sync::mpsc::channel::<(i32, i32, i32)>();
@@ -55,7 +55,7 @@ pub(super) fn spawn(app_win: AppHandle) {
                 }
                 let just_restored = was_temp_hidden;
                 was_temp_hidden = false;
-                // Drain pass-through Win32 mouse wheel events and forward relative coordinates to overlay
+                // Drain pass-through global mouse wheel events and forward relative logical coordinates to overlay
                 while let Ok((wx, wy, delta)) = wheel_rx.try_recv() {
                     if locked && overlay.is_visible().unwrap_or(false) {
                         if let (Ok(pos), Ok(size), Ok(scale)) = (
@@ -63,13 +63,20 @@ pub(super) fn spawn(app_win: AppHandle) {
                             overlay.outer_size(),
                             overlay.scale_factor(),
                         ) {
-                            if wx >= pos.x
-                                && wx <= pos.x + size.width as i32
-                                && wy >= pos.y
-                                && wy <= pos.y + size.height as i32
-                            {
-                                let rel_x = (wx - pos.x) as f64 / scale;
-                                let rel_y = (wy - pos.y) as f64 / scale;
+                            // On Windows wheel coordinates are physical pixels; on macOS
+                            // Quartz events are global logical points while Tauri's
+                            // outer_position/outer_size stay physical. The shared mapping
+                            // handles both spaces and Retina scale factors.
+                            let (rel_x, rel_y, inside) =
+                                overlay_win32::map_global_point_to_overlay_logical(
+                                    wx as f64,
+                                    wy as f64,
+                                    overlay_win32::global_input_is_logical(),
+                                    (pos.x, pos.y),
+                                    (size.width, size.height),
+                                    scale,
+                                );
+                            if inside {
                                 let _ = app_win.emit(
                                     "overlay-mouse-wheel",
                                     MouseWheelEvent {
@@ -84,7 +91,10 @@ pub(super) fn spawn(app_win: AppHandle) {
                 }
                 // Follow Hearthstone window & scene-aware auto-show/hide every ~200ms
                 if tick_count % 6 == 0 || just_restored {
-                    let hs_rect_opt = overlay_win32::find_hearthstone_window();
+                    // One macOS NSWorkspace sample per poll (window rect + own
+                    // process foreground), reused for the overlay focus check.
+                    let tracking_sample = overlay_win32::sample_hearthstone_window();
+                    let hs_rect_opt = tracking_sample.rect;
                     let hs_running = hs_rect_opt.is_some()
                         || overlay_win32::find_hearthstone_hwnd_and_pid().is_some();
                     if last_hs_running != Some(hs_running) {
@@ -135,7 +145,9 @@ pub(super) fn spawn(app_win: AppHandle) {
                                 .ok()
                                 .map(|h| overlay_win32::is_window_foreground(h.0 as isize))
                                 .unwrap_or(false);
-                            #[cfg(not(target_os = "windows"))]
+                            #[cfg(target_os = "macos")]
+                            let overlay_focused = tracking_sample.self_foreground;
+                            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                             let overlay_focused = false;
 
                             let hs_or_overlay_active = rect.is_foreground || overlay_focused;
@@ -151,11 +163,8 @@ pub(super) fn spawn(app_win: AppHandle) {
                                             || show_live_card_standalone)));
 
                             if last_rect != Some(rect) && !rect.is_minimized {
-                                let _ = overlay.set_position(PhysicalPosition::new(rect.x, rect.y));
-                                let _ = overlay.set_size(PhysicalSize::new(
-                                    rect.width as u32,
-                                    rect.height as u32,
-                                ));
+                                // Physical pixels on Windows, logical points on macOS.
+                                overlay_win32::apply_overlay_rect(&overlay, &rect);
                             }
                             last_rect = Some(rect);
 
@@ -191,12 +200,16 @@ pub(super) fn spawn(app_win: AppHandle) {
                         overlay.outer_size(),
                         overlay.scale_factor(),
                     ) {
-                        let rel_x = (cx - pos.x) as f64 / scale;
-                        let rel_y = (cy - pos.y) as f64 / scale;
-                        let inside = cx >= pos.x
-                            && cx <= pos.x + size.width as i32
-                            && cy >= pos.y
-                            && cy <= pos.y + size.height as i32;
+                        // Physical pixels on Windows, global logical points on macOS.
+                        let (rel_x, rel_y, inside) =
+                            overlay_win32::map_global_point_to_overlay_logical(
+                                cx as f64,
+                                cy as f64,
+                                overlay_win32::global_input_is_logical(),
+                                (pos.x, pos.y),
+                                (size.width, size.height),
+                                scale,
+                            );
                         let _ = app_win.emit(
                             "overlay-cursor-pos",
                             CursorPosEvent {

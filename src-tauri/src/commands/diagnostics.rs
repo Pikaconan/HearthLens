@@ -53,5 +53,14 @@ pub(crate) async fn open_logs_folder(app: AppHandle) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        // Shell-free: hand the directory to LaunchServices via /usr/bin/open.
+        std::process::Command::new("/usr/bin/open")
+            .arg("--")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开日志目录: {e}"))?;
+    }
     Ok(())
 }

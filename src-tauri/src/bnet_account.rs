@@ -409,6 +409,7 @@ pub fn match_saved_account_id(accounts: &[BnetAccount], live: &BnetLiveState) ->
     None
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn extract_exe_from_command_line(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

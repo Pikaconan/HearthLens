@@ -1000,17 +1000,18 @@
   <!-- Hero Section -->
   <section class="hero" id="hero">
     <div class="container">
-      <div class="eyebrow">Tauri v2 · Rust + React 19 · 纯官方日志驱动</div>
+      <div class="eyebrow">Tauri v2 · Rust + React 19 · 纯官方日志驱动 · Windows + macOS 双平台 · v0.9.0</div>
       <h1>
         轻若无物，<br />
         <span class="hero-gradient-text">洞悉每一回合胜机。</span>
       </h1>
       <p>
-        HearthLens（炉镜）是一款面向 Windows 平台《炉石传说》的现代开源记牌器。
-        零内存读取、不注入进程，集双向透明记牌、起手留牌建议、全量卡牌图鉴、41 项可自定义机制计数器、GPU 零拷贝录屏、驴子网环境卡组、<strong>卡组对比（Deck Diff）</strong>、<strong>构筑新套牌（Deck Builder，含全量 11 套奇闻 / 牛头人乐队备牌 / 奇利亚斯模块 / 重印归并限张）</strong>、卡组库首屏焕新、全站高清卡图悬停预览、战网双号切换、全局快捷键临时隐藏（<code>Ctrl+Shift+H</code>）、浮窗自适应游戏窗口缩放、奇闻卡双向牌库追踪与 HearthPilot / AI 军师 / 直播浮窗三扩展插件于一身。
+        HearthLens（炉镜）是一款面向 <strong>Windows 与 macOS 双平台</strong>《炉石传说》的现代开源记牌器。
+        零内存读取、不注入进程，集双向透明记牌、起手留牌建议、全量卡牌图鉴、41 项可自定义机制计数器、Windows GPU 零拷贝录屏、驴子网环境卡组、<strong>卡组对比（Deck Diff）</strong>、<strong>构筑新套牌（Deck Builder，含全量 11 套奇闻 / 牛头人乐队备牌 / 奇利亚斯模块 / 重印归并限张）</strong>、卡组库首屏焕新、全站高清卡图悬停预览、战网双号切换（Windows）、全局快捷键临时隐藏（<code>Ctrl+Shift+H</code>，macOS 兼容 <code>Option</code> 别名）、浮窗自适应游戏窗口缩放、奇闻卡双向牌库追踪、HearthPilot / AI 军师 / 直播浮窗三扩展插件，以及 macOS 原生 <strong>非激活 NSPanel 全屏 Space 置顶浮窗</strong>、120Hz 跟手拖拽、Keychain 密钥托管与原生 <code>log.config</code> 适配于一身。
       </p>
       <div class="hero-cta">
         <a href="https://data.hearthlens.cn/dl/latest" target="_blank" rel="noopener noreferrer" class="btn-primary">下载 Windows 客户端</a>
+        <a href="https://github.com/Pikaconan/HearthLens/releases" target="_blank" rel="noopener noreferrer" class="btn-secondary">下载 macOS 客户端</a>
         <a href="#hud" class="btn-secondary">探索浮窗 HUD</a>
       </div>
 
@@ -1030,10 +1031,14 @@
         </span>
       </div>
 
+      <p style="font-size: 13px; color: var(--text-secondary); margin: -18px 0 24px; line-height: 1.7;">
+        当前版本 <strong>v0.9.0</strong> 发布资产：Windows x64 绿色单文件 <code>HearthLens-v0.9.0.exe</code>；macOS Universal（Apple Silicon M 系列 + Intel Mac）<code>HearthLens-v0.9.0-universal.dmg</code>（请从 GitHub Releases 下载）。macOS 全屏对局如遇拖动卡顿，可在顶部菜单栏关闭「游戏模式」或使用窗口模式获得 120Hz 顺滑体验；全局滚轮穿透为可选辅助功能权限。
+      </p>
+
       <div class="specs-strip">
         <div class="spec-item">
-          <div class="spec-value">绿色单文件</div>
-          <div class="spec-label">下载即用 · 零注册表免安装</div>
+          <div class="spec-value">Windows + macOS</div>
+          <div class="spec-label">绿色单文件 EXE · Universal DMG</div>
         </div>
         <div class="spec-item">
           <div class="spec-value">100%</div>
@@ -1058,7 +1063,7 @@
         <div class="section-tag">核心亮点</div>
         <h2 class="section-title">为实战打磨的每一处细节。</h2>
         <p class="section-desc">
-          从牌库、坟场、对手已知牌库与起手留牌建议，到 41 项可自定义机制计数、GPU 零拷贝录屏、驴子网环境卡组、卡组对比与构筑新套牌、战网双号切换与三扩展插件，一切都以克制优雅的方式呈现。
+          从牌库、坟场、对手已知牌库与起手留牌建议，到 41 项可自定义机制计数、Windows GPU 零拷贝录屏、驴子网环境卡组、卡组对比与构筑新套牌、战网双号切换与三扩展插件，再到 macOS 非激活 NSPanel 全屏 Space 置顶、120Hz 跟手拖拽与 Keychain 密钥托管，一切都以克制优雅的方式呈现。
         </p>
       </div>
 
@@ -1155,6 +1160,25 @@
             <span class="pill">HEVC (H.265) 省空间</span>
             <span class="pill">WASAPI 独占游戏音</span>
             <span class="pill">1% Low 帧率监测</span>
+            <span class="pill">macOS 版自动隐藏</span>
+          </div>
+        </div>
+
+        <div class="card col-12">
+          <div class="card-badge">v0.9.0 全新 · macOS 原生支持（Apple Silicon &amp; Intel Universal）</div>
+          <h3>不切桌面、不抢焦点，全屏 Space 也能 120Hz 跟手透明记牌。</h3>
+          <p>
+            macOS 版采用非激活 <code>NSPanel</code> 宿主浮窗，支持全屏 Space 置顶覆盖；鼠标事件直接跟随系统 120Hz 刷新，拖拽时暂停游标 IPC 与布局测量并保持通透半透明毛玻璃观感，同时主动阻止 App Nap 后台降频；自动适配 <code>~/Library/Preferences/Blizzard/Hearthstone/log.config</code> 与 5 类驻留日志目录，AI 军师 API Key 由原生登录钥匙串托管（仅存不透明引用），Carbon 全局快捷键默认 <code>Ctrl+Shift+H</code> 并兼容 <code>Option</code> 别名；修复 WKWebView 锁定发现池滚动防横移抖动；macOS 暂未支持的录屏 / FPS / 直播自动抓段位 / 战网切换会自动隐藏，系统设置提供 macOS 权限状态诊断、授权后自动恢复全局滚轮监听与全屏「游戏模式」提示。提供 <code>HearthLens-v0.9.0-universal.dmg</code> 通用镜像，与 Windows 绿色单文件同源发布。
+          </p>
+          <div class="feature-pills">
+            <span class="pill">非激活 NSPanel 全屏 Space</span>
+            <span class="pill">120Hz 跟手拖拽</span>
+            <span class="pill">防 App Nap</span>
+            <span class="pill">原生 log.config</span>
+            <span class="pill">Keychain 密钥托管</span>
+            <span class="pill">Carbon 全局快捷键</span>
+            <span class="pill">Universal DMG</span>
+            <span class="pill">自适应界面裁剪</span>
           </div>
         </div>
       </div>
@@ -1168,7 +1192,7 @@
         <div class="section-tag">浮窗交互</div>
         <h2 class="section-title">全程鼠标穿透，却依然随心操控。</h2>
         <p class="section-desc">
-          通过 Win32 底层窗口跟随、前台焦点绑定、旁路滚轮监听与微热区技术，绝不误触游戏操作；仅在炉石运行时可解锁拖拽并自动切至游戏界面，彻底告别窗口遮挡。支持 <code>Ctrl+Shift+H</code> 全局快捷键一键临时隐藏/恢复所有浮窗，隐藏时自动锁回鼠标穿透防误触，新一局自动解除隐藏；浮窗随游戏窗口尺寸自适应缩放并动态限高避让，保持清晰可读。
+          通过 Windows Win32 / macOS 非激活 NSPanel 底层窗口跟随、前台焦点绑定、旁路滚轮监听与微热区技术，绝不误触游戏操作；仅在炉石运行时可解锁拖拽并自动切至游戏界面，彻底告别窗口遮挡；macOS 全屏对局如遇拖动卡顿，可在顶部菜单栏关闭「游戏模式」或使用窗口模式。支持 <code>Ctrl+Shift+H</code> 全局快捷键一键临时隐藏/恢复所有浮窗，隐藏时自动锁回鼠标穿透防误触，新一局自动解除隐藏；浮窗随游戏窗口尺寸自适应缩放并动态限高避让，保持清晰可读。
         </p>
       </div>
 
@@ -1332,7 +1356,7 @@
         <div class="section-tag">纯日志架构</div>
         <h2 class="section-title">安全、稳定、原生性能。</h2>
         <p class="section-desc">
-          全部对局追踪与录屏能力由 Rust 原生后端与 Windows 系统接口驱动，绝不读取游戏内存，版本更新无忧。
+          全部对局追踪与录屏能力由 Rust 原生后端与 Windows / macOS 系统接口驱动，绝不读取游戏内存，版本更新无忧。
         </p>
       </div>
 
@@ -1354,11 +1378,11 @@
           </p>
         </div>
         <div class="arch-step">
-          <div class="arch-num">03 / Win32 浮窗与 WGC 录屏</div>
-          <h4>前台绑定、自动切屏与纯净捕获</h4>
+          <div class="arch-num">03 / Win32 与 AppKit 浮窗 · WGC 录屏</div>
+          <h4>前台绑定、全屏 Space 置顶与纯净捕获</h4>
           <p>
-            自动追踪 <code>UnityWndClass</code> 炉石窗口坐标与最小化状态；解锁拖拽时自动还原并前置游戏窗口，按 <code>Esc</code> 即刻锁定交回焦点；
-            WGC + WASAPI 直接捕获游戏渲染帧与进程音频，天然排除浮窗且带无帧自愈保护。
+            Windows 自动追踪 <code>UnityWndClass</code> 炉石窗口坐标与最小化状态，解锁拖拽时自动还原并前置游戏窗口，按 <code>Esc</code> 即刻锁定交回焦点；WGC + WASAPI 直接捕获游戏渲染帧与进程音频，天然排除浮窗且带无帧自愈保护。
+            macOS 使用 Quartz 逻辑点 / Retina 换算与 <code>NSPanel</code> 宿主稳定跟随炉石窗口（最小化或切 Space 不误重置对局），解锁拖拽保持 120Hz 跟手并支持全屏 Space 置顶，同时提供双端统一的纯官方日志路径适配与原生安全存储。
           </p>
         </div>
       </div>
@@ -1381,7 +1405,7 @@
           <div class="card-badge">多维度 SQLite 战绩与录像管理</div>
           <h3>单行平衡顶栏，全量筛选分页，按回合精准复盘。</h3>
           <p>
-            按标准 / 狂野 / 休闲模式统计总胜率、先后手胜率、各卡组与各职业对阵矩阵及每日趋势日报；顶栏整合为单行左右平衡布局，内置独立录像管理与时间轴 HTML5 回放，支持收藏锁定与 FFmpeg 二次压缩。
+            按标准 / 狂野 / 休闲模式统计总胜率、先后手胜率、各卡组与各职业对阵矩阵及每日趋势日报；顶栏整合为单行左右平衡布局；Windows 版内置独立录像管理与时间轴 HTML5 回放，支持收藏锁定与 FFmpeg 二次压缩，macOS 版自动隐藏录像管理入口。
           </p>
         </div>
 
@@ -1440,7 +1464,7 @@
           <div class="card-badge">全局双主题 · 命名浮窗方案 · 精简侧边栏 · 绿色免安装</div>
           <h3>开箱即用，卸载不留残留。</h3>
           <p>
-            支持浅色 / 深色 / 随系统自动换肤、多套命名浮窗方案保存与一键切换；侧边栏左下角精简为主题切换条 + 单行炉石状态卡片 + 异常才显的可点击日志提醒；卡组库统一标准页头、居中导入模态框与全屏多列自适应；单实例互斥防止多开冲突，内置自动轮转脱敏运行日志；提供绿色单文件版，下载双击即用，不写注册表、不在 exe 目录产生杂项文件。
+            支持浅色 / 深色 / 随系统自动换肤、多套命名浮窗方案保存与一键切换；侧边栏左下角精简为主题切换条 + 单行炉石状态卡片 + 异常才显的可点击日志提醒；卡组库统一标准页头、居中导入模态框与全屏多列自适应；单实例互斥防止多开冲突，内置自动轮转脱敏运行日志；同时提供 Windows 绿色单文件版与 macOS Universal DMG，下载即用、不写注册表、不在程序目录产生杂项文件。
           </p>
         </div>
       </div>

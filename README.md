@@ -1,17 +1,28 @@
 # HearthLens（炉镜） — 炉石传说轻量化记牌器
 
-**HearthLens（炉镜）** 是一款基于 **Tauri v2 + Rust + React 19** 构建的 Windows 平台《炉石传说》桌面记牌器。项目坚持 **100% 纯官方日志解析**（`Power.log` / `Decks.log` / `LoadingScreen.log`），**不读取游戏内存、不注入游戏进程、不修改客户端文件**，兼具低资源占用与现代极简界面体验。
+**HearthLens（炉镜）** 是一款基于 **Tauri v2 + Rust + React 19** 构建的 **Windows + macOS 双平台**《炉石传说》桌面记牌器。项目坚持 **100% 纯官方日志解析**（`Power.log` / `Decks.log` / `LoadingScreen.log`），**不读取游戏内存、不注入游戏进程、不修改客户端文件**，兼具低资源占用与现代极简界面体验。
 
 ---
 
 ## 下载与安装
 
+当前版本 **v0.9.0** 同时提供 Windows 与 macOS 双平台发布资产：
+
+- **Windows x64 绿色单文件**：`HearthLens-v0.9.0.exe`（免安装，下载后双击即可运行，不写 Windows 注册表）
+- **macOS Universal（Apple Silicon M 系列 + Intel Mac）**：`HearthLens-v0.9.0-universal.dmg`（推荐从 GitHub Releases 下载）
+
+下载通道：
+
 - **高速直链（推荐 · 自动最新版）**：https://data.hearthlens.cn/dl/latest
 - **蓝奏云网盘（国内免登录满速）**：https://wwbvt.lanzout.com/b01jtt2xuf （提取码：`hnoo`）
 - **QQ 交流群文件**：群号 `1128868170`（群文件同步更新绿色单文件）
-- **GitHub Releases**：https://github.com/Pikaconan/HearthLens/releases
+- **GitHub Releases**：https://github.com/Pikaconan/HearthLens/releases （Windows 绿色单文件与 macOS Universal `.dmg` 统一发布）
 
-绿色单文件免安装，下载后双击即可运行，不写 Windows 注册表。
+### macOS 首次使用提示
+
+- **全屏「游戏模式」**：全屏对局时 macOS 会自动开启「游戏模式」并限制后台浮窗刷新率；若遇到浮窗拖动或刷新手感不够顺滑，可在屏幕顶部菜单栏点击游戏手柄图标关闭「游戏模式」，或将《炉石传说》切换为**窗口模式**，即可获得 120Hz 跟手顺滑拖动体验。
+- **可选权限**：全局鼠标滚轮穿透需要「辅助功能」权限（可选，未授权时其余核心记牌功能仍可正常使用；授权后请到「系统设置 → macOS 系统权限状态」点击「刷新状态」，全局滚轮监听会自动恢复）；「屏幕录制」权限用于稳定枚举并跟随《炉石传说》窗口（可选）。
+- **功能范围**：macOS 一期核心功能完整可用（实时记牌、起手留牌、卡牌图鉴、环境卡组、卡组对比/构筑、AI 军师与 Keychain 密钥托管、全局快捷键与透明浮窗等），暂不包含对局录屏、实时帧率监测、直播浮窗自动抓段位与战网账号切换，相关入口会在界面自动隐藏。
 
 ---
 
@@ -141,7 +152,7 @@
 - **桌面框架**：Tauri v2（Rust）
 - **前端界面**：React 19 + TypeScript + Tailwind CSS v4 + Vite 6 + Lucide Icons
 - **数据存储**：SQLite（`rusqlite` 本地离线存储）
-- **录屏与系统集成**：Windows Win32 API、Windows Graphics Capture（WGC）、WASAPI、Media Foundation
+- **录屏与系统集成**：Windows Win32 API、Windows Graphics Capture（WGC）、WASAPI、Media Foundation；macOS AppKit / 非激活 `NSPanel`、CoreGraphics / Quartz、NSWorkspace 前台进程检测、Carbon 全局快捷键与 Security Keychain
 
 ---
 
@@ -157,7 +168,7 @@ hearthlens/
 │   └── types/                  # TypeScript 数据类型定义（含 Deck / ResolvedDeckDetail / DeckBuilderMeta / FabledPackage 等）
 ├── tests/                      # 前端 Node 单测与回归测试（含 AI 军师、计数器开关、界面布局等）
 ├── assets/screenshots/         # README 精选界面预览截图（桌面主界面亮/暗主题与游戏内实机）
-├── src-tauri/                  # 后端 Rust
+├── src-tauri/                  # 后端 Rust（含 tauri.macos.conf.json / Info.plist 独立 macOS 打包配置，Windows 保持 bundle.active=false）
 │   ├── src/
 │   │   ├── lib.rs              # 启动与退出、应用状态、Tauri 命令注册
 │   │   ├── commands/           # 按功能划分的 Tauri 命令
@@ -183,14 +194,17 @@ hearthlens/
 │   │   ├── counters/           # 41 项机制计数器权威目录与分类引擎（catalog 及各类实现）
 │   │   ├── secret_engine.rs    # 奥秘候选与动作排除引擎
 │   │   ├── discover_pool.rs    # 发现池规则与候选推理（已校验清理误条目，修复雷纳索尔王子误判）
-│   │   ├── hotkey.rs           # 全局快捷键平台模块（Win32 RegisterHotKey 独立消息泵 + 串行回调 worker、热更新/冲突中文错误、非 Windows 桩）
+│   │   ├── hotkey.rs           # 全局快捷键平台模块（Win32 RegisterHotKey 独立消息泵；macOS Carbon RegisterEventHotKey + 主线程调度 + Option 别名；热更新/冲突回滚/中文错误）
+│   │   ├── platform.rs         # 双端平台能力与权限诊断（macOS 辅助功能/屏幕录制检测、隐私设置白名单、滚轮监听幂等恢复）
+│   │   ├── secret.rs           # AI 军师 API Key 安全存储（Windows DPAPI / macOS 登录钥匙串不透明引用与事务回收）
 │   │   ├── related_cards.rs    # 衍生牌与备牌关联解析
 │   │   ├── deck_code.rs        # 炉石卡组代码编解码（含备牌）与复制卡组代码防剪贴板自触发记录
 │   │   ├── card_db.rs          # HearthstoneJSON 卡牌库缓存与中英词典
 │   │   ├── log_watcher.rs      # Power/Decks/LoadingScreen 日志实时追踪
 │   │   ├── log_config.rs       # 炉石 log.config 一键检测与安全配置
 │   │   ├── recorder.rs         # WGC + DXGI GPU 零拷贝录屏（H.264/HEVC）、音频捕获与 FPS 监测
-│   │   ├── overlay_win32.rs    # Win32 单实例互斥、窗口跟随、置前与滚轮穿透
+│   │   ├── overlay_win32.rs    # 跨平台窗口追踪、坐标映射与单实例（Win32 物理像素 + macOS Quartz 逻辑点/Retina 换算）
+│   │   ├── overlay_macos.rs    # macOS 非激活 NSPanel 全屏 Space 浮窗宿主、120Hz 鼠标事件跟随、App Nap 抑制与发现池滚动防抖
 │   │   ├── meta_browser.rs     # 环境卡组云端 HTTP 拉取、逻辑日缓存、本地解码与留牌查询
 │   │   ├── bnet_account.rs     # 战网账号切换（配置原子读写、区服同步与进程管理）
 │   │   ├── storage.rs          # SQLite 卡组/战绩/录像/留牌/账号/设置持久化
@@ -208,10 +222,10 @@ hearthlens/
 ## 本地开发与构建
 
 ### 环境要求
-- **操作系统**：Windows 10 / 11（x64）
+- **操作系统**：Windows 10 / 11（x64），或 macOS 12+（Apple Silicon / Intel Universal）
 - **Node.js**：推荐 24（前端测试需支持直接加载 TypeScript 的 Node.js 22.18+）
-- **Rust**：1.77+（含 MSVC 工具链）
-- **WebView2 Runtime**（Windows 11 默认自带）
+- **Rust**：1.77+（Windows 含 MSVC 工具链；macOS 含 Xcode Command Line Tools，打包 Universal 需 `rustup target add aarch64-apple-darwin x86_64-apple-darwin`）
+- **WebView2 Runtime**（仅 Windows，Windows 11 默认自带）
 
 ### 安装依赖与启动开发模式
 ```powershell
@@ -221,7 +235,7 @@ npm.cmd run tauri dev
 
 ### 运行测试与构建检查
 
-推送到 `main` 和提交 PR 时，[Windows CI](.github/workflows/ci.yml) 会运行以下检查。网页测试使用 Playwright Core 和已安装的 Chrome，在独立临时环境中加载离线样例。使用 Edge 时可在 PowerShell 中先设置 `$env:HEARTHLENS_TEST_BROWSER = "msedge"`（仍向下兼容旧的 `HSBUDDY_TEST_BROWSER`）。
+推送到 `main` 和提交 PR 时，[双端 CI](.github/workflows/ci.yml) 会在 Windows 与 macOS 上运行前端与 Rust 检查（macOS 额外执行完整 `cargo build` 链接检查）。网页测试使用 Playwright Core 和已安装的 Chrome，在独立临时环境中加载离线样例。使用 Edge 时可在 PowerShell 中先设置 `$env:HEARTHLENS_TEST_BROWSER = "msedge"`（仍向下兼容旧的 `HSBUDDY_TEST_BROWSER`）。
 
 ```powershell
 npm.cmd test
@@ -266,19 +280,27 @@ python tests/check-av.py $clip.FullName --tone
 
 分析无提示音的录像时去掉 `--tone`。可用 `--min-unique-fps` 和 `--max-offset-ms` 设置本机验收阈值。正偏差表示声音晚于画面，测量包含测试音播放链路的延迟。源帧号缺失可能来自绘制调度、窗口合成或采集，需和编码器丢帧计数分开看。
 
-### 打包 Windows Release 绿色单文件
+### 打包发布资产（Windows 绿色单文件 / macOS Universal DMG）
+
+Windows 绿色免安装单文件（默认 `bundle.active=false`、`targets=[]` 保持不变）：
 ```powershell
 npm.cmd run tauri build -- --no-bundle
 ```
-当前默认仅输出绿色免安装单文件：
 - 本地构建输出：`src-tauri/target/release/hearthlens.exe`（下载/复制后双击即可运行）
-- GitHub Release 发布资产：`HearthLens-vX.Y.Z.exe`（自动附带版本号的绿色单文件，如 `HearthLens-v0.8.6.exe`）
+- GitHub Release 发布资产：`HearthLens-vX.Y.Z.exe`（自动附带版本号的绿色单文件，如 `HearthLens-v0.9.0.exe`）
+
+macOS Universal 安装镜像（在 macOS 上执行，使用独立叠加配置生成 `.app` 与 `.dmg`）：
+```bash
+npm run tauri build -- --config src-tauri/tauri.macos.conf.json --target universal-apple-darwin --bundles dmg
+```
+- 本地构建输出：`src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg`
+- GitHub Release 发布资产：`HearthLens-vX.Y.Z-universal.dmg`（兼容 Apple Silicon 与 Intel Mac，如 `HearthLens-v0.9.0-universal.dmg`）
 
 ---
 
 ## 数据目录与卸载说明
 
-HearthLens（包含绿色单文件版 `hearthlens.exe`）**不会在程序所在目录产生残留文件，也不会写入 Windows 注册表**，所有本地数据集中存放在以下路径：
+HearthLens（Windows 绿色单文件版 `hearthlens.exe` 与 macOS `HearthLens.app`）**不会在程序所在目录产生残留文件，也不会写入 Windows 注册表**，所有本地数据集中存放在以下平台标准目录：
 
 | 目录 | 触发时机 | 说明 |
 | :--- | :--- | :--- |
@@ -287,6 +309,10 @@ HearthLens（包含绿色单文件版 `hearthlens.exe`）**不会在程序所在
 | `%UserProfile%\Videos\HearthLens\` | 仅开启录屏并打对局时生成 | 对局 `.mp4` 录像文件（若在设置中修改了录像目录，则位于自定义目录）；数据库中已登记的旧 `Videos\HSBuddy\*.mp4` 路径继续原生可读、可播、可管理 |
 | `%LocalAppData%\Blizzard\Hearthstone\` | 仅点击「一键配置炉石日志」时写入 | 合并写入炉石官方 `log.config`（首次修改前自动备份原文件为 `log.config.hearthlens.bak`） |
 | `%AppData%\Battle.net\` | 仅使用「战网账号切换」时修改 | 更新战网 `Battle.net.config` 的登录列表与区服字段（首次修改前自动备份原文件为 `Battle.net.config.hearthlens.bak`） |
+| `~/Library/Application Support/com.hearthlens.tracker/`（macOS） | 启动即生成 | macOS 应用数据根目录：SQLite 数据库（`hearthlens.db`）、运行日志（`logs/hearthlens.log`）、卡牌与环境卡组缓存（`cache/`）、插件桥接脚本（`plugins/`） |
+| `~/Library/Preferences/Blizzard/Hearthstone/log.config`（macOS） | 仅点击「一键配置炉石日志」时写入 | 合并写入炉石官方 `log.config`（首次修改前自动备份原文件为 `log.config.hearthlens.bak`） |
+| macOS 登录钥匙串（服务名 `com.hearthlens.tracker.ai-advisor`） | 仅保存 AI 军师 API Key 时创建/更新 | 加密托管 API Key；SQLite 仅存 `keychain:v1:<不透明引用>`，不落明文或可逆密文 |
+| `~/Library/Application Support/com.hsbuddy.tracker/`（macOS 旧版，仅读取） | 首次启动平滑迁移时只读拷贝 | 旧版 HSBuddy 数据平滑迁移来源，只读不改动不删除 |
 
 ### 从旧版 HSBuddy 平滑迁移
 
@@ -295,14 +321,23 @@ HearthLens（包含绿色单文件版 `hearthlens.exe`）**不会在程序所在
 - **仅拷贝、不修改旧目录**：旧目录与旧数据库保持原样，作为完整兜底备份保留；
 - **WAL 完整性与校验**：先将旧数据库（含未 checkpoint 的 `-wal` / `-shm`）拷贝到临时副本，执行 `PRAGMA wal_checkpoint(TRUNCATE)` 合并并 `PRAGMA quick_check` 校验通过后原子落盘为 `hearthlens.db`；任一步失败会弹窗报错并退出，绝不静默创建空库；
 - **待写入队列与缓存**：一并原子拷贝 `pending_persist_queue.json` 与 `cache\` 缓存文件（缓存失败仅记录脱敏日志，不阻断启动）；
-- **兼容保留**：旧版 `Videos\HSBuddy\*.mp4` 录像路径继续可读可播，旧主题偏好（`hsbuddy.*` 本地存储键）、旧 `*.hsbuddy.bak` 备份与旧单实例互斥名均自动兼容。
+- **兼容保留**：旧版 `Videos\HSBuddy\*.mp4` 录像路径继续可读可播，旧主题偏好（`hsbuddy.*` 本地存储键）、旧 `*.hsbuddy.bak` 备份与旧单实例互斥名均自动兼容；macOS 上新旧数据目录同样只读迁移、不修改旧目录。
 
 ### 彻底卸载步骤
+
+**Windows：**
 
 1. **删除程序本体**：直接删除 `hearthlens.exe`（若曾使用早期安装版，可在 Windows「设置 → 应用 → 已安装的应用」中卸载 **HearthLens**）。
 2. **清理软件自身数据与缓存**：删除整个 `%LocalAppData%\com.hearthlens.tracker\` 文件夹（在资源管理器地址栏粘贴该路径即可定位）；如仍保留旧版数据，可一并删除 `%LocalAppData%\com.hsbuddy.tracker\`。
 3. **按需清理录屏文件**：删除 `%UserProfile%\Videos\HearthLens\`（或自定义的录像目录，以及旧版 `Videos\HSBuddy\`）。
 4. **（可选）还原炉石 / 战网配置**：`log.config` 与 `Battle.net.config` 属于游戏与战网自身配置文件，一般无需清理；如需恢复到使用本软件前的状态，可将对应目录下的 `*.hearthlens.bak`（或旧版 `*.hsbuddy.bak`）备份文件重命名还原。
+
+**macOS：**
+
+1. **删除程序本体**：将 `HearthLens.app` 拖入废纸篓（或从「应用程序 / 下载」中删除 `.app` 与 `.dmg`）。
+2. **清理软件自身数据与缓存**：删除 `~/Library/Application Support/com.hearthlens.tracker/`（如仍保留旧版数据，可一并删除 `~/Library/Application Support/com.hsbuddy.tracker/`）。
+3. **（可选）清理钥匙串条目**：在「钥匙串访问」中搜索并删除服务名 `com.hearthlens.tracker.ai-advisor` 的条目（仅当曾保存过 AI 军师 API Key）。
+4. **（可选）还原炉石配置**：如需恢复 `~/Library/Preferences/Blizzard/Hearthstone/log.config`，可将同目录下的 `log.config.hearthlens.bak` 重命名还原。
 
 ---
 

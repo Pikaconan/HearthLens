@@ -31,9 +31,14 @@ description: >-
 - ...
 ```
 
-若本版本包含用户可见的新增功能、交互变更或目录/数据路径变化，**必须同步更新以下两份对外展示文档**（同时严守 `AGENTS.md` 红线）：
+若本版本包含用户可见的新增功能、交互变更或目录/数据路径变化，**必须同步更新以下对外文档**（同时严守 `AGENTS.md` 红线）：
 1. `README.md`：更新核心功能说明、目录结构、数据目录与致谢；保持联系邮箱为纯文本 `pikaconan@qq.com`（不添加 `mailto:` 前缀）。
-2. `hearthlens.html`：同步更新落地页 Hero 简介、核心亮点/生态卡片与交互描述（推送后由 `pages.yml` 自动部署）；不添加「发送邮件」按钮，页脚不展示 QQ 群与邮箱。
+2. 本地 `docs/HANDOFF.md`：同步更新交接说明（已 gitignore，不提交）。
+
+**默认发版不再自动修改 `hearthlens.html`**；发版流程聚焦上述 5 处版本号、`CHANGELOG.md`、`README.md` 与本地 `docs/HANDOFF.md`。**仅当用户明确要求更新官网落地页时**，才按以下要求更新 `hearthlens.html`：
+- 以 `hearthlens.html` 上次更新至今未包含的提交为依据（`git log`）进行统一汇总提炼，而不是逐条照搬更新日志；
+- 保持苹果极简风与面向玩家的人话表达，**严禁往 Hero 简介里不断追加技术名词、底层实现细节或更新日志流水账**；
+- 推送后由 `pages.yml` 自动部署；严禁添加「发送邮件」按钮，页脚不展示 QQ 群与邮箱。
 
 ## 3. 发版前本地校验
 1. 前端类型检查、构建与纯 Node 单测：`npm.cmd run build` 及 `tests/*.test.mjs`
@@ -42,11 +47,11 @@ description: >-
 
 ## 4. 提交、打标签并触发自动发布
 仅在用户明确要求发版/推送时执行，分步运行：
-1. 若有未提交的功能/文档改动，先按语义提交（包含更新后的 `README.md`、`hearthlens.html` 等）；
-2. `git add CHANGELOG.md package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json`（如文档随发版提交则一并加入）
+1. 若有未提交的功能/文档改动，先按语义提交（包含更新后的 `README.md` 等；本地 `docs/HANDOFF.md` 不提交；仅在用户明确要求更新官网落地页时才包含 `hearthlens.html`）；
+2. `git add CHANGELOG.md package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json`（如 `README.md` 随发版提交则一并加入；`hearthlens.html` 仅在用户明确要求更新官网落地页时加入）
 3. `git commit -m "chore: release vX.Y.Z"`
 4. `git tag -a vX.Y.Z -m "Release vX.Y.Z"`
 5. `git push origin main`
 6. `git push origin vX.Y.Z`
 
-完成后告知用户提交哈希、标签名以及 GitHub Actions / Releases 页面链接（`https://github.com/Pikaconan/HearthLens`）；若用户同时要求更新交接文档，再同步更新本地 `docs/HANDOFF.md`（已 gitignore，不提交）。
+完成后告知用户提交哈希、标签名以及 GitHub Actions / Releases 页面链接（`https://github.com/Pikaconan/HearthLens`）；本地 `docs/HANDOFF.md` 如需更新按第 2 节同步处理（已 gitignore，不提交），`hearthlens.html` 仅在用户明确要求更新官网落地页时才更新。

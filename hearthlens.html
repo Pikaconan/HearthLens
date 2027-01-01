@@ -79,6 +79,7 @@
       border-radius: 6px;
       background: var(--bg-subtle);
       color: var(--text-primary);
+      overflow-wrap: anywhere;
     }
 
     /* Sticky Apple-style Navigation */
@@ -1000,14 +1001,14 @@
   <!-- Hero Section -->
   <section class="hero" id="hero">
     <div class="container">
-      <div class="eyebrow">Tauri v2 · Rust + React 19 · 纯官方日志驱动 · Windows + macOS 双平台 · v0.9.0</div>
+      <div class="eyebrow">Windows · macOS 双平台 · 纯官方日志驱动 · v0.9.0</div>
       <h1>
         轻若无物，<br />
         <span class="hero-gradient-text">洞悉每一回合胜机。</span>
       </h1>
       <p>
-        HearthLens（炉镜）是一款面向 <strong>Windows 与 macOS 双平台</strong>《炉石传说》的现代开源记牌器。
-        零内存读取、不注入进程，集双向透明记牌、起手留牌建议、全量卡牌图鉴、41 项可自定义机制计数器、Windows GPU 零拷贝录屏、驴子网环境卡组、<strong>卡组对比（Deck Diff）</strong>、<strong>构筑新套牌（Deck Builder，含全量 11 套奇闻 / 牛头人乐队备牌 / 奇利亚斯模块 / 重印归并限张）</strong>、卡组库首屏焕新、全站高清卡图悬停预览、战网双号切换（Windows）、全局快捷键临时隐藏（<code>Ctrl+Shift+H</code>，macOS 兼容 <code>Option</code> 别名）、浮窗自适应游戏窗口缩放、奇闻卡双向牌库追踪、HearthPilot / AI 军师 / 直播浮窗三扩展插件，以及 macOS 原生 <strong>非激活 NSPanel 全屏 Space 置顶浮窗</strong>、120Hz 跟手拖拽、Keychain 密钥托管与原生 <code>log.config</code> 适配于一身。
+        面向 Windows 与 macOS 的免费开源《炉石传说》记牌器。<br />
+        纯官方日志驱动、不读内存，集双向记牌、起手留牌、环境卡组、套牌构筑与对局复盘于一身。
       </p>
       <div class="hero-cta">
         <a href="https://data.hearthlens.cn/dl/latest" target="_blank" rel="noopener noreferrer" class="btn-primary">下载 Windows 客户端</a>
@@ -1030,10 +1031,6 @@
           <a href="https://github.com/Pikaconan/HearthLens/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
         </span>
       </div>
-
-      <p style="font-size: 13px; color: var(--text-secondary); margin: -18px 0 24px; line-height: 1.7;">
-        当前版本 <strong>v0.9.0</strong> 发布资产：Windows x64 绿色单文件 <code>HearthLens-v0.9.0.exe</code>；macOS Universal（Apple Silicon M 系列 + Intel Mac）<code>HearthLens-v0.9.0-universal.dmg</code>（请从 GitHub Releases 下载）。macOS 全屏对局如遇拖动卡顿，可在顶部菜单栏关闭「游戏模式」或使用窗口模式获得 120Hz 顺滑体验；全局滚轮穿透为可选辅助功能权限。
-      </p>
 
       <div class="specs-strip">
         <div class="spec-item">
@@ -1063,122 +1060,122 @@
         <div class="section-tag">核心亮点</div>
         <h2 class="section-title">为实战打磨的每一处细节。</h2>
         <p class="section-desc">
-          从牌库、坟场、对手已知牌库与起手留牌建议，到 41 项可自定义机制计数、Windows GPU 零拷贝录屏、驴子网环境卡组、卡组对比与构筑新套牌、战网双号切换与三扩展插件，再到 macOS 非激活 NSPanel 全屏 Space 置顶、120Hz 跟手拖拽与 Keychain 密钥托管，一切都以克制优雅的方式呈现。
+          记牌、留牌、计数、录屏与复盘，所有实战需要的功能，都克制而优雅地收进一个轻巧浮窗。
         </p>
       </div>
 
       <div class="bento-grid">
         <div class="card col-7">
-          <div class="card-badge">01 · 我方全景追踪与坟场秩序</div>
-          <h3>牌库、手牌、已打出与坟场，一览无余。</h3>
+          <div class="card-badge">01 · 我方牌库与坟场</div>
+          <h3>牌库、手牌、已打出与坟场，一目了然。</h3>
           <p>
-            右侧浮窗采用「剩余牌库 → 我方手牌 → 我方已打出」三段式布局，支持衍生牌星标、牛头人/奇利亚斯备牌分组与浮窗任意位置实时拖拽（支持设置一键锁定位置恢复完全穿透）；
-            一键切换「坟场」标签查看阵亡随从、已施放法术、弃牌与爆牌记录，探底置顶与「波涛形塑」置底卡牌直接融入牌库列表并精确扣减张数，提供宇宙卡组重复牌预警。
-            支持全局快捷键（默认 <code>Ctrl+Shift+H</code>，可可视化录制与冲突提示）一键临时隐藏/恢复全部浮窗，隐藏自动锁回鼠标穿透，主窗口提示一键恢复且新局自动解除隐藏；浮窗按游戏窗口高度（0.65×–1.35× × 整体缩放）自适应缩放与基准视口映射/Clamp，覆盖 1024×768 至 3440×1440 不越界、不遮挡。
+            右侧浮窗按「剩余牌库 → 我方手牌 → 我方已打出」分段展示，衍生牌有星标，备牌独立分组，浮窗可随意拖动、也能一键锁定。
+            切换到「坟场」即可查看阵亡随从、已施放法术与弃牌、爆牌记录；探底与置底卡牌会直接融入牌库并同步扣减。
+            还有宇宙卡组的重复牌提醒，以及全局快捷键 <code>Ctrl+Shift+H</code> 一键临时隐藏全部浮窗。
           </p>
           <div class="feature-pills">
-            <span class="pill">浮窗实时任意拖拽</span>
-            <span class="pill">Ctrl+Shift+H 临时隐藏</span>
+            <span class="pill">浮窗自由拖拽</span>
+            <span class="pill">Ctrl+Shift+H 一键隐藏</span>
             <span class="pill">自适应窗口缩放</span>
-            <span class="pill">四分类坟场</span>
-            <span class="pill">牌库顶底联动融合</span>
-            <span class="pill">宇宙重复预警</span>
+            <span class="pill">四类坟场</span>
+            <span class="pill">牌库顶底联动</span>
+            <span class="pill">宇宙重复提醒</span>
           </div>
         </div>
 
         <div class="card col-5">
-          <div class="card-badge">02 · 对手深度透视与已知牌库</div>
-          <h3>手牌溯源、已知牌库与一键复制 ID。</h3>
+          <div class="card-badge">02 · 对手手牌与已知牌库</div>
+          <h3>对手打了什么、手里有什么，全都心里有数。</h3>
           <p>
-            左侧浮窗实时识别对手职业、手牌获取回合（T）、留牌（M）、硬币（C）、衍生来源（G）、回手、复制与费用/Buff 变化，并将对局开始时效果牌归入独立「对手牌库（已知）」栏，打出后自动联动移除；
-            奇闻卡「莱恩国王 / 布洛克斯加」支持双向牌库追踪与敌方同伴推导（迦罗娜/弑君者/塞纳留斯之斧/第一道阿古斯传送门），还原真实日志空 CardID 隐藏实体与 ZONE/CONTROLLER 任意顺序；覆盖国王战吼洗回牌库循环、迦罗娜消灭手牌清零、满手爆牌 vs 高弗雷空间返回联动及镜像/重连/回溯防手牌泄露。
-            穿透状态下也可直接点击对手战网 ID 旁按钮一键复制。
+            左侧浮窗实时显示对手职业、每张手牌的来源与获取回合，以及留牌、硬币、衍生、回手、复制和费用变化。
+            对战开始时亮出的卡牌归入「对手已知牌库」，打出后自动移除；奇闻卡还能双向追踪牌库，并推导对手的同伴牌。
+            穿透状态下也能一键复制对手战网 ID。
           </p>
           <div class="feature-pills">
             <span class="pill">对手已知牌库</span>
             <span class="pill">奇闻卡双向追踪</span>
-            <span class="pill">洗回循环 / 高弗雷联动</span>
-            <span class="pill">手牌 Buff 与减费</span>
+            <span class="pill">手牌增减费变化</span>
             <span class="pill">一键复制战网 ID</span>
           </div>
         </div>
 
         <div class="card col-6">
-          <div class="card-badge">03 · 起手留牌建议（云端同步 · 0ms 缓存）</div>
-          <h3>换牌阶段 0ms 弹出，云端留牌自动同步。</h3>
+          <div class="card-badge">03 · 起手留牌建议</div>
+          <h3>换牌阶段即刻弹出，留什么不再靠猜。</h3>
           <p>
-            对局选牌（Mulligan）阶段自动弹出紧凑型「起手留牌建议」浮窗，通过云端 6 组留牌分片静默同步并落盘本地 SQLite，直观呈现每张手牌的<strong>起手胜率影响</strong>与<strong>主动留牌影响</strong>（含样本局数与先后手区分）；
-            支持全量卡库就绪预热、冷启动自动补拉与细分原型智能回退，浮窗内一键切换 3 档天梯分段（前 1000 / 钻五至传说 / 全分段），本地已缓存时 0ms 秒切零请求、断网亦可离线查看。
+            选牌阶段自动弹出紧凑的「起手留牌建议」，直接告诉你每张牌的起手胜率影响与主动留牌收益，并区分先后手和样本局数。
+            支持在前 1000、钻五至传说、全分段三档之间一键切换；数据自动同步，看过一次后断网也能离线查看。
           </p>
           <div class="feature-pills">
-            <span class="pill">云端 6 组留牌自动同步</span>
-            <span class="pill">3 档分段 0ms 秒切</span>
-            <span class="pill">细分原型智能回退</span>
-            <span class="pill">本地 SQLite 离线可查</span>
+            <span class="pill">起手胜率影响</span>
+            <span class="pill">三档分段一键切换</span>
+            <span class="pill">自动同步</span>
+            <span class="pill">离线可查</span>
           </div>
         </div>
 
         <div class="card col-6">
-          <div class="card-badge">04 · 机制计数器（41 项独立开关）× 动态回合计时</div>
-          <h3>41 项动态计数器，按需逐项自定义并支持回溯还原。</h3>
+          <div class="card-badge">04 · 41 项机制计数器与回合计时</div>
+          <h3>41 项对局计数，想开哪个自己定。</h3>
           <p>
-            将换牌（75s）与动态回合倒计时（45/55/75s 及烧绳警示）与 <strong>41 项动态对局计数器</strong>融为一体，按「我方 / 敌方」紧凑分列向下排布；系统设置提供紧凑「管理单项」弹窗，支持搜索、6 大分类筛选、全部开启/全部关闭，切换后局内浮窗 0ms 即时过滤；支持延迟弃牌回滚与「回溯」快照完整还原，计数器区域限高滚动（兼容锁定穿透滚轮与防双轮）。
-            原生覆盖<strong>古神恩佐斯</strong>、<strong>死亡骑士体系</strong>、<strong>通用机制与奇闻/光环</strong>、<strong>2025 迅猛龙年</strong>与<strong>2026 圣甲虫年</strong>，以及克苏恩 4 项技能、兆示（含双倍/三倍战吼）、死亡之翼减费、灌注、延系、亚煞极与疲劳伤害提示。
+            换牌倒计时、回合倒计时与烧绳提醒，和 41 项对局计数器放在一起，按我方与敌方分列展示。
+            设置里可以搜索、按分类筛选、一键全开或全关，还能回溯还原误触的弃牌计数。
+            覆盖古神恩佐斯、死亡骑士、奇闻光环与近年新版本，克苏恩、兆示、死亡之翼减费、灌注、延系等都能自动记账。
           </p>
           <div class="feature-pills">
             <span class="pill">41 项机制计数</span>
-            <span class="pill">逐项开关 · 搜索与分类筛选</span>
-            <span class="pill">古神恩佐斯 · 死骑体系</span>
-            <span class="pill">0ms 即时过滤 &amp; 回溯还原</span>
+            <span class="pill">逐项开关与分类筛选</span>
+            <span class="pill">即时生效</span>
+            <span class="pill">回溯还原</span>
           </div>
         </div>
 
         <div class="card col-6">
-          <div class="card-badge">05 · 场攻计算、奥秘排除与发现池</div>
-          <h3>斩杀线、奥秘与发现命中率，一眼锁定。</h3>
+          <div class="card-badge">05 · 场攻、奥秘与发现池</div>
+          <h3>斩杀线、奥秘与发现命中率，一眼看清。</h3>
           <p>
-            独立敌我场攻浮窗精准核算风怒、休眠、冻结、突袭/冲锋、发射台与可攻状态（行动回合排除睡眠随从并随攻击动态扣减）；奥秘提示器支持狂野重印去重、限高滚轮下拉与特定施法范围排除；
-            出牌前悬停手牌/牌库发现牌或对手衍生未知手牌，即刻展开当前职业与模式下的完整候选卡池与命中率估算，并同步预览衍生关联牌；发现规则表已对照本地卡库逐条校验清理，雷纳索尔王子等非发现/随机牌不再误判。
+            敌我场攻浮窗会正确计算风怒、休眠、冻结、突袭与冲锋，并随每次攻击实时扣减。
+            奥秘提示支持重印去重与施法范围排除；出牌前把鼠标停在发现牌或对手的未知衍生牌上，就能看到当前职业与模式下可能的全部候选与命中率。
           </p>
           <div class="feature-pills">
             <span class="pill">敌我实时场攻</span>
-            <span class="pill">奥秘去重与滚动</span>
-            <span class="pill">悬停发现池预览</span>
+            <span class="pill">奥秘智能排除</span>
+            <span class="pill">悬停预览发现池</span>
             <span class="pill">衍生关联牌提示</span>
           </div>
         </div>
 
         <div class="card col-6">
-          <div class="card-badge">06 · GPU 零拷贝纯净录屏与帧率监测</div>
-          <h3>H.264 / HEVC 硬件直出，只录游戏画面。</h3>
+          <div class="card-badge">06 · 纯净录屏与帧率监测（Windows）</div>
+          <h3>只录游戏画面，高清又省资源。</h3>
           <p>
-            基于 Windows Graphics Capture + D3D11/DXGI GPU 零拷贝硬件编码与进程独占音频（WASAPI），大幅降低 CPU 压力且录制画面天然不含记牌器浮窗；
-            支持三档画质与 <strong>H.264 / HEVC (H.265)</strong> 编码切换，断线重连自动续录并打点回合时间轴，内置实时游戏帧率与 1% Low 监测浮窗。
+            录屏直接抓取游戏画面，天然不含记牌器浮窗，对电脑负担更小；支持三档画质与 H.264 / HEVC 两种编码，断线重连会自动续录并标记回合时间轴。
+            还能实时查看游戏帧率与 1% Low 表现。macOS 版暂时自动隐藏录屏入口。
           </p>
           <div class="feature-pills">
-            <span class="pill">DXGI GPU 零拷贝</span>
-            <span class="pill">HEVC (H.265) 省空间</span>
-            <span class="pill">WASAPI 独占游戏音</span>
+            <span class="pill">只录游戏画面</span>
+            <span class="pill">HEVC 更省空间</span>
+            <span class="pill">断线自动续录</span>
             <span class="pill">1% Low 帧率监测</span>
-            <span class="pill">macOS 版自动隐藏</span>
+            <span class="pill">macOS 暂不提供</span>
           </div>
         </div>
 
         <div class="card col-12">
-          <div class="card-badge">v0.9.0 全新 · macOS 原生支持（Apple Silicon &amp; Intel Universal）</div>
-          <h3>不切桌面、不抢焦点，全屏 Space 也能 120Hz 跟手透明记牌。</h3>
+          <div class="card-badge">v0.9.0 全新 · macOS 原生支持（Apple Silicon &amp; Intel）</div>
+          <h3>不切桌面、不抢焦点，全屏也能跟手透明记牌。</h3>
           <p>
-            macOS 版采用非激活 <code>NSPanel</code> 宿主浮窗，支持全屏 Space 置顶覆盖；鼠标事件直接跟随系统 120Hz 刷新，拖拽时暂停游标 IPC 与布局测量并保持通透半透明毛玻璃观感，同时主动阻止 App Nap 后台降频；自动适配 <code>~/Library/Preferences/Blizzard/Hearthstone/log.config</code> 与 5 类驻留日志目录，AI 军师 API Key 由原生登录钥匙串托管（仅存不透明引用），Carbon 全局快捷键默认 <code>Ctrl+Shift+H</code> 并兼容 <code>Option</code> 别名；修复 WKWebView 锁定发现池滚动防横移抖动；macOS 暂未支持的录屏 / FPS / 直播自动抓段位 / 战网切换会自动隐藏，系统设置提供 macOS 权限状态诊断、授权后自动恢复全局滚轮监听与全屏「游戏模式」提示。提供 <code>HearthLens-v0.9.0-universal.dmg</code> 通用镜像，与 Windows 绿色单文件同源发布。
+            原生支持 Apple Silicon 与 Intel Mac，全屏游戏时浮窗依然能置顶显示，不抢焦点也不切换桌面；拖拽跟手顺滑，半透明毛玻璃观感通透，开箱即用。
+            全局快捷键默认 <code>Ctrl+Shift+H</code>；macOS 暂未支持的录屏、帧率监测、直播自动抓段位与战网切换会自动隐藏，设置里提供权限诊断与全屏「游戏模式」提示。
+            提供 <code>HearthLens-v0.9.0-universal.dmg</code> 通用镜像，与 Windows 绿色单文件同源发布。
           </p>
           <div class="feature-pills">
-            <span class="pill">非激活 NSPanel 全屏 Space</span>
+            <span class="pill">全屏置顶</span>
+            <span class="pill">不抢焦点</span>
             <span class="pill">120Hz 跟手拖拽</span>
-            <span class="pill">防 App Nap</span>
-            <span class="pill">原生 log.config</span>
-            <span class="pill">Keychain 密钥托管</span>
-            <span class="pill">Carbon 全局快捷键</span>
-            <span class="pill">Universal DMG</span>
-            <span class="pill">自适应界面裁剪</span>
+            <span class="pill">原生开箱即用</span>
+            <span class="pill">自动隐藏暂未支持项</span>
+            <span class="pill">Universal 通用镜像</span>
           </div>
         </div>
       </div>
@@ -1192,7 +1189,7 @@
         <div class="section-tag">浮窗交互</div>
         <h2 class="section-title">全程鼠标穿透，却依然随心操控。</h2>
         <p class="section-desc">
-          通过 Windows Win32 / macOS 非激活 NSPanel 底层窗口跟随、前台焦点绑定、旁路滚轮监听与微热区技术，绝不误触游戏操作；仅在炉石运行时可解锁拖拽并自动切至游戏界面，彻底告别窗口遮挡；macOS 全屏对局如遇拖动卡顿，可在顶部菜单栏关闭「游戏模式」或使用窗口模式。支持 <code>Ctrl+Shift+H</code> 全局快捷键一键临时隐藏/恢复所有浮窗，隐藏时自动锁回鼠标穿透防误触，新一局自动解除隐藏；浮窗随游戏窗口尺寸自适应缩放并动态限高避让，保持清晰可读。
+          浮窗全程鼠标穿透，绝不误触游戏操作；需要拖动时自动切回游戏界面，不遮挡对局。支持 <code>Ctrl+Shift+H</code> 一键临时隐藏全部浮窗，新一局自动恢复；浮窗会跟随游戏窗口大小自适应缩放，始终清晰可读。
         </p>
       </div>
 
@@ -1356,33 +1353,30 @@
         <div class="section-tag">纯日志架构</div>
         <h2 class="section-title">安全、稳定、原生性能。</h2>
         <p class="section-desc">
-          全部对局追踪与录屏能力由 Rust 原生后端与 Windows / macOS 系统接口驱动，绝不读取游戏内存，版本更新无忧。
+          所有追踪都来自官方日志，绝不读取游戏内存，安全防封、更新无忧。核心能力本地离线完成，响应轻快。
         </p>
       </div>
 
       <div class="arch-grid">
         <div class="arch-step">
-          <div class="arch-num">01 / 日志监听与断线保护</div>
-          <h4>精准锁定当前会话与无缝重连</h4>
+          <div class="arch-num">01 / 自动识别对局</div>
+          <h4>只认当前这一局，断线也能接上</h4>
           <p>
-            自动定位运行中炉石目录下的最新会话日志（<code>Power.log</code>、<code>Decks.log</code>、<code>LoadingScreen.log</code>），避免误读旧会话残留；
-            对局中断线重连自动延续同一场录屏与战绩记录，不丢身份与对局时长。
+            自动找到炉石正在写入的最新对局记录，不会误读旧局残留；意外断线重连后，会接着算同一场对局与录屏，战绩和时长都不丢。
           </p>
         </div>
         <div class="arch-step">
-          <div class="arch-num">02 / Rust 状态机与多引擎</div>
-          <h4>毫秒级实体对账与机制计算</h4>
+          <div class="arch-num">02 / 本地实时解析</div>
+          <h4>毫秒级更新，断网也能用</h4>
           <p>
-            纯 Rust 实现 <code>GameState</code> 块级解析、41 项机制计数器目录、奥秘排除与发现池推理；
-            后台异步加载 HearthstoneJSON 本地全量缓存与中英官方词典，窗口秒开不卡顿。
+            对局状态、41 项机制计数、奥秘排除与发现池推理都在本地实时完成；卡牌资料预存在本机，窗口打开即用不卡顿。
           </p>
         </div>
         <div class="arch-step">
-          <div class="arch-num">03 / Win32 与 AppKit 浮窗 · WGC 录屏</div>
-          <h4>前台绑定、全屏 Space 置顶与纯净捕获</h4>
+          <div class="arch-num">03 / 双平台原生浮窗</div>
+          <h4>贴着游戏窗口，只录游戏画面</h4>
           <p>
-            Windows 自动追踪 <code>UnityWndClass</code> 炉石窗口坐标与最小化状态，解锁拖拽时自动还原并前置游戏窗口，按 <code>Esc</code> 即刻锁定交回焦点；WGC + WASAPI 直接捕获游戏渲染帧与进程音频，天然排除浮窗且带无帧自愈保护。
-            macOS 使用 Quartz 逻辑点 / Retina 换算与 <code>NSPanel</code> 宿主稳定跟随炉石窗口（最小化或切 Space 不误重置对局），解锁拖拽保持 120Hz 跟手并支持全屏 Space 置顶，同时提供双端统一的纯官方日志路径适配与原生安全存储。
+            无论 Windows 还是 macOS，浮窗都会自动跟随炉石窗口位置与最小化状态，解锁拖拽时自动把游戏切回前台，按 <code>Esc</code> 立即锁定。录屏只捕获游戏画面与游戏声音，天然不含记牌器浮窗，并带有画面卡住的自动恢复保护。
           </p>
         </div>
       </div>
@@ -1396,75 +1390,82 @@
         <div class="section-tag">生态与工具</div>
         <h2 class="section-title">抄牌、看环境卡组、切账号与复盘，一站闭环。</h2>
         <p class="section-desc">
-          所有对局数据、录像、卡组与配置 100% 保存在本地，绿色单文件零注册表写入，兼顾赛前备战、赛中辅助与赛后复盘。
+          所有战绩、录像、卡组与设置都保存在本地，绿色免安装、不写注册表。赛前备战、赛中辅助到赛后复盘，一站搞定。
         </p>
       </div>
 
       <div class="bento-grid">
         <div class="card col-4">
-          <div class="card-badge">多维度 SQLite 战绩与录像管理</div>
-          <h3>单行平衡顶栏，全量筛选分页，按回合精准复盘。</h3>
+          <div class="card-badge">战绩统计与录像管理</div>
+          <h3>胜率、对阵与趋势，按回合精准复盘。</h3>
           <p>
-            按标准 / 狂野 / 休闲模式统计总胜率、先后手胜率、各卡组与各职业对阵矩阵及每日趋势日报；顶栏整合为单行左右平衡布局；Windows 版内置独立录像管理与时间轴 HTML5 回放，支持收藏锁定与 FFmpeg 二次压缩，macOS 版自动隐藏录像管理入口。
+            按标准、狂野、休闲模式统计总胜率、先后手胜率、各卡组与职业的对阵表现及每日趋势。
+            Windows 版内置录像管理与带回合时间轴的回放，支持收藏锁定与二次压缩；macOS 版自动隐藏录像入口。
           </p>
         </div>
 
         <div class="card col-4">
-          <div class="card-badge">纯 HTTP 云端环境卡组 · 0 内嵌 WebView2</div>
-          <h3>12 组 Top 40 卡组榜，译名热更新与秒切体验。</h3>
+          <div class="card-badge">环境卡组</div>
+          <h3>12 组 Top 40 卡组榜，抄牌快人一步。</h3>
           <p>
-            纯 HTTP 直连 Cloudflare Worker + KV 只读 JSON，彻底移除内嵌 WebView2 子进程与广告子帧；聚焦标准 / 狂野 × 全分段 / 钻五至传说 / 传说前 1000 × 近 24 小时 / 当前补丁共 12 组 Top 40 卡组榜，支持同日 ETag 条件刷新、云端国服译名词典按需热更新与离线回退；提供独立双列瀑布流、自动换行热门原型、跨分片保留筛选、一键复制代码与异常零域名泄露；展开卡表的主牌与备牌悬停可看高清完整卡图（90ms 防扫过延迟），每张卡组新增「对比」按钮一键带入卡组库对比并自动匹配同职业 A 侧卡组。
+            聚焦标准与狂野、全分段 / 钻五至传说 / 传说前 1000、近 24 小时与当前补丁，共 12 组 Top 40 卡组榜，一键复制卡组代码。
+            支持双列瀑布流浏览、筛选条件跨榜保留，卡表与备牌悬停即看高清卡图；每套卡组都能一键带入「卡组对比」，自动匹配同职业另一边。
           </p>
         </div>
 
         <div class="card col-4">
           <div class="card-badge">关于炉镜 · 开源与隐私承诺</div>
-          <h3>动态版本与受控外链。</h3>
+          <h3>版本信息与常用链接，一目了然。</h3>
           <p>
-            独立「关于炉镜」页面集中展示动态版本号、纯官方日志与本地离线隐私承诺，支持 QQ 群号与邮箱一键复制及白名单受控外链，坚持零账号登录、零隐私上报。
+            独立「关于炉镜」页面集中展示当前版本号、纯官方日志与本地离线承诺，支持一键复制 QQ 群号与邮箱，外链只跳转白名单内的受控站点。
+            坚持零账号登录、零隐私上报。
           </p>
         </div>
 
         <div class="card col-4">
           <div class="card-badge">全量卡牌图鉴（2026 标准轮换）</div>
-          <h3>多维检索、双视图、一键同步与单卡详情直达。</h3>
+          <h3>搜卡、筛选、看详情，一步到位。</h3>
           <p>
-            右上角提供「同步最新卡牌」按钮一键刷新；支持标准/狂野与衍生牌切换、空格多词模糊搜索及职业/费用/扩展包/稀有度/种族/派系/关键字/死骑符文等分层筛选；高清网格与紧凑列表自由切换，点击查看高清原图、关联衍生牌、发现池与我的卡组引用。
+            支持一键同步最新卡牌，标准与狂野自由切换，多关键词模糊搜索，还能按职业、费用、扩展包、稀有度、种族、派系、关键字与死骑符文层层筛选。
+            高清网格与紧凑列表随心切换，点击即可查看高清原图、衍生牌、发现池以及我的卡组引用。
           </p>
         </div>
 
         <div class="card col-4">
-          <div class="card-badge">扩展插件 · 三卡中心（AI 军师 / HearthPilot / 直播浮窗）</div>
-          <h3>AI 军师、无头推演与原生左下角直播浮窗。</h3>
+          <div class="card-badge">扩展插件 · 三大助手</div>
+          <h3>AI 军师、对局推演与直播浮窗。</h3>
           <p>
-            不打包重型运行时、关闭零开销；插件中心升级为同级极简三卡：<strong>AI 军师与战后复盘助手（BYOK）</strong>支持 DeepSeek / OpenAI / Gemini / 本地 Ollama 按需问打法与战后复盘（零自动烧 Token、API Key 全链路脱敏）；<strong>HearthPilot</strong> 指引本机部署并一键完成 5 项环境体检与离线日志回放，局内呈现回合建议与胜率推演；<strong>直播浮窗（零端口原生）</strong>贴左下底边实心不透明遮挡底层战网昵称与按钮，集成段位 GDI 定格抓帧/手动排名、本场/今日/卡组自动战绩与连胜，以及摄像头/虚拟镜头、本地 MP4·WebM 循环与 PNG·GIF 虚拟形象。
+            插件按需开启，关闭时零占用。<strong>AI 军师</strong>支持常见大模型或本地模型，按需询问打法与战后复盘，密钥全链路脱敏、不会自动消耗额度；<strong>HearthPilot</strong> 一键完成环境体检与离线回放，局内给出回合建议与胜率推演；<strong>直播浮窗</strong>贴住左下角遮挡底层昵称，可展示段位、实时战绩、连胜与摄像头 / 虚拟形象。
           </p>
         </div>
 
         <div class="card col-4">
-          <div class="card-badge">战网个人双号快速切换</div>
+          <div class="card-badge">战网双号快速切换</div>
           <h3>不存密码、自动备份，国服外服省心切。</h3>
           <p>
-            仅安全读写战网官方 <code>Battle.net.config</code>（首次修改自动备份为 <code>.hearthlens.bak</code>），为防滥用限存 2 个个人自有账号，支持同邮箱国服与国际服分别保存、邮箱脱敏展示、炉石运行中安全提醒与一键登录新账号。
+            在首次修改前会自动备份战网配置，最多保存 2 个个人自有账号，同一邮箱的国服与国际服也能分别保存。
+            邮箱全程脱敏展示，炉石运行中会给出安全提醒，一键登录新账号。
           </p>
         </div>
 
         <div class="card col-12">
-          <div class="card-badge">卡组库焕新 · 卡组对比（Deck Diff）· 构筑新套牌（Deck Builder）</div>
-          <h3>从抄牌、对比到构筑新套牌，全链路一站完成。</h3>
+          <div class="card-badge">卡组库 · 双套牌对比 · 构筑新套牌</div>
+          <h3>从抄牌、对比到构筑新套牌，一站完成。</h3>
           <p>
-            <strong>卡组库首屏重构</strong>：全站统一标准页头与等高按钮组、撤掉常驻导入框升级为居中毛玻璃导入模态框（遮罩/<code>Esc</code> 关闭、自动聚焦、粘贴实时解码绿标、手填名称保护与错误隔离）、默认窗口左单列 + 右舒适宽度与全屏左侧多列自适应、详情栏展示主牌 + 备牌分组与单行代码胶囊。
-            <strong>卡组对比</strong>：A/B 两侧均可从卡组库选择或直接粘贴卡组代码即时解析，支持一键互换、默认「仅看差异」/「查看全部」、红绿差异标识、备牌独立分组、法力曲线/平均费用/估算尘耗（免费与核心 0 尘）与高清卡图悬停预览。
-            <strong>构筑新套牌</strong>：先选标准/狂野模式与 11 大职业的引导页、列表/卡图双视图、自适应多列与 60 条整除分页 + 键盘翻页、左键 +1 / 右键 -1；完整支持全量 11 套奇闻（拉法姆 40 张上限/自动展开/锁定配套/级联移除）、雷纳索尔王子（30↔40）、死骑三符文、牛头人 <code>ETC_080</code> 3 张乐队备牌与奇利亚斯豪华版 3000 型 <code>TOY_330</code> 真实 8 模块选 2、主牌 + ETC 备牌合并限张与狂野原版/核心重印归并限张（保留原始 DBF 编码）、11 职业默认英雄编码往返与官方代码一键复制。
-            <strong>全站悬停卡图预览</strong>：共享 Portal 渲染的 <code>CardPreviewPopover</code> 按真实尺寸动态钳制视口边界、图片加载后重新测量、滚动/缩放自动关闭，移除卡牌或级联卸载时自动清除防幽灵残留，统一覆盖卡组库、卡组对比、构筑套牌与环境卡组。
+            <strong>卡组库</strong>支持一键导入与舒适的多列浏览，主牌与备牌分组清晰，详情栏附单行卡组代码。
+            <strong>双套牌对比</strong>可随时从卡组库选择或粘贴代码，支持一键互换、只看差异、红绿差异标识，以及法力曲线、平均费用与估算尘耗。
+            <strong>构筑新套牌</strong>支持标准与狂野、11 大职业，完整支持奇闻、牛头人乐队与奇利亚斯模块、死骑三符文与 30 / 40 张切换。
+            全站悬停即可查看高清卡图预览，卡组库、对比、构筑与环境卡组统一覆盖。
           </p>
         </div>
 
         <div class="card col-12">
-          <div class="card-badge">全局双主题 · 命名浮窗方案 · 精简侧边栏 · 绿色免安装</div>
+          <div class="card-badge">全局双主题 · 浮窗方案 · 绿色免安装</div>
           <h3>开箱即用，卸载不留残留。</h3>
           <p>
-            支持浅色 / 深色 / 随系统自动换肤、多套命名浮窗方案保存与一键切换；侧边栏左下角精简为主题切换条 + 单行炉石状态卡片 + 异常才显的可点击日志提醒；卡组库统一标准页头、居中导入模态框与全屏多列自适应；单实例互斥防止多开冲突，内置自动轮转脱敏运行日志；同时提供 Windows 绿色单文件版与 macOS Universal DMG，下载即用、不写注册表、不在程序目录产生杂项文件。
+            支持浅色、深色与跟随系统自动换肤，可保存多套命名浮窗方案并一键切换。
+            侧边栏精简为主题切换条、单行炉石状态卡片与异常提醒；单实例互斥防止多开，运行日志自动脱敏并轮转。
+            提供 Windows 绿色单文件版与 macOS 通用镜像，下载即用、不写注册表、不在程序目录留下杂项文件。
           </p>
         </div>
       </div>
@@ -1478,7 +1479,7 @@
         <div class="section-tag">联系与交流</div>
         <h2 class="section-title">欢迎反馈问题与共建交流。</h2>
         <p class="section-desc">
-          遇到日志解析异常、新版本机制计数需求或产品改进建议，欢迎加入 QQ 交流群或通过邮件联系。
+          遇到对局识别异常、新版本机制适配需求或产品改进建议，欢迎加入 QQ 交流群或通过邮件联系。
         </p>
       </div>
 
@@ -1498,7 +1499,7 @@
         <div class="card col-6">
           <div class="card-badge">邮件联系</div>
           <h3>电子邮箱</h3>
-          <p>如涉及日志样本反馈、问题排查或合作交流，欢迎直接通过邮件联系开发者。</p>
+          <p>如涉及对局样本反馈、问题排查或合作交流，欢迎直接通过邮件联系开发者。</p>
           <div class="contact-value">pikaconan@qq.com</div>
           <div class="contact-actions">
             <button class="contact-btn contact-btn-primary" type="button" data-copy="pikaconan@qq.com" data-label="复制邮箱">
@@ -1512,7 +1513,7 @@
 
   <footer>
     <div class="container footer-inner">
-      <div>HearthLens（炉镜） · 炉石传说现代化桌面记牌器（Tauri v2 · Rust · React 19 · Tailwind CSS v4）</div>
+      <div>HearthLens（炉镜） · 为炉石传说打造的现代轻量化记牌器</div>
       <div>
         纯官方日志驱动 · 本地离线优先 ·
         <a href="https://github.com/Pikaconan/HearthLens" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>

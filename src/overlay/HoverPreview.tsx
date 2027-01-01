@@ -1,7 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { Compass, Pin, X } from "lucide-react";
-import { api } from "../lib/tauri";
 import {
   DISCOVER_POOL_WIDTH_PX,
   PINNED_POOL_MAX_HEIGHT_CSS,
@@ -24,7 +21,6 @@ interface HoverPreviewProps {
   pinned?: boolean;
   hoveredCandidate?: CardInfo | null;
   onCandidateHover?: (card: CardInfo | null) => void;
-  throttleHoverOnScroll?: boolean;
   onUnpin?: () => void;
   registerInteractiveTarget?: OverlayTargets["registerInteractiveTarget"];
   registerScrollContainer?: OverlayTargets["registerScrollContainer"];
@@ -39,44 +35,17 @@ function CandidateDetailPanel({
   locale: string;
   cachedRenderSrc: Record<string, string>;
 }) {
-  const cachedSrc = cachedRenderSrc[card.cardId];
-  const srcStateRef = useRef<{ cardId: string; src: string; locked: boolean }>({
-    cardId: card.cardId,
-    src: cachedSrc || cardRenderUrl(card.cardId, locale),
-    locked: Boolean(cachedSrc),
-  });
-  if (srcStateRef.current.cardId !== card.cardId) {
-    srcStateRef.current = {
-      cardId: card.cardId,
-      src: cachedSrc || cardRenderUrl(card.cardId, locale),
-      locked: Boolean(cachedSrc),
-    };
-  } else if (!srcStateRef.current.locked && cachedSrc) {
-    // A cache hit that arrives before the remote art loaded may be used once.
-    srcStateRef.current = { cardId: card.cardId, src: cachedSrc, locked: true };
-  }
-  const src = srcStateRef.current.src;
   return (
     <div className="w-52 rounded-2xl glass-panel p-2.5 shadow-2xl">
-      <div className="aspect-[512/717] w-full flex items-center justify-center">
-        <img
-          key={card.cardId}
-          src={src}
-          alt={card.name}
-          decoding="async"
-          className="h-full w-full rounded-xl object-contain"
-          onLoad={() => {
-            // Once this card is on screen, a late local cache path must not
-            // swap src again and decode the same art a second time.
-            if (srcStateRef.current.cardId === card.cardId) {
-              srcStateRef.current.locked = true;
-            }
-          }}
-          onError={(e) => {
-            (e.target as HTMLImageElement).style.display = "none";
-          }}
-        />
-      </div>
+      <img
+        key={card.cardId}
+        src={cachedRenderSrc[card.cardId] || cardRenderUrl(card.cardId, locale)}
+        alt={card.name}
+        className="w-full rounded-xl object-contain"
+        onError={(e) => {
+          (e.target as HTMLImageElement).style.display = "none";
+        }}
+      />
       <div className="mt-1.5 space-y-0.5 px-1">
         <div className="flex items-center justify-between text-xs font-bold text-slate-100">
           <span className="truncate">{card.name}</span>
@@ -90,12 +59,6 @@ function CandidateDetailPanel({
   );
 }
 
-// macOS only: hovering cards while the pinned list is scrolling would bounce
-// the whole overlay on every cross. Hold candidate hovers until scrolling
-// settles, and debounce stationary hover intent. Windows keeps 0-delay hover.
-const SCROLL_HOVER_COOLDOWN_MS = 220;
-const HOVER_INTENT_DELAY_MS = 80;
-
 function DiscoverPoolCard({
   pool,
   isOpponent,
@@ -104,7 +67,6 @@ function DiscoverPoolCard({
   onCandidateHover,
   onUnpin,
   registerScrollContainer,
-  throttleHoverOnScroll,
 }: {
   pool: DiscoverPoolPreview;
   isOpponent: boolean;
@@ -113,145 +75,9 @@ function DiscoverPoolCard({
   onCandidateHover?: (card: CardInfo | null) => void;
   onUnpin?: () => void;
   registerScrollContainer?: OverlayTargets["registerScrollContainer"];
-  throttleHoverOnScroll: boolean;
 }) {
   const { shown } = getVisibleDiscoverCandidates(pool.candidates, pinned);
   const footerHint = getDiscoverPoolFooterHint(pool.candidates.length, pinned);
-
-  const onCandidateHoverRef = useRef(onCandidateHover);
-  onCandidateHoverRef.current = onCandidateHover;
-  const pointerInsideListRef = useRef(false);
-  const pendingCardRef = useRef<CardInfo | null>(null);
-  const scrollCooldownRef = useRef(false);
-  const scrollCooldownTimerRef = useRef<number | null>(null);
-  const hoverIntentTimerRef = useRef<number | null>(null);
-  const leaveClearTimerRef = useRef<number | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const lastScrollTopRef = useRef(0);
-
-  const clearTimer = (timerRef: { current: number | null }) => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
-  // Unmount, pin toggle, pool switch or a throttle change must never leak a
-  // timer or a stale pending card.
-  useEffect(() => {
-    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
-    return () => {
-      clearTimer(scrollCooldownTimerRef);
-      clearTimer(hoverIntentTimerRef);
-      clearTimer(leaveClearTimerRef);
-      scrollCooldownRef.current = false;
-      pointerInsideListRef.current = false;
-      pendingCardRef.current = null;
-      lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
-    };
-  }, [pinned, pool.candidates, throttleHoverOnScroll]);
-
-  const setScrollContainerNode = useCallback(
-    (el: HTMLDivElement | null) => {
-      scrollContainerRef.current = el;
-      lastScrollTopRef.current = el?.scrollTop ?? 0;
-      registerScrollContainer?.("discover-pool-pinned")?.(el);
-    },
-    [registerScrollContainer]
-  );
-
-  const startScrollCooldown = () => {
-    if (!throttleHoverOnScroll) return;
-    clearTimer(hoverIntentTimerRef);
-    clearTimer(leaveClearTimerRef);
-    scrollCooldownRef.current = true;
-    clearTimer(scrollCooldownTimerRef);
-    scrollCooldownTimerRef.current = window.setTimeout(() => {
-      scrollCooldownTimerRef.current = null;
-      scrollCooldownRef.current = false;
-      const pending = pendingCardRef.current;
-      pendingCardRef.current = null;
-      if (pointerInsideListRef.current && pending) {
-        onCandidateHoverRef.current?.(pending);
-      }
-    }, SCROLL_HOVER_COOLDOWN_MS);
-  };
-
-  // Chromium updates scrollTop first and can deliver the cross-card
-  // mouseout/mouseover ~0.1ms before the scroll event, so compare scrollTop
-  // directly before deciding whether a card hover is a real hover.
-  const detectScrollShift = () => {
-    if (!throttleHoverOnScroll) return;
-    const top = scrollContainerRef.current?.scrollTop;
-    if (top === undefined || top === lastScrollTopRef.current) return;
-    lastScrollTopRef.current = top;
-    startScrollCooldown();
-  };
-
-  const handlePinnedListScroll = () => {
-    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? lastScrollTopRef.current;
-    startScrollCooldown();
-  };
-
-  const handlePinnedListMouseLeave = () => {
-    if (!throttleHoverOnScroll) {
-      pointerInsideListRef.current = false;
-      return;
-    }
-    clearTimer(scrollCooldownTimerRef);
-    clearTimer(hoverIntentTimerRef);
-    clearTimer(leaveClearTimerRef);
-    pointerInsideListRef.current = false;
-    pendingCardRef.current = null;
-    scrollCooldownRef.current = false;
-    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
-    onCandidateHoverRef.current?.(null);
-  };
-
-  const handleCandidateMouseEnter = (c: CardInfo) => {
-    pointerInsideListRef.current = true;
-    if (!throttleHoverOnScroll) {
-      onCandidateHoverRef.current?.(c);
-      return;
-    }
-    detectScrollShift();
-    if (scrollCooldownRef.current) {
-      clearTimer(hoverIntentTimerRef);
-      clearTimer(leaveClearTimerRef);
-      pendingCardRef.current = c;
-      return;
-    }
-    clearTimer(leaveClearTimerRef);
-    pendingCardRef.current = c;
-    clearTimer(hoverIntentTimerRef);
-    hoverIntentTimerRef.current = window.setTimeout(() => {
-      hoverIntentTimerRef.current = null;
-      if (scrollCooldownRef.current || !pointerInsideListRef.current) return;
-      const pending = pendingCardRef.current;
-      pendingCardRef.current = null;
-      if (pending) onCandidateHoverRef.current?.(pending);
-    }, HOVER_INTENT_DELAY_MS);
-  };
-
-  const handleCandidateMouseLeave = (c: CardInfo) => {
-    if (!throttleHoverOnScroll) {
-      onCandidateHoverRef.current?.(null);
-      return;
-    }
-    detectScrollShift();
-    clearTimer(hoverIntentTimerRef);
-    if (pendingCardRef.current?.cardId === c.cardId) {
-      pendingCardRef.current = null;
-    }
-    if (scrollCooldownRef.current) return;
-    clearTimer(leaveClearTimerRef);
-    leaveClearTimerRef.current = window.setTimeout(() => {
-      leaveClearTimerRef.current = null;
-      if (scrollCooldownRef.current || !pointerInsideListRef.current) return;
-      pendingCardRef.current = null;
-      onCandidateHoverRef.current?.(null);
-    }, HOVER_INTENT_DELAY_MS);
-  };
 
   return (
     <div
@@ -304,12 +130,7 @@ function DiscoverPoolCard({
       {shown.length > 0 &&
         (pinned ? (
           <div
-            ref={setScrollContainerNode}
-            onScroll={handlePinnedListScroll}
-            onMouseEnter={() => {
-              pointerInsideListRef.current = true;
-            }}
-            onMouseLeave={handlePinnedListMouseLeave}
+            ref={registerScrollContainer?.("discover-pool-pinned")}
             className="mt-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5"
           >
             <div className="grid grid-cols-2 gap-1">
@@ -318,8 +139,8 @@ function DiscoverPoolCard({
                 return (
                   <div
                     key={`hdp-${c.cardId}`}
-                    onMouseEnter={() => handleCandidateMouseEnter(c)}
-                    onMouseLeave={() => handleCandidateMouseLeave(c)}
+                    onMouseEnter={() => onCandidateHover?.(c)}
+                    onMouseLeave={() => onCandidateHover?.(null)}
                     className={`relative flex items-center gap-1 overflow-hidden rounded-lg border px-1.5 py-1 text-[10px] cursor-pointer transition ${
                       isSelected
                         ? "border-amber-300/75 bg-slate-800/95 ring-1 ring-amber-400/35 brightness-110"
@@ -384,56 +205,12 @@ export function HoverPreview({
   hoveredDiscoverInfo,
   showRelatedCards,
   pinned = false,
-  hoveredCandidate,
+  hoveredCandidate = null,
   onCandidateHover,
-  throttleHoverOnScroll = false,
   onUnpin,
   registerInteractiveTarget,
   registerScrollContainer,
 }: HoverPreviewProps) {
-  const [internalHoveredCandidate, setInternalHoveredCandidate] = useState<CardInfo | null>(null);
-  const [localRenderSrc, setLocalRenderSrc] = useState<Record<string, string>>({});
-
-  // A new pinned target, pin toggle or pool invalidates any previewed candidate.
-  useEffect(() => {
-    setInternalHoveredCandidate(null);
-  }, [pinned, hovered.targetKey, hoveredDiscoverInfo]);
-
-  const activeHoveredCandidate = pinned
-    ? hoveredCandidate !== undefined
-      ? hoveredCandidate
-      : internalHoveredCandidate
-    : null;
-
-  const handleCandidateHoverChange = useCallback(
-    (card: CardInfo | null) => {
-      setInternalHoveredCandidate(card);
-      onCandidateHover?.(card);
-    },
-    [onCandidateHover]
-  );
-
-  // Pinned candidate art stays local to HoverPreview so switching candidates
-  // never re-renders OverlayApp or the gameplay panels.
-  const pinnedCandidateId = activeHoveredCandidate?.cardId ?? null;
-  useEffect(() => {
-    if (!pinnedCandidateId || pinnedCandidateId.startsWith("ENT_")) return;
-    if (cachedRenderSrc[pinnedCandidateId] || localRenderSrc[pinnedCandidateId]) return;
-    let active = true;
-    api
-      .getCardArtPath(pinnedCandidateId, "render")
-      .then((localPath) => {
-        if (active && localPath) {
-          setLocalRenderSrc((prev) => ({ ...prev, [pinnedCandidateId]: convertFileSrc(localPath) }));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [pinnedCandidateId, cachedRenderSrc, localRenderSrc]);
-
-  const mergedRenderSrc = { ...cachedRenderSrc, ...localRenderSrc };
   const openLeftDefault = hovered.rect.left > window.innerWidth / 2;
 
   if (hovered.kind === "counter") {
@@ -492,18 +269,18 @@ export function HoverPreview({
           pinned ? "pointer-events-auto" : "pointer-events-none"
         } fixed z-50 flex items-start gap-2 ${openLeft ? "flex-row-reverse" : "flex-row"}`}
       >
-        {pinned && activeHoveredCandidate ? (
+        {pinned && hoveredCandidate ? (
           <CandidateDetailPanel
-            card={activeHoveredCandidate}
+            card={hoveredCandidate}
             locale={locale}
-            cachedRenderSrc={mergedRenderSrc}
+            cachedRenderSrc={cachedRenderSrc}
           />
         ) : (
           <div className="w-52 rounded-2xl glass-panel p-2.5 shadow-2xl space-y-1.5">
             {h.revealedCardId ? (
               <img
                 src={
-                  mergedRenderSrc[h.revealedCardId] ||
+                  cachedRenderSrc[h.revealedCardId] ||
                   cardRenderUrl(h.revealedCardId, locale)
                 }
                 alt={h.revealedName || h.revealedCardId}
@@ -588,11 +365,10 @@ export function HoverPreview({
             pool={hoveredDiscoverInfo}
             isOpponent
             pinned={pinned}
-            hoveredCandidate={activeHoveredCandidate}
-            onCandidateHover={handleCandidateHoverChange}
+            hoveredCandidate={hoveredCandidate}
+            onCandidateHover={onCandidateHover}
             onUnpin={onUnpin}
             registerScrollContainer={registerScrollContainer}
-            throttleHoverOnScroll={throttleHoverOnScroll}
           />
         )}
       </div>
@@ -615,7 +391,7 @@ export function HoverPreview({
     pinned,
   });
 
-  const activeCard = pinned && activeHoveredCandidate ? activeHoveredCandidate : hovered;
+  const activeCard = pinned && hoveredCandidate ? hoveredCandidate : hovered;
 
   return (
     <div
@@ -629,7 +405,7 @@ export function HoverPreview({
       <CandidateDetailPanel
         card={activeCard}
         locale={locale}
-        cachedRenderSrc={mergedRenderSrc}
+        cachedRenderSrc={cachedRenderSrc}
       />
 
       {(showPoolPanel || relToShow.length > 0) && (
@@ -639,11 +415,10 @@ export function HoverPreview({
               pool={hoveredDiscoverInfo}
               isOpponent={false}
               pinned={pinned}
-              hoveredCandidate={activeHoveredCandidate}
-              onCandidateHover={handleCandidateHoverChange}
+              hoveredCandidate={hoveredCandidate}
+              onCandidateHover={onCandidateHover}
               onUnpin={onUnpin}
               registerScrollContainer={registerScrollContainer}
-              throttleHoverOnScroll={throttleHoverOnScroll}
             />
           )}
 

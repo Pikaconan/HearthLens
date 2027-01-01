@@ -91,6 +91,7 @@ export const OverlayApp: React.FC = () => {
     item: HoverItem;
     pool: DiscoverPoolPreview;
   } | null>(null);
+  const [pinnedHoveredCandidate, setPinnedHoveredCandidate] = useState<CardInfo | null>(null);
   const [activeDeckStats, setActiveDeckStats] = useState<DeckStatSummary | null>(null);
   const [activeDeckFormat, setActiveDeckFormat] = useState<number | null>(null);
   const [mulliganLookup, setMulliganLookup] = useState<MulliganLookupResult | null>(null);
@@ -281,6 +282,7 @@ export const OverlayApp: React.FC = () => {
 
   const activePreviewCardId = useMemo(() => {
     if (pinnedPreview) {
+      if (pinnedHoveredCandidate) return pinnedHoveredCandidate.cardId;
       if (pinnedPreview.item.kind === "card") return pinnedPreview.item.cardId;
       if (pinnedPreview.item.kind === "oppHand") {
         return pinnedPreview.item.hand.revealedCardId || pinnedPreview.item.hand.creatorCardId || null;
@@ -293,7 +295,7 @@ export const OverlayApp: React.FC = () => {
       return hovered.hand.revealedCardId || hovered.hand.creatorCardId || null;
     }
     return null;
-  }, [pinnedPreview, hovered]);
+  }, [pinnedPreview, pinnedHoveredCandidate, hovered]);
 
   // Cache local card render art for hovered card or pinned preview / hovered candidate
   useEffect(() => {
@@ -368,11 +370,13 @@ export const OverlayApp: React.FC = () => {
   useEffect(() => {
     discoverCacheRef.current.clear();
     setPinnedPreview(null);
+    setPinnedHoveredCandidate(null);
   }, [state?.activeDeckId, state?.gameFormat, cardDbVersion]);
 
   useEffect(() => {
     if (settings?.showDiscoverPool === false) {
       setPinnedPreview(null);
+      setPinnedHoveredCandidate(null);
     }
   }, [settings?.showDiscoverPool]);
 
@@ -595,6 +599,7 @@ export const OverlayApp: React.FC = () => {
       const action = resolvePinToggleAction(pinnedPreviewRef.current?.targetKey, matched.key);
       if (action === "unpin") {
         setPinnedPreview(null);
+        setPinnedHoveredCandidate(null);
         return;
       }
       const r = matched.el.getBoundingClientRect();
@@ -614,6 +619,7 @@ export const OverlayApp: React.FC = () => {
         item: { ...matched.meta, rect: rectSnapshot, targetKey: matched.key },
         pool,
       });
+      setPinnedHoveredCandidate(null);
     };
     window.addEventListener("hearthlens-settings-error", onSaveError);
     window.addEventListener("wheel", onNativeWheel, { passive: true, capture: true });
@@ -1210,6 +1216,7 @@ export const OverlayApp: React.FC = () => {
       if (action === "unpin_preview") {
         e.preventDefault();
         setPinnedPreview(null);
+        setPinnedHoveredCandidate(null);
       } else if (action === "lock_overlay") {
         handleLockNow();
       }
@@ -1224,6 +1231,7 @@ export const OverlayApp: React.FC = () => {
   useEffect(() => {
     if (!showGameplayPanels || !state?.inGame) {
       setPinnedPreview(null);
+      setPinnedHoveredCandidate(null);
     }
   }, [showGameplayPanels, state?.inGame]);
   const handleDragEnd = useCallback(() => {
@@ -1384,9 +1392,11 @@ export const OverlayApp: React.FC = () => {
           hoveredDiscoverInfo={pinnedPreview.pool}
           showRelatedCards={false}
           pinned
-          throttleHoverOnScroll={macDrag}
+          hoveredCandidate={pinnedHoveredCandidate}
+          onCandidateHover={setPinnedHoveredCandidate}
           onUnpin={() => {
             setPinnedPreview(null);
+            setPinnedHoveredCandidate(null);
           }}
           registerInteractiveTarget={registerInteractiveTarget}
           registerScrollContainer={registerScrollContainer}

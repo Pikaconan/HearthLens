@@ -2,6 +2,24 @@
 
 本文件记录 HearthLens（炉镜，原 HSBuddy）各版本的更新内容。推送 `v*` 标签时，GitHub Actions 会自动截取对应版本段落作为 Release 说明。
 
+## v0.9.0 (2027-01-02)
+
+### 新增功能 — 首次支持 macOS（Apple Silicon & Intel Universal `.dmg`）
+- **双平台正式支持**：在保持 Windows 绿色单文件体验不变的前提下，首次提供 macOS Universal 安装镜像（兼容 Apple Silicon M 系列与 Intel Mac），并同步上线双端 CI 与自动 Release 流水线（`HearthLens-v0.9.0.exe` + `HearthLens-v0.9.0-universal.dmg`）。
+- **macOS 原生日志与配置路径**：自动适配 `~/Library/Preferences/Blizzard/Hearthstone/log.config`，并支持从运行中 Hearthstone.app 进程、`/Applications/Hearthstone/Logs`、`~/Applications/Hearthstone/Logs`、`~/Library/Preferences/Blizzard/Hearthstone/Logs` 与 `~/Library/Application Support/Blizzard/Hearthstone/Logs` 多目录按优先级查找最新对局日志。
+- **原生 Keychain 安全托管**：AI 军师 API Key 在 macOS 下自动迁移并托管至用户登录钥匙串（仅存不透明引用、绑定服务端点、不留明文或可逆密文），替换/清空/迁移失败时精确回收对应钥匙串项。
+- **Carbon 全局快捷键**：支持 macOS 全局快捷键临时隐藏/恢复全部浮窗（默认 `Ctrl+Shift+H`，兼容 `Option` / `Opt` 别名并规范化为 `Alt`，冲突时自动回滚旧热键并给出中文提示）。
+- **全屏 Space 置顶与顺滑拖拽**：macOS 透明浮窗采用非激活 `NSPanel` 宿主，支持全屏 Space 置顶覆盖；鼠标事件直接跟随系统 120Hz 刷新，不抢占游戏焦点、不切换桌面即可顺滑拖拽，拖拽期间暂停游标 IPC 与布局测量并保持通透半透明毛玻璃观感。
+- **防后台降频与发现池滚动修复**：浮窗显示期间主动阻止 App Nap 后台降频，保证对局中稳定刷新；修复 WKWebView 下锁定发现池滚动条时的横向位移抖动。
+- **自适应平台裁剪**：macOS 自动隐藏暂未支持的录屏、实时帧率监测、直播浮窗自动抓段位与战网账号切换模块，首次启动引导跳过录屏选择步骤；系统设置新增「macOS 系统权限状态」卡片（辅助功能 / 屏幕录制权限检测、手动刷新、一键打开系统设置，并支持授权后自动恢复全局滚轮监听），同时提供全屏「游戏模式」使用提示。
+- **双端 CI 与自动发布**：新增 `macos-ci`（前端测试与构建、Rust `cargo check` / `cargo test` / `cargo build` 完整链接检查）与 `release-macos`（Universal 双架构构建 `.dmg` 并附加到同一 GitHub Release）；Windows 绿色单文件发布流程保持原样。
+
+### 双端共同体验优化
+- **首次启动一键配置日志**：首次启动引导中若检测到炉石 `log.config` 尚未配置，提供一键备份原配置并写入所需日志段落的快捷按钮。
+- **系统设置自动刷新日志状态**：进入系统设置页时自动重新检测 `log.config` 与最新日志文件状态，无需手动刷新页面。
+- **不透明度滑块精度细化**：浮窗不透明度调节步进细化至 `1%`（`step=0.01`），可更细腻地调整毛玻璃透光效果。
+- **生产构建毛玻璃兼容修复**：修复 `.glass-panel` 在生产构建中标准 `backdrop-filter` 属性顺序被优化后丢失的问题，确保 Chromium 与 WKWebView 下的毛玻璃观感一致。
+
 ## v0.8.6 (2027-01-01)
 
 ### 新增功能

@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from "react";
 import { Compass, Pin, X } from "lucide-react";
 import {
   DISCOVER_POOL_WIDTH_PX,
@@ -59,6 +60,11 @@ function CandidateDetailPanel({
   );
 }
 
+// Hovering cards while the pinned list is scrolling would otherwise bounce the
+// whole overlay through pinnedHoveredCandidate on every cross. Hold candidate
+// hovers until scrolling settles, then commit only the card under the pointer.
+const SCROLL_HOVER_COOLDOWN_MS = 120;
+
 function DiscoverPoolCard({
   pool,
   isOpponent,
@@ -78,6 +84,84 @@ function DiscoverPoolCard({
 }) {
   const { shown } = getVisibleDiscoverCandidates(pool.candidates, pinned);
   const footerHint = getDiscoverPoolFooterHint(pool.candidates.length, pinned);
+
+  const onCandidateHoverRef = useRef(onCandidateHover);
+  onCandidateHoverRef.current = onCandidateHover;
+  const pointerInsideListRef = useRef(false);
+  const pendingCardRef = useRef<CardInfo | null>(null);
+  const scrollCooldownRef = useRef(false);
+  const scrollCooldownTimerRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTopRef = useRef(0);
+
+  const clearScrollCooldownTimer = () => {
+    if (scrollCooldownTimerRef.current !== null) {
+      window.clearTimeout(scrollCooldownTimerRef.current);
+      scrollCooldownTimerRef.current = null;
+    }
+  };
+
+  // Unmount, pin toggle or pool switch must never leak a timer or a stale card.
+  useEffect(() => {
+    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
+    return () => {
+      if (scrollCooldownTimerRef.current !== null) {
+        window.clearTimeout(scrollCooldownTimerRef.current);
+        scrollCooldownTimerRef.current = null;
+      }
+      scrollCooldownRef.current = false;
+      pointerInsideListRef.current = false;
+      pendingCardRef.current = null;
+      lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
+    };
+  }, [pinned, pool.candidates]);
+
+  const setScrollContainerNode = useCallback(
+    (el: HTMLDivElement | null) => {
+      scrollContainerRef.current = el;
+      lastScrollTopRef.current = el?.scrollTop ?? 0;
+      registerScrollContainer?.("discover-pool-pinned")?.(el);
+    },
+    [registerScrollContainer]
+  );
+
+  const startScrollCooldown = () => {
+    scrollCooldownRef.current = true;
+    clearScrollCooldownTimer();
+    scrollCooldownTimerRef.current = window.setTimeout(() => {
+      scrollCooldownTimerRef.current = null;
+      scrollCooldownRef.current = false;
+      const pending = pendingCardRef.current;
+      pendingCardRef.current = null;
+      if (pointerInsideListRef.current && pending) {
+        onCandidateHoverRef.current?.(pending);
+      }
+    }, SCROLL_HOVER_COOLDOWN_MS);
+  };
+
+  // Chromium updates scrollTop first and can deliver the cross-card
+  // mouseout/mouseover ~0.1ms before the scroll event, so compare scrollTop
+  // directly before deciding whether a card hover is a real hover.
+  const detectScrollShift = () => {
+    const top = scrollContainerRef.current?.scrollTop;
+    if (top === undefined || top === lastScrollTopRef.current) return;
+    lastScrollTopRef.current = top;
+    startScrollCooldown();
+  };
+
+  const handlePinnedListScroll = () => {
+    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? lastScrollTopRef.current;
+    startScrollCooldown();
+  };
+
+  const handlePinnedListMouseLeave = () => {
+    pointerInsideListRef.current = false;
+    pendingCardRef.current = null;
+    clearScrollCooldownTimer();
+    scrollCooldownRef.current = false;
+    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
+    onCandidateHoverRef.current?.(null);
+  };
 
   return (
     <div
@@ -130,7 +214,12 @@ function DiscoverPoolCard({
       {shown.length > 0 &&
         (pinned ? (
           <div
-            ref={registerScrollContainer?.("discover-pool-pinned")}
+            ref={setScrollContainerNode}
+            onScroll={handlePinnedListScroll}
+            onMouseEnter={() => {
+              pointerInsideListRef.current = true;
+            }}
+            onMouseLeave={handlePinnedListMouseLeave}
             className="mt-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5"
           >
             <div className="grid grid-cols-2 gap-1">
@@ -139,8 +228,25 @@ function DiscoverPoolCard({
                 return (
                   <div
                     key={`hdp-${c.cardId}`}
-                    onMouseEnter={() => onCandidateHover?.(c)}
-                    onMouseLeave={() => onCandidateHover?.(null)}
+                    onMouseEnter={() => {
+                      pointerInsideListRef.current = true;
+                      detectScrollShift();
+                      if (scrollCooldownRef.current) {
+                        pendingCardRef.current = c;
+                        return;
+                      }
+                      onCandidateHoverRef.current?.(c);
+                    }}
+                    onMouseLeave={() => {
+                      detectScrollShift();
+                      if (scrollCooldownRef.current) {
+                        if (pendingCardRef.current?.cardId === c.cardId) {
+                          pendingCardRef.current = null;
+                        }
+                        return;
+                      }
+                      onCandidateHoverRef.current?.(null);
+                    }}
                     className={`relative flex items-center gap-1 overflow-hidden rounded-lg border px-1.5 py-1 text-[10px] cursor-pointer transition ${
                       isSelected
                         ? "border-amber-300/75 bg-slate-800/95 ring-1 ring-amber-400/35 brightness-110"

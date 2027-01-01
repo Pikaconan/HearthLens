@@ -7,7 +7,12 @@ use crate::{card_browser, discover_pool, related_cards, AppState};
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
-pub(crate) async fn copy_to_clipboard(text: String) -> Result<(), String> {
+pub(crate) async fn copy_to_clipboard(
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    // Suppress the clipboard watcher banner when HearthLens itself copies a deck code.
+    crate::deck_code::remember_copied_code(&state.last_meta_copied_code, &text);
     tokio::task::spawn_blocking(move || {
         let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
         cb.set_text(text).map_err(|e| e.to_string())

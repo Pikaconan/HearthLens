@@ -125,6 +125,7 @@ export interface ResolvedDeckCard {
   name: string;
   cost: number;
   rarity: string;
+  set?: string;
   cardClass: string;
   count: number;
   remaining: number;
@@ -146,6 +147,83 @@ export interface DecodedDeckPreview {
   resolvedCards: ResolvedDeckCard[];
   totalCards: number;
   suggestedName: string;
+}
+
+export interface ResolvedDeckDetail {
+  deckId?: string | null;
+  name: string;
+  heroClass: string;
+  heroDbfId: number;
+  format: number;
+  deckCode: string;
+  cards: DeckCardEntry[];
+  resolvedCards: ResolvedDeckCard[];
+  sideboards: SideboardGroup[];
+  totalCards: number;
+  isStandard: boolean;
+  unknownCardCount: number;
+  cardInfos: CardInfo[];
+}
+
+export interface ZilliaxModule {
+  dbfId: number;
+  cardId: string;
+  name: string;
+  cost: number;
+  attack?: number | null;
+  health?: number | null;
+  text: string;
+}
+
+export interface BuilderClassInfo {
+  classId: string;
+  nameZh: string;
+  heroDbfId: number;
+}
+
+export interface FabledPackage {
+  mainDbfId: number;
+  mainCardId: string;
+  mainName: string;
+  companions: CardInfo[];
+  deckSizeOverride?: number | null;
+}
+
+export interface DeckBuilderMeta {
+  zilliaxModules: ZilliaxModule[];
+  fabledPackages: FabledPackage[];
+  standardSets: string[];
+  excludedSets: string[];
+  classes: BuilderClassInfo[];
+  etcCardId: string;
+  etcDbfId: number;
+  zilliaxCardId: string;
+  zilliaxDbfId: number;
+  renathalCardIds: string[];
+  renathalDbfIds: number[];
+  defaultDeckSize: number;
+  renathalDeckSize: number;
+  maxEtcSideboard: number;
+  maxZilliaxModules: number;
+}
+
+export interface BuiltDeck {
+  name: string;
+  heroClass: string;
+  heroDbfId: number;
+  format: number;
+  deckCode: string;
+  deckText: string;
+  cards: DeckCardEntry[];
+  totalCards: number;
+}
+
+export interface MetaCompareRequest {
+  nonce: number;
+  name?: string;
+  deckCode: string;
+  heroClass?: string;
+  format?: number;
 }
 
 export interface OpponentHandCard {

@@ -26,7 +26,7 @@ test("meta browser removes import actions, decorative top bars, and uses compact
   assert.equal(src.includes("handleImportDeck"), false);
   assert.equal(src.includes("handleSetActiveImportedDeck"), false);
   assert.equal(src.includes("Download"), false);
-  assert.equal(src.includes("Target"), false);
+  assert.equal(/\bTarget\b/.test(src), false);
   assert.equal(src.includes("linear-gradient(90deg"), false);
   assert.equal(src.includes("h-1 w-full"), false);
   // Decks use two independent responsive flex waterfall columns on >=768px so

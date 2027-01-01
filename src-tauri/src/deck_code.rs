@@ -1,5 +1,18 @@
 use crate::models::DeckCardEntry;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// Record a freshly copied deck code so the clipboard watcher does not re-detect
+/// a deck code HearthLens itself just put on the clipboard.
+pub fn remember_copied_code(
+    slot: &Mutex<Option<(String, Instant)>>,
+    text: &str,
+) -> Option<String> {
+    let code = extract_deck_code(text)?;
+    *slot.lock().unwrap() = Some((code.clone(), Instant::now()));
+    Some(code)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedDeck {
@@ -328,6 +341,32 @@ mod tests {
             decoded.cards.iter().filter(|c| c.sideboard_owner == Some(90749)).count(),
             1
         );
+    }
+
+    #[test]
+    fn test_remember_copied_code_suppresses_self_triggered_clipboard() {
+        let slot: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+        let deck = DecodedDeck {
+            format: 2,
+            heroes: vec![637],
+            cards: vec![DeckCardEntry { dbf_id: 315, count: 2, sideboard_owner: None }],
+        };
+        let code = encode_deck_string(&deck);
+
+        // Plain text without a valid deck code must not touch the suppression slot.
+        assert_eq!(remember_copied_code(&slot, "随便一段文字 AAE-not-a-code"), None);
+        assert!(slot.lock().unwrap().is_none());
+
+        // Copied official deck text (with ### header) records the clean code.
+        let text = format!("### 自制法\n# 职业：法师\n#\n{}\n", code);
+        assert_eq!(remember_copied_code(&slot, &text), Some(code.clone()));
+        let stored = slot.lock().unwrap().clone().unwrap();
+        assert_eq!(stored.0, code);
+        assert!(stored.1.elapsed() < std::time::Duration::from_secs(5));
+
+        // Raw AAE code works too.
+        let slot2: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+        assert_eq!(remember_copied_code(&slot2, &code), Some(code));
     }
 
     #[test]

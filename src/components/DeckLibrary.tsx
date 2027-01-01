@@ -1,65 +1,37 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   BarChart3,
   Check,
   CheckCircle2,
   ClipboardPaste,
   Copy,
-  Layers,
+  Hammer,
   Plus,
   Search,
   Sparkles,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import { api } from "../lib/tauri";
 import { formatDeckRecord } from "../lib/deckRecord";
 import { AppleSelect } from "./AppleSelect";
+import { DeckCompareView, type CompareOpenRequest } from "./DeckCompareView";
+import { DeckBuilderView } from "./DeckBuilderView";
+import { CardPreviewPopover, computeCardHoverPosition } from "./CardPreviewPopover";
 import {
   CLASS_META,
-  cardRenderUrl,
   cardTileUrl,
   rarityAccent,
   type AppSettings,
   type Deck,
   type DeckStatSummary,
   type DecodedDeckPreview,
+  type MetaCompareRequest,
   type ResolvedDeckCard,
+  type ResolvedDeckDetail,
 } from "../types/tracker";
-
-const RARITY_ZH: Record<string, string> = {
-  LEGENDARY: "传说",
-  EPIC: "史诗",
-  RARE: "稀有",
-  COMMON: "普通",
-  FREE: "免费",
-};
-
-const SPELL_SCHOOL_ZH: Record<string, string> = {
-  FIRE: "火焰",
-  FROST: "冰霜",
-  ARCANE: "奥术",
-  NATURE: "自然",
-  SHADOW: "暗影",
-  HOLY: "神圣",
-  FEL: "邪能",
-};
-
-const RACE_ZH: Record<string, string> = {
-  BEAST: "野兽",
-  MURLOC: "鱼人",
-  MECHANICAL: "机械",
-  DRAGON: "龙",
-  DEMON: "恶魔",
-  ELEMENTAL: "元素",
-  PIRATE: "海盗",
-  TOTEM: "图腾",
-  UNDEAD: "亡灵",
-  NAGA: "纳迦",
-  QUILBOAR: "野猪人",
-  DRAENEI: "德莱尼",
-  ALL: "全部",
-};
 
 interface Props {
   decks: Deck[];
@@ -74,6 +46,8 @@ interface Props {
   clipboardPreview?: DecodedDeckPreview | null;
   onDismissClipboard: () => void;
   onDecksChanged: () => void;
+  compareRequest?: MetaCompareRequest | null;
+  onCompareRequestConsumed?: () => void;
 }
 
 export const DeckLibrary: React.FC<Props> = ({
@@ -89,11 +63,22 @@ export const DeckLibrary: React.FC<Props> = ({
   clipboardPreview,
   onDismissClipboard,
   onDecksChanged,
+  compareRequest,
+  onCompareRequestConsumed,
 }) => {
   const [selected, setSelectedId] = useState<string | null>(initialDeckId ?? null);
+  const [viewMode, setViewMode] = useState<"library" | "compare" | "builder">("library");
+  const [compareOpen, setCompareOpen] = useState<CompareOpenRequest | null>(null);
+  const lastCompareNonceRef = useRef<number | null>(null);
   const [search, setSearch] = useState("");
   const [format, setFormat] = useState("ALL");
   const [onlyStars, setOnlyStars] = useState(false);
+  const [sorting, setSorting] = useState("recent");
+  const [busyDeck, setBusyDeck] = useState(false);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const importInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const previewSeqRef = useRef(0);
 
   useEffect(() => {
     if (!initialDeckId) return;
@@ -103,9 +88,7 @@ export const DeckLibrary: React.FC<Props> = ({
     setSelectedId(initialDeckId);
     onInitialDeckConsumed?.();
   }, [initialDeckId, onInitialDeckConsumed]);
-  const [sorting, setSorting] = useState("recent");
-  const [busyDeck, setBusyDeck] = useState(false);
-  const [deleteId, setDeleteId] = useState<string | null>(null);
+
   const favorites = useMemo(() => new Set(settings?.favoriteDeckIds), [settings?.favoriteDeckIds]);
   const statsById = useMemo(() => new Map(deckStats.map((s) => [s.deckId, s])), [deckStats]);
   const visibleDecks = useMemo(() => {
@@ -144,10 +127,25 @@ export const DeckLibrary: React.FC<Props> = ({
       setBusyDeck(false);
     }
   };
-  const [resolvedCards, setResolvedCards] = useState<ResolvedDeckCard[]>([]);
+  const [selectedDetail, setSelectedDetail] = useState<ResolvedDeckDetail | null>(null);
+  const resolvedCards = useMemo(
+    () => selectedDetail?.resolvedCards ?? [],
+    [selectedDetail]
+  );
+  const sideboards = useMemo(
+    () => selectedDetail?.sideboards ?? [],
+    [selectedDetail]
+  );
+  const sideboardTotal = sideboards.reduce(
+    (sum, group) => sum + group.cards.reduce((s, c) => s + c.count, 0),
+    0
+  );
   const [rawCode, setRawCode] = useState("");
   const [customName, setCustomName] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
   const [preview, setPreview] = useState<DecodedDeckPreview | null>(null);
+  // Modal-only error state, completely isolated from the library page `error` banner.
+  const [importError, setImportError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [hoveredCard, setHoveredCard] = useState<{
@@ -155,9 +153,8 @@ export const DeckLibrary: React.FC<Props> = ({
     left: number;
     top: number;
   } | null>(null);
-  const [failedRenderIds, setFailedRenderIds] = useState<Record<string, boolean>>({});
   const [copiedDeckId, setCopiedDeckId] = useState<string | null>(null);
-  const cardsReqSeqRef = React.useRef(0);
+  const cardsReqSeqRef = useRef(0);
 
   useEffect(() => {
     setHoveredCard(null);
@@ -167,19 +164,8 @@ export const DeckLibrary: React.FC<Props> = ({
     card: ResolvedDeckCard,
     e: React.MouseEvent<HTMLDivElement>
   ) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const popoverW = 248;
-    const estH = 380;
-    const gap = 12;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    // Prefer left side of the card row so it floats cleanly over the deck list without clipping right edge
-    let left = rect.left - popoverW - gap;
-    if (left < 12) {
-      left = Math.min(rect.right + gap, vw - popoverW - 12);
-    }
-    const top = Math.max(12, Math.min(rect.top - 40, vh - estH - 12));
-    setHoveredCard({ card, left, top });
+    const pos = computeCardHoverPosition(e.currentTarget.getBoundingClientRect());
+    setHoveredCard({ card, ...pos });
   };
 
   useEffect(() => {
@@ -188,19 +174,83 @@ export const DeckLibrary: React.FC<Props> = ({
 
   useEffect(() => {
     const seq = ++cardsReqSeqRef.current;
-    setResolvedCards([]);
+    setSelectedDetail(null);
     if (!selectedId) return;
     api
-      .resolveDeckCards(selectedId)
-      .then((cards) => {
+      .resolveDeckDetail({ deckId: selectedId })
+      .then((detail) => {
         if (seq !== cardsReqSeqRef.current) return;
-        setResolvedCards(cards);
+        setSelectedDetail(detail);
       })
       .catch(() => {
         if (seq !== cardsReqSeqRef.current) return;
-        setResolvedCards([]);
+        setSelectedDetail(null);
       });
   }, [selectedId, decks]);
+
+  useEffect(() => {
+    if (!compareRequest) return;
+    if (lastCompareNonceRef.current === compareRequest.nonce) return;
+    lastCompareNonceRef.current = compareRequest.nonce;
+    setCompareOpen({
+      nonce: compareRequest.nonce,
+      aDeckId: null,
+      bSource: {
+        name: compareRequest.name,
+        deckCode: compareRequest.deckCode,
+        heroClass: compareRequest.heroClass,
+        format: compareRequest.format,
+      },
+    });
+    setViewMode("compare");
+    onCompareRequestConsumed?.();
+  }, [compareRequest, onCompareRequestConsumed]);
+
+  const closeImportModal = () => {
+    previewSeqRef.current += 1;
+    setImportOpen(false);
+    setRawCode("");
+    setCustomName("");
+    setNameTouched(false);
+    setPreview(null);
+    setImportError(null);
+  };
+
+  // Reset + autofocus the import dialog whenever it opens.
+  useEffect(() => {
+    if (!importOpen) return;
+    setRawCode("");
+    setCustomName("");
+    setNameTouched(false);
+    setPreview(null);
+    setImportError(null);
+    const timer = window.setTimeout(() => importInputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [importOpen]);
+
+  // Closing the modal immediately clears the form, drops in-flight decode results
+  // (via previewSeqRef) and never leaks modal errors into the library page.
+  useEffect(() => {
+    if (importOpen) return;
+    previewSeqRef.current += 1;
+    setRawCode("");
+    setCustomName("");
+    setNameTouched(false);
+    setPreview(null);
+    setImportError(null);
+  }, [importOpen]);
+
+  useEffect(() => {
+    if (!importOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeImportModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [importOpen]);
 
   const manaCurve = useMemo(() => {
     const buckets = [0, 0, 0, 0, 0, 0, 0, 0]; // 0,1,2,3,4,5,6,7+
@@ -217,21 +267,27 @@ export const DeckLibrary: React.FC<Props> = ({
   }, [resolvedCards]);
 
   const handlePreviewCode = async (text: string) => {
+    const seq = ++previewSeqRef.current;
     setRawCode(text);
-    setError(null);
+    // Clear any previous preview/error synchronously so replacing the code can never
+    // keep importing (or showing an error from) the old deck while decode is pending.
+    setPreview(null);
+    setImportError(null);
     if (!text.trim()) {
-      setPreview(null);
+      if (!nameTouched) setCustomName("");
       return;
     }
     try {
       const p = await api.decodeDeckPreview(text);
+      if (seq !== previewSeqRef.current) return;
       setPreview(p);
-      if (!customName.trim()) {
+      if (!nameTouched) {
         setCustomName(p.suggestedName);
       }
     } catch (e) {
+      if (seq !== previewSeqRef.current) return;
       setPreview(null);
-      setError(String(e));
+      setImportError(String(e));
     }
   };
 
@@ -239,17 +295,18 @@ export const DeckLibrary: React.FC<Props> = ({
     const src = codeText ?? rawCode;
     if (!src.trim()) return;
     setImporting(true);
-    setError(null);
+    if (importOpen) setImportError(null);
+    else setError(null);
     try {
       const created = await api.importDeck(src, nameOverride ?? customName);
-      setRawCode("");
-      setCustomName("");
-      setPreview(null);
+      closeImportModal();
+      setError(null);
       resetFilters();
       setSelectedId(created.id);
       onDecksChanged();
     } catch (e) {
-      setError(String(e));
+      if (importOpen) setImportError(String(e));
+      else setError(String(e));
     } finally {
       setImporting(false);
     }
@@ -269,15 +326,90 @@ export const DeckLibrary: React.FC<Props> = ({
     }
   };
 
+  if (viewMode === "builder") {
+    return (
+      <div className="space-y-5 lg:space-y-0 lg:flex lg:flex-col lg:gap-4 lg:flex-1 lg:min-h-0">
+        <DeckBuilderView
+          onBack={() => setViewMode("library")}
+          onDecksChanged={onDecksChanged}
+          onSaved={(saved) => {
+            resetFilters();
+            setSelectedId(saved.id);
+            setViewMode("library");
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (viewMode === "compare") {
+    return (
+      <div className="space-y-5 lg:space-y-0 lg:flex lg:flex-col lg:gap-4 lg:flex-1 lg:min-h-0">
+        <DeckCompareView
+          decks={decks}
+          activeDeckId={activeDeckId}
+          request={compareOpen}
+          onBack={() => setViewMode("library")}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-5 lg:space-y-0 lg:flex lg:flex-col lg:gap-4 lg:flex-1 lg:min-h-0">
+    <div className="space-y-4 lg:space-y-0 lg:flex lg:flex-col lg:gap-3 lg:flex-1 lg:min-h-0">
+      {/* Unified page header (matches CardBrowser / MetaBrowser) */}
+      <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 border-b border-[var(--border)] pb-3">
+        <div className="min-w-0">
+          <h1 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">卡组库</h1>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            管理、导入、对比与构筑你的套牌
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-xs text-[var(--text-secondary)]">
+          <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            className="apple-btn-primary inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
+          >
+            <Plus className="h-3.5 w-3.5" /> 导入代码
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("builder")}
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-medium"
+          >
+            <Hammer className="h-3.5 w-3.5" /> 构筑新套牌
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCompareOpen({
+                nonce: Date.now(),
+                aDeckId: selectedDeck?.id ?? selectedId ?? null,
+                bSource: null,
+              });
+              setViewMode("compare");
+            }}
+            className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-medium"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" /> 卡组对比
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
+
       {/* Clipboard auto-detected banner */}
       {clipboardPreview && (
-        <div className="flex shrink-0 items-center justify-between gap-4 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-3">
-          <div className="flex items-center gap-3">
-            <ClipboardPaste className="h-5 w-5 text-[var(--accent)] shrink-0" />
-            <div>
-              <div className="text-sm font-semibold text-[var(--text-primary)]">
+        <div className="flex shrink-0 items-center justify-between gap-4 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <ClipboardPaste className="h-5 w-5 shrink-0 text-[var(--accent)]" />
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
                 检测到剪贴板卡组代码：{clipboardPreview.suggestedName}
               </div>
               <div className="text-xs text-[var(--text-secondary)]">
@@ -287,19 +419,19 @@ export const DeckLibrary: React.FC<Props> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={async () => {
                 await handleImport(clipboardPreview.deckCode, clipboardPreview.suggestedName);
                 onDismissClipboard();
               }}
-              className="apple-btn-primary rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+              className="apple-btn-secondary inline-flex h-7 items-center rounded-lg px-2.5 text-[11px] font-medium"
             >
               一键导入
             </button>
             <button
               onClick={onDismissClipboard}
-              className="apple-btn-secondary rounded-xl px-3 py-1.5 text-xs"
+              className="apple-btn-secondary inline-flex h-7 items-center rounded-lg px-2.5 text-[11px]"
             >
               忽略
             </button>
@@ -307,58 +439,13 @@ export const DeckLibrary: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Import Box */}
-      <div className="apple-card shrink-0 rounded-2xl p-4">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <Plus className="h-4 w-4 text-[var(--accent)]" />
-            导入炉石卡组代码（Deck String）
-          </div>
-          {preview && (
-            <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-              已识别：{CLASS_META[preview.heroClass]?.zh ?? preview.heroClass} ·{" "}
-              {preview.totalCards} 张
-            </span>
-          )}
-        </div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-          <textarea
-            value={rawCode}
-            onChange={(e) => handlePreviewCode(e.target.value)}
-            placeholder="直接粘贴炉石游戏内复制的卡组代码（支持带 ### 注释的多行文本或纯 AAE... 代码）"
-            rows={2}
-            className="apple-input md:col-span-7 rounded-xl px-3 py-2 text-xs"
-          />
-          <input
-            value={customName}
-            onChange={(e) => setCustomName(e.target.value)}
-            placeholder="卡组名称（可选）"
-            className="apple-input md:col-span-3 rounded-xl px-3 py-2 text-xs"
-          />
-          <button
-            disabled={!preview || importing}
-            onClick={() => handleImport()}
-            className="apple-btn-primary md:col-span-2 flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            导入卡组
-          </button>
-        </div>
-        {error && <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">{error}</p>}
-      </div>
-
       {/* Main Split: Deck List + Selected Deck Detail */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:flex-1 lg:min-h-0">
+      <div className="flex flex-col gap-4 lg:flex-1 lg:min-h-0 lg:flex-row">
         {/* Left: Deck List */}
-        <div className="lg:col-span-5 flex flex-col gap-2.5 lg:min-h-0">
-          <div className="flex shrink-0 items-center justify-between px-1">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              已保存卡组 ({visibleDecks.length}/{decks.length})
-            </h3>
-          </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-2 lg:min-h-0">
           {decks.length > 0 && (
-            <div className="shrink-0 space-y-2">
-              <label className="apple-input flex items-center gap-2 rounded-xl px-3 py-2 text-xs">
+            <div className="shrink-0 space-y-1.5">
+              <label className="apple-input flex h-8 items-center gap-2 rounded-xl px-3 text-xs">
                 <Search className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
                 <input type="search" aria-label="搜索卡组" value={search} onChange={(e) => setSearch(e.target.value)}
                   placeholder="名称、职业或卡组代码" className="min-w-0 flex-1 bg-transparent outline-none" />
@@ -373,7 +460,7 @@ export const DeckLibrary: React.FC<Props> = ({
                     { value: "2", label: "标准" },
                     { value: "1", label: "狂野" },
                   ]}
-                  className="rounded-lg px-2 py-1.5 text-[11px]"
+                  className="h-7 rounded-lg px-2.5 text-[11px]"
                 />
                 <AppleSelect
                   aria-label="卡组排序"
@@ -384,18 +471,42 @@ export const DeckLibrary: React.FC<Props> = ({
                     { value: "games", label: "对局最多" },
                     { value: "name", label: "名称排序" },
                   ]}
-                  className="rounded-lg px-2 py-1.5 text-[11px]"
+                  className="h-7 rounded-lg px-2.5 text-[11px]"
                 />
-                <button type="button" aria-pressed={onlyStars} onClick={() => setOnlyStars(!onlyStars)}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 ${onlyStars ? "apple-btn-primary" : "apple-btn-secondary"}`}>
-                  <Star className="h-3 w-3" /> 只看收藏
+                <button
+                  type="button"
+                  aria-pressed={onlyStars}
+                  onClick={() => setOnlyStars(!onlyStars)}
+                  className={`apple-btn-secondary inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium ${
+                    onlyStars ? "text-[var(--accent-text)] ring-1 ring-[var(--accent-border)]" : ""
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${onlyStars ? "fill-amber-400 text-amber-500" : ""}`} /> 只看收藏
                 </button>
               </div>
             </div>
           )}
           {decks.length === 0 ? (
-            <div className="apple-card rounded-2xl border-dashed p-8 text-center text-xs text-[var(--text-tertiary)]">
-              还没有保存的卡组，请在上方粘贴卡组代码导入
+            <div className="apple-card flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border-dashed p-6 text-center">
+              <div className="text-xs text-[var(--text-tertiary)]">
+                还没有保存的卡组，导入卡组代码或直接构筑新套牌开始吧
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" /> 导入代码
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("builder")}
+                  className="apple-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-medium"
+                >
+                  <Hammer className="h-3.5 w-3.5" /> 构筑新套牌
+                </button>
+              </div>
             </div>
           ) : !visibleDecks.length ? (
             <div className="apple-card rounded-xl p-5 text-center text-xs text-[var(--text-secondary)]">
@@ -403,8 +514,9 @@ export const DeckLibrary: React.FC<Props> = ({
               <button className="ml-2 text-[var(--accent-text)]" onClick={resetFilters}>清空筛选</button>
             </div>
           ) : (
-            <div className="space-y-2 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
-              {visibleDecks.map((d) => {
+            <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-2.5 content-start">
+                {visibleDecks.map((d) => {
                 const summary = statsById.get(d.id);
                 const deckRecord = formatDeckRecord(summary);
                 const starred = favorites.has(d.id);
@@ -415,7 +527,7 @@ export const DeckLibrary: React.FC<Props> = ({
                   <div
                     key={d.id}
                     onClick={() => { setSelectedId(d.id); setDeleteId(null); }}
-                    className={`group cursor-pointer rounded-2xl border p-3.5 transition-all ${
+                    className={`group cursor-pointer rounded-2xl border p-3 transition-all ${
                       isSelected
                         ? "border-[var(--accent)] bg-[var(--bg-elevated)] shadow-[var(--shadow-hover)] ring-1 ring-[var(--accent-border)]"
                         : "apple-card apple-card-hover"
@@ -521,30 +633,39 @@ export const DeckLibrary: React.FC<Props> = ({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
 
         {/* Right: Mana Curve & Card List */}
-        <div className="apple-card lg:col-span-7 rounded-2xl p-4 lg:h-full lg:min-h-0 lg:flex lg:flex-col">
+        <div className="apple-card flex shrink-0 flex-col rounded-2xl p-4 lg:h-full lg:min-h-0 lg:w-[520px] xl:w-[560px] 2xl:w-[600px] lg:max-w-[calc(100%-266px)]">
           {selectedDeck ? (
             <div className="flex flex-col gap-4 lg:min-h-0 lg:flex-1">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3 shrink-0">
-                <div className="min-w-0">
-                  <h3 className="break-all text-base font-bold text-[var(--text-primary)]">
+              <div className="shrink-0 space-y-1.5 border-b border-[var(--border)] pb-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h3 className="min-w-0 flex-1 truncate text-base font-bold text-[var(--text-primary)]">
                     {selectedDeck.name}
                   </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
+                  {selectedDeck.id === activeDeckId && (
+                    <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3 w-3" /> 当前追踪
+                    </span>
+                  )}
+                </div>
+                <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <span className="inline-flex h-7 shrink-0 items-center">
                     {CLASS_META[selectedDeck.heroClass]?.zh ?? selectedDeck.heroClass} ·{" "}
                     {selectedDeck.format === 2 ? "标准" : "狂野"} · 共{" "}
                     {resolvedCards.reduce((s, c) => s + c.count, 0)} 张
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Layers className="h-4 w-4 text-[var(--text-tertiary)] shrink-0" />
-                  <code className="apple-subtle max-w-[180px] truncate rounded-lg px-2 py-1 text-[10px] text-[var(--text-secondary)]">
-                    {selectedDeck.deckCode}
-                  </code>
+                    {sideboards.length > 0 && ` · 备牌 ${sideboardTotal} 张`}
+                  </span>
+                  <div
+                    title={selectedDeck.deckCode}
+                    className="apple-subtle flex h-7 min-w-0 flex-1 items-center rounded-lg px-2.5 font-mono text-[11px] text-[var(--text-tertiary)]"
+                  >
+                    <span className="truncate">{selectedDeck.deckCode}</span>
+                  </div>
                   <button
                     type="button"
                     onClick={async () => {
@@ -559,7 +680,7 @@ export const DeckLibrary: React.FC<Props> = ({
                       }
                     }}
                     title="复制卡组代码到剪贴板"
-                    className="apple-btn-secondary inline-flex w-[72px] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium shrink-0"
+                    className="apple-btn-secondary inline-flex h-7 w-[84px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium"
                   >
                     {copiedDeckId === selectedDeck.id ? (
                       <>
@@ -569,7 +690,7 @@ export const DeckLibrary: React.FC<Props> = ({
                     ) : (
                       <>
                         <Copy className="h-3 w-3" />
-                        复制
+                        复制代码
                       </>
                     )}
                   </button>
@@ -651,6 +772,42 @@ export const DeckLibrary: React.FC<Props> = ({
                     </div>
                   );
                 })}
+                {sideboards.length > 0 && (
+                  <div className="col-span-full mt-1 space-y-1.5 rounded-xl border border-purple-500/25 bg-purple-500/8 p-2.5">
+                    <div className="text-[11px] font-semibold text-purple-700 dark:text-purple-300">
+                      备牌（{sideboardTotal} 张）
+                    </div>
+                    {sideboards.map((group) => (
+                      <div key={group.ownerDbfId} className="space-y-1">
+                        <div className="text-[10px] font-medium text-purple-700/90 dark:text-purple-200/90">
+                          {group.ownerName}
+                        </div>
+                        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                          {group.cards.map((c) => (
+                            <div
+                              key={`${group.ownerDbfId}-${c.cardId}-${c.dbfId}`}
+                              onMouseEnter={(e) => handleCardMouseEnter(c, e)}
+                              onMouseLeave={() =>
+                                setHoveredCard((cur) => (cur?.card.cardId === c.cardId ? null : cur))
+                              }
+                              className="flex items-center justify-between rounded-lg border border-purple-500/20 bg-[var(--bg-elevated)] px-2 py-1 text-[11px]"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-purple-500/20 text-[10px] font-bold text-purple-700 dark:text-purple-200">
+                                  {c.cost}
+                                </span>
+                                <span className="truncate text-[var(--text-primary)]">{c.name}</span>
+                              </div>
+                              <span className="ml-1 shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)]/90 px-1.5 py-0.5 text-[10px] font-bold text-[var(--text-primary)]">
+                                ×{c.count}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -661,100 +818,83 @@ export const DeckLibrary: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Card Detail Hover Popover */}
-      {hoveredCard && (() => {
-        const { card, left, top } = hoveredCard;
-        const clsMeta = CLASS_META[card.cardClass?.toUpperCase()] ?? CLASS_META.NEUTRAL;
-        const rarityLabel = RARITY_ZH[card.rarity?.toUpperCase()] ?? card.rarity ?? "";
-        const schoolLabel = card.spellSchool
-          ? SPELL_SCHOOL_ZH[card.spellSchool.toUpperCase()] ?? card.spellSchool
-          : null;
-        const raceLabels = (card.races ?? [])
-          .map((r) => RACE_ZH[r.toUpperCase()] ?? r)
-          .filter(Boolean);
-        const showRender =
-          Boolean(card.cardId) &&
-          !card.cardId.startsWith("DBF_") &&
-          !failedRenderIds[card.cardId];
-
-        return (
+      {/* Centered import modal (blurred backdrop, click outside / Esc to close) */}
+      {importOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeImportModal();
+          }}
+        >
           <div
-            className="pointer-events-none fixed z-50 w-[248px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 p-3 shadow-2xl backdrop-blur-md space-y-2"
-            style={{ left, top }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="导入炉石卡组代码"
+            className="apple-card w-full max-w-lg space-y-4 rounded-2xl p-5 shadow-2xl"
           >
-            {showRender && (
-              <div className="flex justify-center -mt-2 -mb-1">
-                <img
-                  src={cardRenderUrl(card.cardId)}
-                  alt={card.name}
-                  className="h-[236px] w-auto object-contain drop-shadow-lg"
-                  onError={() =>
-                    setFailedRenderIds((prev) => ({ ...prev, [card.cardId]: true }))
-                  }
-                />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                导入炉石卡组代码（Deck String）
               </div>
+              <button
+                type="button"
+                aria-label="关闭导入窗口"
+                onClick={() => closeImportModal()}
+                className="rounded-lg p-1 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              ref={importInputRef}
+              value={rawCode}
+              onChange={(e) => void handlePreviewCode(e.target.value)}
+              placeholder="直接粘贴炉石游戏内复制的卡组代码（支持带 ### 注释的多行文本或纯 AAE... 代码）"
+              rows={4}
+              className="apple-input w-full rounded-xl px-3 py-2 text-xs"
+            />
+            {preview && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                已识别：{CLASS_META[preview.heroClass]?.zh ?? preview.heroClass} ·{" "}
+                {preview.format === 2 ? "标准" : "狂野"} · {preview.totalCards} 张
+              </span>
             )}
-
-            <div
-              className={
-                showRender ? "space-y-1.5 border-t border-[var(--border)] pt-2" : "space-y-1.5"
-              }
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--accent)] text-[11px] font-bold text-white">
-                    {card.cost}
-                  </span>
-                  <span className="truncate text-xs font-bold text-[var(--text-primary)]">
-                    {card.name}
-                  </span>
-                </div>
-                {rarityLabel && (
-                  <span
-                    className="shrink-0 text-[10px] font-semibold"
-                    style={{ color: rarityAccent(card.rarity) }}
-                  >
-                    {rarityLabel}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                <span
-                  className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-medium"
-                  style={{ color: clsMeta.color }}
-                >
-                  {clsMeta.zh}
-                </span>
-                {card.attack != null && card.health != null && (
-                  <span className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono font-semibold text-[var(--text-primary)]">
-                    {card.attack} 攻 / {card.health} 血
-                  </span>
-                )}
-                {schoolLabel && (
-                  <span className="rounded-md bg-purple-500/12 px-1.5 py-0.5 font-medium text-purple-600 dark:text-purple-300">
-                    {schoolLabel}
-                  </span>
-                )}
-                {raceLabels.map((race) => (
-                  <span
-                    key={race}
-                    className="rounded-md bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300"
-                  >
-                    {race}
-                  </span>
-                ))}
-              </div>
-
-              {card.text && (
-                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                  {card.text}
-                </p>
-              )}
+            <input
+              value={customName}
+              onChange={(e) => {
+                setCustomName(e.target.value);
+                setNameTouched(true);
+              }}
+              placeholder="卡组名称（可选）"
+              className="apple-input h-8 w-full rounded-xl px-3 text-xs"
+            />
+            {importError && (
+              <p role="alert" className="break-words text-xs text-rose-600 dark:text-rose-400">{importError}</p>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => closeImportModal()}
+                className="apple-btn-secondary inline-flex h-8 items-center rounded-xl px-3 text-xs font-medium"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={!preview || importing}
+                onClick={() => void handleImport()}
+                className="apple-btn-primary inline-flex h-8 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold shadow-sm disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {importing ? "导入中…" : "导入卡组"}
+              </button>
             </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
+
+      <CardPreviewPopover hovered={hoveredCard} onDismiss={() => setHoveredCard(null)} />
     </div>
   );
 };

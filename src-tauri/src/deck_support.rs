@@ -2,8 +2,8 @@ use crate::card_db::CardDb;
 use crate::deck_code::{decode_deck_string, extract_deck_code, extract_deck_name_from_text};
 use crate::models;
 use crate::models::{
-    class_display_zh, hero_card_id_to_class, hero_dbf_to_class, DecodedDeckPreview, DeckCardEntry,
-    ResolvedDeckCard,
+    class_display_zh, hero_card_id_to_class, hero_dbf_to_class, CardInfo, DecodedDeckPreview,
+    DeckCardEntry, ResolvedDeckCard, ResolvedDeckDetail, SideboardGroup,
 };
 use crate::storage::Storage;
 use crate::AppState;
@@ -196,6 +196,198 @@ pub(crate) fn repair_neutral_decks(
         state.publish_game(app, card_db);
     }
     repaired.len()
+}
+
+/// Resolve mainboard entries (aggregated by dbfId) into display cards sorted by cost/name.
+pub(crate) fn resolve_main_cards(
+    cards: &[DeckCardEntry],
+    card_db: &CardDb,
+) -> Vec<ResolvedDeckCard> {
+    let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
+    for entry in cards.iter().filter(|c| c.sideboard_owner.is_none()) {
+        if entry.count > 0 {
+            *counts.entry(entry.dbf_id).or_insert(0) += entry.count;
+        }
+    }
+    let mut resolved: Vec<ResolvedDeckCard> = counts
+        .into_iter()
+        .map(|(dbf_id, count)| {
+            let info = card_db.get_by_dbf(dbf_id);
+            let card_id = info
+                .map(|c| c.card_id.clone())
+                .unwrap_or_else(|| format!("DBF_{}", dbf_id));
+            ResolvedDeckCard::from_card_info(
+                dbf_id,
+                card_id,
+                format!("卡牌 #{}", dbf_id),
+                info,
+                count,
+                count as i32,
+                false,
+            )
+        })
+        .collect();
+    resolved.sort_by(|a, b| {
+        a.cost
+            .cmp(&b.cost)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.dbf_id.cmp(&b.dbf_id))
+    });
+    resolved
+}
+
+/// Group sideboard entries by `sideboard_owner` (stable ordering by owner dbfId).
+pub(crate) fn resolve_sideboards(
+    cards: &[DeckCardEntry],
+    card_db: &CardDb,
+) -> Vec<SideboardGroup> {
+    let mut grouped: BTreeMap<u32, Vec<ResolvedDeckCard>> = BTreeMap::new();
+    let mut counts: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for entry in cards.iter().filter(|c| c.sideboard_owner.is_some()) {
+        if entry.count == 0 {
+            continue;
+        }
+        let owner = entry.sideboard_owner.unwrap();
+        *counts.entry((owner, entry.dbf_id)).or_insert(0) += entry.count;
+    }
+    for ((owner, dbf_id), count) in counts {
+        let info = card_db.get_by_dbf(dbf_id);
+        let card_id = info
+            .map(|c| c.card_id.clone())
+            .unwrap_or_else(|| format!("DBF_{}", dbf_id));
+        let resolved = ResolvedDeckCard::from_card_info(
+            dbf_id,
+            card_id,
+            format!("卡牌 #{}", dbf_id),
+            info,
+            count,
+            count as i32,
+            false,
+        );
+        grouped.entry(owner).or_default().push(resolved);
+    }
+    grouped
+        .into_iter()
+        .map(|(owner_dbf_id, mut cards)| {
+            cards.sort_by(|a, b| {
+                a.cost
+                    .cmp(&b.cost)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.dbf_id.cmp(&b.dbf_id))
+            });
+            let owner_info = card_db.get_by_dbf(owner_dbf_id);
+            SideboardGroup {
+                owner_dbf_id,
+                owner_card_id: owner_info
+                    .map(|c| c.card_id.clone())
+                    .unwrap_or_else(|| format!("DBF_{}", owner_dbf_id)),
+                owner_name: owner_info
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| format!("卡牌 #{}", owner_dbf_id)),
+                cards,
+            }
+        })
+        .collect()
+}
+
+/// Build the full resolved deck detail (mainboard + grouped sideboards + metadata).
+pub(crate) fn build_resolved_deck_detail(
+    deck_id: Option<String>,
+    name: String,
+    hero_class: String,
+    hero_dbf_id: u32,
+    format: u32,
+    deck_code: String,
+    cards: Vec<DeckCardEntry>,
+    card_db: &CardDb,
+) -> ResolvedDeckDetail {
+    let resolved_cards = resolve_main_cards(&cards, card_db);
+    let sideboards = resolve_sideboards(&cards, card_db);
+    let total_cards: u32 = resolved_cards.iter().map(|c| c.count).sum();
+    let unknown_card_count: u32 = cards
+        .iter()
+        .filter(|c| c.count > 0 && card_db.get_by_dbf(c.dbf_id).is_none())
+        .map(|c| c.count)
+        .sum();
+    let mut seen: BTreeMap<u32, CardInfo> = BTreeMap::new();
+    for entry in &cards {
+        if entry.count == 0 || seen.contains_key(&entry.dbf_id) {
+            continue;
+        }
+        if let Some(info) = card_db.get_by_dbf(entry.dbf_id) {
+            seen.insert(entry.dbf_id, info.clone());
+        }
+    }
+    let card_infos: Vec<CardInfo> = seen.into_values().collect();
+    ResolvedDeckDetail {
+        deck_id,
+        name,
+        hero_class,
+        hero_dbf_id,
+        format,
+        deck_code,
+        cards,
+        resolved_cards,
+        sideboards,
+        total_cards,
+        is_standard: format == 2,
+        unknown_card_count,
+        card_infos,
+    }
+}
+
+/// Build full detail from a stored deck row (used by `resolve_deck_detail` with `deck_id`).
+pub(crate) fn build_deck_detail_from_stored(
+    deck: &models::Deck,
+    card_db: &CardDb,
+) -> ResolvedDeckDetail {
+    let decoded = extract_deck_code(&deck.deck_code).and_then(|c| decode_deck_string(&c).ok());
+    let hero_dbf_id = decoded
+        .as_ref()
+        .and_then(|d| d.heroes.first().copied())
+        .filter(|id| *id > 0)
+        .or_else(|| crate::deck_builder::class_to_default_hero_dbf(&deck.hero_class))
+        .unwrap_or(637);
+    let deck_code = extract_deck_code(&deck.deck_code).unwrap_or_else(|| deck.deck_code.clone());
+    let hero_class = match normalize_hero_class(&deck.hero_class) {
+        Some(class) => class,
+        None => resolve_deck_hero_class(hero_dbf_id, &deck.cards, card_db),
+    };
+    build_resolved_deck_detail(
+        Some(deck.id.clone()),
+        deck.name.clone(),
+        hero_class,
+        hero_dbf_id,
+        deck.format,
+        deck_code,
+        deck.cards.clone(),
+        card_db,
+    )
+}
+
+/// Parse pasted raw text (deck code with optional `###` header comments) into full detail.
+pub(crate) fn build_deck_detail_from_raw(
+    raw_text: &str,
+    card_db: &CardDb,
+) -> Result<ResolvedDeckDetail, String> {
+    let code = extract_deck_code(raw_text)
+        .ok_or_else(|| "未检测到有效的炉石卡组代码（需以 AAE 开头）".to_string())?;
+    let decoded = decode_deck_string(&code)?;
+    let hero_dbf_id = decoded.heroes.first().copied().unwrap_or(637);
+    let hero_class = resolve_deck_hero_class(hero_dbf_id, &decoded.cards, card_db);
+    let mode_zh = if decoded.format == 2 { "标准" } else { "狂野" };
+    let name = extract_deck_name_from_text(raw_text)
+        .unwrap_or_else(|| format!("{}{}", mode_zh, class_display_zh(&hero_class)));
+    Ok(build_resolved_deck_detail(
+        None,
+        name,
+        hero_class,
+        hero_dbf_id,
+        decoded.format,
+        code,
+        decoded.cards,
+        card_db,
+    ))
 }
 
 pub(crate) fn build_decoded_preview(
@@ -571,6 +763,168 @@ mod tests {
 
         // Idempotent: nothing left to repair.
         assert!(repair_neutral_decks_in_storage(&storage, &db).is_empty());
+    }
+
+    #[test]
+    fn test_resolved_deck_detail_includes_grouped_sideboards_without_mixing_totals() {
+        let mut db = empty_db();
+        db.insert_card_for_test(card(1001, "MAIN_A", "MAGE", &[]));
+        db.insert_card_for_test(card(1002, "MAIN_B", "MAGE", &[]));
+        db.insert_card_for_test(card(2001, "SB_A", "MAGE", &[]));
+        db.insert_card_for_test(card(2002, "SB_B", "MAGE", &[]));
+        db.insert_card_for_test(card(3001, "ETC_080", "NEUTRAL", &[]));
+        db.insert_card_for_test(card(3002, "TOY_330", "NEUTRAL", &[]));
+        db.insert_card_for_test(card(4001, "MOD_A", "NEUTRAL", &[]));
+
+        let cards = vec![
+            DeckCardEntry { dbf_id: 1002, count: 2, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 1001, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 1001, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 3001, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 3002, count: 1, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 2002, count: 1, sideboard_owner: Some(3001) },
+            DeckCardEntry { dbf_id: 2001, count: 1, sideboard_owner: Some(3001) },
+            DeckCardEntry { dbf_id: 4001, count: 1, sideboard_owner: Some(3002) },
+            DeckCardEntry { dbf_id: 999_999, count: 1, sideboard_owner: None },
+        ];
+        let detail = build_resolved_deck_detail(
+            Some("deck-1".to_string()),
+            "测试法".to_string(),
+            "MAGE".to_string(),
+            637,
+            2,
+            "AAE_TEST".to_string(),
+            cards,
+            &db,
+        );
+        assert_eq!(detail.deck_id.as_deref(), Some("deck-1"));
+        assert_eq!(detail.name, "测试法");
+        assert_eq!(detail.hero_class, "MAGE");
+        assert_eq!(detail.hero_dbf_id, 637);
+        assert_eq!(detail.format, 2);
+        assert!(detail.is_standard);
+        assert_eq!(detail.deck_code, "AAE_TEST");
+
+        // Mainboard only: 1001 aggregated to 2 copies, 1002 = 2, etc owner cards = 2, unknown = 1 -> 7
+        assert_eq!(detail.total_cards, 7);
+        assert_eq!(detail.resolved_cards.len(), 5);
+        assert!(detail.resolved_cards.iter().any(|c| c.dbf_id == 999_999));
+        let main_a = detail.resolved_cards.iter().find(|c| c.dbf_id == 1001).unwrap();
+        assert_eq!(main_a.count, 2);
+        assert_eq!(main_a.set, "TEST");
+        // Sorted stable by cost then name.
+        let costs: Vec<i32> = detail.resolved_cards.iter().map(|c| c.cost).collect();
+        let mut sorted_costs = costs.clone();
+        sorted_costs.sort();
+        assert_eq!(costs, sorted_costs);
+
+        // Sideboards grouped by owner, never mixed into main totals.
+        assert_eq!(detail.sideboards.len(), 2);
+        assert_eq!(detail.sideboards[0].owner_dbf_id, 3001);
+        assert_eq!(detail.sideboards[0].owner_card_id, "ETC_080");
+        assert_eq!(detail.sideboards[0].owner_name, "卡牌 3001");
+        assert_eq!(detail.sideboards[0].cards.len(), 2);
+        assert_eq!(detail.sideboards[0].cards.iter().map(|c| c.count).sum::<u32>(), 2);
+        assert_eq!(detail.sideboards[1].owner_dbf_id, 3002);
+        assert_eq!(detail.sideboards[1].cards[0].dbf_id, 4001);
+
+        assert_eq!(detail.unknown_card_count, 1);
+        // card_infos covers main + sideboard known cards (7 known dbf ids).
+        assert_eq!(detail.card_infos.len(), 7);
+        assert!(detail.card_infos.iter().any(|c| c.dbf_id == 4001));
+    }
+
+    #[test]
+    fn test_deck_detail_from_raw_and_stored_preserves_sideboards_and_hero_class() {
+        let mut db = empty_db();
+        db.insert_card_for_test(card(1001, "MAIN_A", "MAGE", &[]));
+        db.insert_card_for_test(card(90749, "ETC_080", "NEUTRAL", &[]));
+        db.insert_card_for_test(card(2001, "SB_A", "MAGE", &[]));
+        db.insert_card_for_test(card(637, "HERO_08", "MAGE", &[]));
+
+        let code = encode_deck_string(&DecodedDeck {
+            format: 2,
+            heroes: vec![637],
+            cards: vec![
+                entry(1001, 2),
+                entry(90749, 1),
+                DeckCardEntry {
+                    dbf_id: 2001,
+                    count: 1,
+                    sideboard_owner: Some(90749),
+                },
+            ],
+        });
+        let raw = format!("### 粘贴法\n# 职业：法师\n#\n{}", code);
+        let detail = build_deck_detail_from_raw(&raw, &db).unwrap();
+        assert_eq!(detail.deck_id, None);
+        assert_eq!(detail.name, "粘贴法");
+        assert_eq!(detail.hero_class, "MAGE");
+        assert_eq!(detail.hero_dbf_id, 637);
+        assert_eq!(detail.format, 2);
+        assert_eq!(detail.deck_code, code);
+        assert_eq!(detail.total_cards, 3);
+        assert_eq!(detail.sideboards.len(), 1);
+        assert_eq!(detail.sideboards[0].owner_dbf_id, 90749);
+        assert_eq!(detail.sideboards[0].cards[0].dbf_id, 2001);
+        // Sideboard cards are NOT in main resolved cards.
+        assert!(!detail.resolved_cards.iter().any(|c| c.dbf_id == 2001));
+
+        // Invalid code gives a clear Chinese error.
+        let err = build_deck_detail_from_raw("not a deck code", &db).unwrap_err();
+        assert!(err.contains("未检测到有效的炉石卡组代码"));
+
+        // Stored deck path decodes hero + class from stored deck_code and cards.
+        let stored = Deck {
+            id: "deck-detail".to_string(),
+            name: "已存法".to_string(),
+            hero_class: "NEUTRAL".to_string(),
+            format: 2,
+            deck_code: code.clone(),
+            cards: vec![
+                entry(1001, 2),
+                entry(90749, 1),
+                DeckCardEntry {
+                    dbf_id: 2001,
+                    count: 1,
+                    sideboard_owner: Some(90749),
+                },
+            ],
+            created_at: 1,
+            updated_at: 2,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+        let stored_detail = build_deck_detail_from_stored(&stored, &db);
+        assert_eq!(stored_detail.deck_id.as_deref(), Some("deck-detail"));
+        assert_eq!(stored_detail.name, "已存法");
+        assert_eq!(stored_detail.hero_class, "MAGE");
+        assert_eq!(stored_detail.hero_dbf_id, 637);
+        assert_eq!(stored_detail.deck_code, code);
+        assert_eq!(stored_detail.total_cards, 3);
+        assert_eq!(stored_detail.sideboards.len(), 1);
+    }
+
+    #[test]
+    fn test_unknown_card_count_sums_copies() {
+        let db = empty_db();
+        let cards = vec![
+            DeckCardEntry { dbf_id: 880_001, count: 2, sideboard_owner: None },
+            DeckCardEntry { dbf_id: 880_002, count: 3, sideboard_owner: None },
+        ];
+        let detail = build_resolved_deck_detail(
+            None,
+            "未知测试".to_string(),
+            "MAGE".to_string(),
+            637,
+            2,
+            "AAE_TEST".to_string(),
+            cards,
+            &db,
+        );
+        assert_eq!(detail.total_cards, 5);
+        assert_eq!(detail.unknown_card_count, 5);
+        assert_eq!(detail.resolved_cards.len(), 2);
     }
 
     #[test]

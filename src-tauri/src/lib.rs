@@ -7,6 +7,7 @@ pub mod card_db;
 mod commands;
 pub mod counters;
 mod data_migration;
+pub mod deck_builder;
 pub mod deck_code;
 mod deck_support;
 pub mod discover_pool;
@@ -538,6 +539,10 @@ pub fn run() {
             commands::decks::import_deck,
             commands::decks::list_decks,
             commands::decks::resolve_deck_cards,
+            commands::decks::resolve_deck_detail,
+            commands::decks::get_deck_builder_meta,
+            commands::decks::encode_built_deck,
+            commands::decks::save_built_deck,
             commands::decks::delete_deck,
             commands::decks::set_active_deck,
             commands::game::get_game_state,

@@ -9,6 +9,7 @@ import type {
   BnetStatusSnapshot,
   BnetSwitchResult,
   CardDbStatus,
+  BuiltDeck,
   CardDetailResult,
   CardFacetOptions,
   CardInfo,
@@ -18,6 +19,8 @@ import type {
   CursorPosEvent,
   DailyReportOverview,
   Deck,
+  DeckBuilderMeta,
+  DeckCardEntry,
   DecodedDeckPreview,
   DiscoverPoolPreview,
   FfmpegDetectResult,
@@ -45,6 +48,7 @@ import type {
   RecordingListItem,
   RecordingStorageSummary,
   ResolvedDeckCard,
+  ResolvedDeckDetail,
   ReviewableMatchItem,
   StreamOverlayConfig,
   StreamOverlayState,
@@ -76,6 +80,38 @@ export const api = {
   listDecks: () => invoke<Deck[]>("list_decks"),
   resolveDeckCards: (deckId: string) =>
     invoke<ResolvedDeckCard[]>("resolve_deck_cards", { deckId }),
+  resolveDeckDetail: (options: { deckId?: string | null; rawText?: string | null }) =>
+    invoke<ResolvedDeckDetail>("resolve_deck_detail", {
+      deckId: options.deckId ?? null,
+      rawText: options.rawText ?? null,
+    }),
+  getDeckBuilderMeta: () => invoke<DeckBuilderMeta>("get_deck_builder_meta"),
+  encodeBuiltDeck: (payload: {
+    name: string;
+    heroClass: string;
+    format: number;
+    cards: DeckCardEntry[];
+  }) =>
+    invoke<BuiltDeck>("encode_built_deck", {
+      name: payload.name,
+      heroClass: payload.heroClass,
+      format: payload.format,
+      cards: payload.cards,
+    }),
+  saveBuiltDeck: (payload: {
+    deckId?: string | null;
+    name: string;
+    heroClass: string;
+    format: number;
+    cards: DeckCardEntry[];
+  }) =>
+    invoke<Deck>("save_built_deck", {
+      deckId: payload.deckId ?? null,
+      name: payload.name,
+      heroClass: payload.heroClass,
+      format: payload.format,
+      cards: payload.cards,
+    }),
   deleteDeck: (id: string) => invoke<void>("delete_deck", { id }),
   setActiveDeck: (deckId: string | null) =>
     invoke<void>("set_active_deck", { deckId }),

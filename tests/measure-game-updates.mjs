@@ -138,7 +138,8 @@ export async function replay(trace, verifyOverlay, verifyMain) {
           assert.equal(await locked.count(), end.inGame ? 1 : 0);
           if (end.inGame) assert.ok(await locked.isDisabled());
           if (trace.otherDecks?.length) {
-            assert.equal(await page.getByText("当前追踪", { exact: true }).count(), 1);
+            // Active deck shows one badge in the left list row and one in the detail title row.
+            assert.equal(await page.getByText("当前追踪", { exact: true }).count(), 2);
             assert.equal(await page.getByRole("button", { name: "设为当前" }).count(), 0);
             const otherDelete = page.getByTitle("删除卡组");
             assert.equal(await otherDelete.count(), end.inGame ? trace.otherDecks.length : trace.otherDecks.length + 1);

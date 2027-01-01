@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-const EXCLUDED_SETS: &[&str] = &[
+pub(crate) const EXCLUDED_SETS: &[&str] = &[
     "HERO_SKINS",
     "VANILLA",
     "CORE_HIDDEN",
@@ -26,6 +26,12 @@ const EXCLUDED_SETS: &[&str] = &[
     "TEST_TEMPORARY",
     "PROLOGUE",
 ];
+
+/// Wild-playable sets are all non-empty sets except the excluded non-constructed sets.
+pub fn is_wild_legal_set(set: &str) -> bool {
+    let norm = set.trim().to_uppercase();
+    !norm.is_empty() && !EXCLUDED_SETS.iter().any(|&s| s == norm)
+}
 
 const WILD_SET_ORDER: &[&str] = &[
     "SPACE",
@@ -428,17 +434,35 @@ fn card_effective_health(card: &CardInfo) -> Option<i32> {
     card.health.or(card.durability)
 }
 
+/// Normalize a card's concrete (non-NEUTRAL) classes.
+/// Multi-class cards carry their real classes in `classes` while `card_class` is often
+/// empty/NEUTRAL; pure neutral cards have no concrete class at all.
+pub(crate) fn card_concrete_classes(card: &CardInfo) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let primary = card.card_class.trim().to_uppercase();
+    if !primary.is_empty() && primary != "NEUTRAL" {
+        out.push(primary);
+    }
+    for class in &card.classes {
+        let norm = class.trim().to_uppercase();
+        if !norm.is_empty() && norm != "NEUTRAL" && !out.iter().any(|c| c == &norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
 fn matches_class_filter(card: &CardInfo, classes: &HashSet<String>) -> bool {
     if classes.is_empty() {
         return true;
     }
-    let primary = card.card_class.trim().to_uppercase();
-    if classes.contains(&primary) {
-        return true;
+    let concrete = card_concrete_classes(card);
+    if concrete.is_empty() {
+        // Pure neutral cards only match the explicit NEUTRAL filter.
+        return classes.contains("NEUTRAL");
     }
-    card.classes
-        .iter()
-        .any(|c| classes.contains(&c.trim().to_uppercase()))
+    // Multi-class cards match any of their concrete classes, never the NEUTRAL filter.
+    concrete.iter().any(|c| classes.contains(c))
 }
 
 fn matches_cost_filter(card: &CardInfo, costs: &[i32]) -> bool {
@@ -1249,6 +1273,81 @@ mod tests {
             .related_cards
             .iter()
             .any(|c| c.card.card_id == "TEST_STD_DRAGONt1"));
+    }
+
+    #[test]
+    fn test_neutral_class_filter_only_matches_pure_neutral_cards() {
+        let mut db = make_test_db();
+        // Pure neutral card.
+        db.insert_card_for_test(CardInfo {
+            dbf_id: 990101,
+            card_id: "TEST_PURE_NEUTRAL".into(),
+            name: "纯中立测试".into(),
+            cost: 2,
+            card_class: "NEUTRAL".into(),
+            rarity: "COMMON".into(),
+            card_type: "MINION".into(),
+            set: "EMERALD_DREAM".into(),
+            attack: Some(2),
+            health: Some(2),
+            collectible: true,
+            ..Default::default()
+        });
+        // Multi-class card: cardClass is NEUTRAL/empty but real classes live in `classes`.
+        db.insert_card_for_test(CardInfo {
+            dbf_id: 990102,
+            card_id: "TEST_DUAL_NEUTRAL".into(),
+            name: "双职业测试".into(),
+            cost: 2,
+            card_class: "NEUTRAL".into(),
+            rarity: "COMMON".into(),
+            card_type: "SPELL".into(),
+            set: "EMERALD_DREAM".into(),
+            classes: vec!["DRUID".into(), "MAGE".into()],
+            collectible: true,
+            ..Default::default()
+        });
+
+        let neutral = query_cards(
+            &db,
+            &CardQueryFilter {
+                format: Some("standard".into()),
+                classes: vec!["NEUTRAL".into()],
+                page_size: Some(120),
+                ..Default::default()
+            },
+        );
+        let neutral_ids: Vec<&str> = neutral.items.iter().map(|i| i.card.card_id.as_str()).collect();
+        assert!(neutral_ids.contains(&"TEST_PURE_NEUTRAL"));
+        assert!(!neutral_ids.contains(&"TEST_DUAL_NEUTRAL"));
+
+        // Filtering by a concrete class still finds multi-class cards containing that class.
+        for class in ["DRUID", "MAGE"] {
+            let res = query_cards(
+                &db,
+                &CardQueryFilter {
+                    format: Some("standard".into()),
+                    classes: vec![class.into()],
+                    page_size: Some(120),
+                    ..Default::default()
+                },
+            );
+            let ids: Vec<&str> = res.items.iter().map(|i| i.card.card_id.as_str()).collect();
+            assert!(ids.contains(&"TEST_DUAL_NEUTRAL"), "class {} should match multiclass", class);
+        }
+        // Class + neutral union (builder "all playable" filter) includes both.
+        let union = query_cards(
+            &db,
+            &CardQueryFilter {
+                format: Some("standard".into()),
+                classes: vec!["MAGE".into(), "NEUTRAL".into()],
+                page_size: Some(120),
+                ..Default::default()
+            },
+        );
+        let union_ids: Vec<&str> = union.items.iter().map(|i| i.card.card_id.as_str()).collect();
+        assert!(union_ids.contains(&"TEST_PURE_NEUTRAL"));
+        assert!(union_ids.contains(&"TEST_DUAL_NEUTRAL"));
     }
 
     #[test]

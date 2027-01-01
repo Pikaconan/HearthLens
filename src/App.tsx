@@ -37,6 +37,7 @@ import type {
   LogConfigStatus,
   MatchRecord,
   MatchStatsOverview,
+  MetaCompareRequest,
   RecorderStatus,
   RecordingStorageSummary,
   ThemeMode,
@@ -111,6 +112,7 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>("decks");
   const [statsDeck, setStatsDeck] = useState<Pick<Deck, "id" | "name"> | null>(null);
   const [focusDeckId, setFocusDeckId] = useState<string | null>(null);
+  const [compareRequest, setCompareRequest] = useState<MetaCompareRequest | null>(null);
   const [decks, setDecks] = useState<Deck[]>([]);
   const [gameState, setGameState] = useState<SidebarGameSummary | null>(null);
   const gameSubscription = useRef<ReturnType<typeof subscribeGame<GameSummary>> | null>(null);
@@ -181,6 +183,27 @@ export const App: React.FC = () => {
     setStats(s);
     setMatches(m);
     setRecordingSummary(recSum);
+  }, []);
+
+  useEffect(() => {
+    const onOpenCompare = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail as
+        | { name?: string; deckCode?: string; heroClass?: string; format?: number }
+        | undefined;
+      if (!detail?.deckCode) return;
+      setStatsDeck(null);
+      setFocusDeckId(null);
+      setCompareRequest({
+        nonce: Date.now() + Math.floor(Math.random() * 100000),
+        name: detail.name,
+        deckCode: detail.deckCode,
+        heroClass: detail.heroClass,
+        format: detail.format,
+      });
+      setTab("decks");
+    };
+    window.addEventListener("hearthlens-open-deck-compare", onOpenCompare);
+    return () => window.removeEventListener("hearthlens-open-deck-compare", onOpenCompare);
   }, []);
 
   useEffect(() => {
@@ -574,6 +597,8 @@ export const App: React.FC = () => {
               onSettingsChanged={setSettings}
               deckStats={stats?.byDeck ?? []}
               onAnalyze={({ id, name }) => { setStatsDeck({ id, name }); setTab("stats"); }}
+              compareRequest={compareRequest}
+              onCompareRequestConsumed={() => setCompareRequest(null)}
             />
           )}
           {tab === "cards" && (

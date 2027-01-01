@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,6 +16,12 @@ import {
 } from "lucide-react";
 import { api, events } from "../lib/tauri";
 import { AppleSelect } from "./AppleSelect";
+import {
+  CardPreviewPopover,
+  computeCardHoverPosition,
+  type CardHoverState,
+  type CardPreviewData,
+} from "./CardPreviewPopover";
 import {
   buildArchetypeNameMap,
   formatLabel,
@@ -89,10 +96,12 @@ export const MetaBrowser: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SortBy>("winrate");
   const [expandedDeckId, setExpandedDeckId] = useState<string | null>(null);
+  const [hoveredCard, setHoveredCard] = useState<CardHoverState | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toast, setToast] = useState<MetaActionToast | null>(null);
   const [cardDbRevision, setCardDbRevision] = useState(0);
   const toastTimerRef = useRef<number | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const manifestSeqRef = useRef(0);
   const sliceSeqRef = useRef(0);
   const archetypesSeqRef = useRef(0);
@@ -110,6 +119,49 @@ export const MetaBrowser: React.FC = () => {
   useEffect(
     () => () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current != null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  const hideCardHover = useCallback(() => {
+    clearHoverTimer();
+    setHoveredCard(null);
+  }, [clearHoverTimer]);
+
+  // Light 90ms debounce prevents accidental flicker while sweeping across card rows.
+  const scheduleCardHover = useCallback(
+    (card: CardPreviewData, element: HTMLElement) => {
+      clearHoverTimer();
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        if (!element.isConnected) return;
+        const pos = computeCardHoverPosition(element.getBoundingClientRect());
+        setHoveredCard({ card, ...pos });
+      }, 90);
+    },
+    [clearHoverTimer]
+  );
+
+  useEffect(() => {
+    const onScrollOrResize = () => hideCardHover();
+    window.addEventListener("scroll", onScrollOrResize, { capture: true, passive: true });
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [hideCardHover]);
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
     },
     []
   );
@@ -326,6 +378,20 @@ export const MetaBrowser: React.FC = () => {
     },
     []
   );
+
+  useEffect(() => {
+    hideCardHover();
+  }, [
+    activeSlice?.key,
+    baseSource,
+    classFilter,
+    minGamesFilter,
+    sortBy,
+    searchQuery,
+    activeArchetypeFilter,
+    expandedDeckId,
+    hideCardHover,
+  ]);
 
   useEffect(() => {
     setExpandedDeckId(null);
@@ -837,6 +903,27 @@ export const MetaBrowser: React.FC = () => {
                 )}
               </button>
 
+              <button
+                type="button"
+                onClick={() => {
+                  if (!deck.deckCode) return;
+                  window.dispatchEvent(
+                    new CustomEvent("hearthlens-open-deck-compare", {
+                      detail: {
+                        name: sanitizeMetaErrorMessage(displayName),
+                        deckCode: deck.deckCode,
+                        heroClass: deck.heroClass,
+                        format: deck.format,
+                      },
+                    })
+                  );
+                }}
+                title="跳转到卡组库并直接与该环境卡组对比"
+                className="apple-btn-secondary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" /> 对比
+              </button>
+
               {deck.deckUrl && (
                 <button
                   type="button"
@@ -852,7 +939,10 @@ export const MetaBrowser: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setExpandedDeckId(expanded ? null : deck.id)}
+              onClick={() => {
+                hideCardHover();
+                setExpandedDeckId(expanded ? null : deck.id);
+              }}
               className="apple-btn-secondary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px]"
             >
               <Layers className="h-3 w-3" />
@@ -871,7 +961,24 @@ export const MetaBrowser: React.FC = () => {
                 {deck.cards.map((card) => (
                   <div
                     key={`${deck.id}-${card.cardId}`}
-                    title={card.text || card.name}
+                    onMouseEnter={(e) =>
+                      scheduleCardHover(
+                        {
+                          cardId: card.cardId,
+                          name: card.name,
+                          cost: card.cost,
+                          rarity: card.rarity,
+                          cardClass: card.cardClass,
+                          text: card.text,
+                          attack: card.attack,
+                          health: card.health,
+                          spellSchool: card.spellSchool,
+                          races: card.races,
+                        },
+                        e.currentTarget
+                      )
+                    }
+                    onMouseLeave={hideCardHover}
                     className="relative flex items-center justify-between overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px]"
                   >
                     <div
@@ -917,6 +1024,24 @@ export const MetaBrowser: React.FC = () => {
                         {sb.cards.map((sc) => (
                           <div
                             key={`${sb.ownerDbfId}-${sc.cardId}`}
+                            onMouseEnter={(e) =>
+                              scheduleCardHover(
+                                {
+                                  cardId: sc.cardId,
+                                  name: sc.name,
+                                  cost: sc.cost,
+                                  rarity: sc.rarity,
+                                  cardClass: sc.cardClass,
+                                  text: sc.text,
+                                  attack: sc.attack,
+                                  health: sc.health,
+                                  spellSchool: sc.spellSchool,
+                                  races: sc.races,
+                                },
+                                e.currentTarget
+                              )
+                            }
+                            onMouseLeave={hideCardHover}
                             className="flex items-center gap-1.5 rounded-lg border border-purple-500/20 bg-[var(--bg-elevated)] px-2 py-1 text-[10px]"
                           >
                             <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-purple-500/20 text-[9px] font-bold text-purple-700 dark:text-purple-200">
@@ -1226,6 +1351,8 @@ export const MetaBrowser: React.FC = () => {
           </div>
         )
       )}
+
+      <CardPreviewPopover hovered={hoveredCard} onDismiss={hideCardHover} />
     </div>
   );
 };

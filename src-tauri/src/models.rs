@@ -108,6 +108,8 @@ pub struct ResolvedDeckCard {
     pub name: String,
     pub cost: i32,
     pub rarity: String,
+    #[serde(default)]
+    pub set: String,
     pub card_class: String,
     pub count: u32,
     pub remaining: i32,
@@ -142,6 +144,7 @@ impl ResolvedDeckCard {
             rarity: info
                 .map(|c| c.rarity.clone())
                 .unwrap_or_else(|| "COMMON".to_string()),
+            set: info.map(|c| c.set.clone()).unwrap_or_default(),
             card_class: info
                 .map(|c| c.card_class.clone())
                 .unwrap_or_else(|| "NEUTRAL".to_string()),
@@ -1478,6 +1481,93 @@ pub struct CardDbStatus {
     pub card_count: usize,
     pub source: String,
     pub cache_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedDeckDetail {
+    #[serde(default)]
+    pub deck_id: Option<String>,
+    pub name: String,
+    pub hero_class: String,
+    pub hero_dbf_id: u32,
+    pub format: u32,
+    pub deck_code: String,
+    pub cards: Vec<DeckCardEntry>,
+    pub resolved_cards: Vec<ResolvedDeckCard>,
+    pub sideboards: Vec<SideboardGroup>,
+    pub total_cards: u32,
+    pub is_standard: bool,
+    #[serde(default)]
+    pub unknown_card_count: u32,
+    #[serde(default)]
+    pub card_infos: Vec<CardInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZilliaxModule {
+    pub dbf_id: u32,
+    pub card_id: String,
+    pub name: String,
+    pub cost: i32,
+    pub attack: Option<i32>,
+    pub health: Option<i32>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuilderClassInfo {
+    pub class_id: String,
+    pub name_zh: String,
+    pub hero_dbf_id: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FabledPackage {
+    pub main_dbf_id: u32,
+    pub main_card_id: String,
+    pub main_name: String,
+    #[serde(default)]
+    pub companions: Vec<CardInfo>,
+    #[serde(default)]
+    pub deck_size_override: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckBuilderMeta {
+    pub zilliax_modules: Vec<ZilliaxModule>,
+    #[serde(default)]
+    pub fabled_packages: Vec<FabledPackage>,
+    pub standard_sets: Vec<String>,
+    pub excluded_sets: Vec<String>,
+    pub classes: Vec<BuilderClassInfo>,
+    pub etc_card_id: String,
+    pub etc_dbf_id: u32,
+    pub zilliax_card_id: String,
+    pub zilliax_dbf_id: u32,
+    pub renathal_card_ids: Vec<String>,
+    pub renathal_dbf_ids: Vec<u32>,
+    pub default_deck_size: u32,
+    pub renathal_deck_size: u32,
+    pub max_etc_sideboard: u32,
+    pub max_zilliax_modules: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltDeck {
+    pub name: String,
+    pub hero_class: String,
+    pub hero_dbf_id: u32,
+    pub format: u32,
+    pub deck_code: String,
+    pub deck_text: String,
+    pub cards: Vec<DeckCardEntry>,
+    pub total_cards: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

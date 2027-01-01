@@ -1,10 +1,37 @@
-use crate::deck_support::{build_decoded_preview, repair_neutral_decks};
-use crate::deck_support::is_neutral_or_empty_class;
-use crate::models::{Deck, DecodedDeckPreview, ResolvedDeckCard};
+use crate::deck_builder::{
+    build_deck_builder_meta, encode_validated_deck, save_built_deck_in_storage, validate_built_deck,
+};
+use crate::deck_support::{
+    build_decoded_preview, build_deck_detail_from_raw, build_deck_detail_from_stored,
+    is_neutral_or_empty_class, repair_neutral_decks,
+};
+use crate::models::{
+    class_display_zh, BuiltDeck, Deck, DeckBuilderMeta, DeckCardEntry, DecodedDeckPreview,
+    ResolvedDeckCard, ResolvedDeckDetail,
+};
 use crate::AppState;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn default_built_deck_name(name: &str, hero_class: &str, format: u32) -> String {
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    format!(
+        "{}{}",
+        if format == 2 { "标准" } else { "狂野" },
+        class_display_zh(hero_class)
+    )
+}
 
 #[tauri::command]
 pub(crate) async fn decode_deck_preview(
@@ -107,6 +134,98 @@ pub(crate) async fn resolve_deck_cards(
         .collect();
     cards.sort_by(|a, b| a.cost.cmp(&b.cost).then_with(|| a.name.cmp(&b.name)));
     Ok(cards)
+}
+
+/// Full read-only deck detail: mainboard + grouped sideboards + metadata.
+/// Resolves either a stored deck (`deck_id`) or raw pasted deck code text (`raw_text`).
+#[tauri::command]
+pub(crate) async fn resolve_deck_detail(
+    deck_id: Option<String>,
+    raw_text: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ResolvedDeckDetail, String> {
+    let db = state.card_db.read().await;
+    if let Some(id) = deck_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let deck = state
+            .storage
+            .lock()
+            .unwrap()
+            .get_deck(id)?
+            .ok_or_else(|| "卡组不存在".to_string())?;
+        return Ok(build_deck_detail_from_stored(&deck, &db));
+    }
+    let raw = raw_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "请提供卡组 ID 或卡组代码".to_string())?;
+    build_deck_detail_from_raw(raw, &db)
+}
+
+#[tauri::command]
+pub(crate) async fn get_deck_builder_meta(
+    state: State<'_, AppState>,
+) -> Result<DeckBuilderMeta, String> {
+    let db = state.card_db.read().await;
+    Ok(build_deck_builder_meta(&db))
+}
+
+#[tauri::command]
+pub(crate) async fn encode_built_deck(
+    name: String,
+    hero_class: String,
+    format: u32,
+    cards: Vec<DeckCardEntry>,
+    state: State<'_, AppState>,
+) -> Result<BuiltDeck, String> {
+    let db = state.card_db.read().await;
+    let validated = validate_built_deck(&db, &hero_class, format, &cards);
+    let final_name = default_built_deck_name(&name, &validated.hero_class, format);
+    encode_validated_deck(&final_name, &validated, &db)
+}
+
+#[tauri::command]
+pub(crate) async fn save_built_deck(
+    deck_id: Option<String>,
+    name: String,
+    hero_class: String,
+    format: u32,
+    cards: Vec<DeckCardEntry>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Deck, String> {
+    let built = {
+        let db = state.card_db.read().await;
+        let validated = validate_built_deck(&db, &hero_class, format, &cards);
+        let final_name = default_built_deck_name(&name, &validated.hero_class, format);
+        encode_validated_deck(&final_name, &validated, &db)?
+    };
+    let now = now_unix_secs();
+    let (saved, active_updated) = {
+        let mut gs = state.game_state.lock().unwrap();
+        let storage = state.storage.lock().unwrap();
+        save_built_deck_in_storage(
+            &storage,
+            &mut gs,
+            deck_id.as_deref(),
+            &built.name,
+            &built.hero_class,
+            built.format,
+            built.cards.clone(),
+            &built.deck_code,
+            now,
+        )?
+    };
+    let _ = app.emit("decks-updated", ());
+    if active_updated {
+        let db = state.card_db.read().await;
+        state.publish_game(&app, &db);
+    }
+    Ok(saved)
 }
 
 #[tauri::command]

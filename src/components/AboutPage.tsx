@@ -8,6 +8,7 @@ import {
   Globe,
   Lock,
   Plug,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Users,
@@ -15,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/tauri";
+import type { UpdateCheckResult } from "../types/tracker";
 import { BrandLogo } from "./BrandLogo";
 
 declare const __APP_VERSION__: string;
@@ -64,7 +66,23 @@ const CREDITS = [
   },
 ];
 
-export const AboutPage: React.FC = () => {
+interface AboutPageProps {
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  updateError: string | null;
+  updateIgnored: boolean;
+  onCheckUpdate: () => Promise<void> | void;
+  onOpenUpdateModal: () => void;
+}
+
+export const AboutPage: React.FC<AboutPageProps> = ({
+  updateInfo,
+  checkingUpdate,
+  updateError,
+  updateIgnored,
+  onCheckUpdate,
+  onOpenUpdateModal,
+}) => {
   const [version, setVersion] = useState<string>(FALLBACK_VERSION);
   const [copied, setCopied] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -163,13 +181,91 @@ export const AboutPage: React.FC = () => {
               <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
                 HearthLens（炉镜）
               </h2>
-              <span className="apple-subtle rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--text-secondary)]">
+              <span className="apple-subtle inline-flex h-6 items-center rounded-full px-2.5 font-mono text-[11px] font-medium leading-none text-[var(--text-secondary)]">
                 {versionLabel}
+              </span>
+              <span className="inline-flex flex-wrap items-center gap-1">
+                {checkingUpdate ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] leading-none text-[var(--text-secondary)] bg-[var(--bg-subtle)]/60 cursor-not-allowed"
+                  >
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                    检查中…
+                  </button>
+                ) : updateError ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void onCheckUpdate()}
+                      title={updateError}
+                      className="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium leading-none text-amber-700 dark:text-amber-200 bg-amber-500/12 transition-colors hover:bg-amber-500/20"
+                    >
+                      <RefreshCw className="h-3 w-3 shrink-0" />
+                      <span role="alert">检查失败，点此重试</span>
+                    </button>
+                    {updateInfo?.hasUpdate && (
+                      <button
+                        type="button"
+                        onClick={onOpenUpdateModal}
+                        className="inline-flex h-6 items-center rounded-full px-2 text-[11px] leading-none text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+                      >
+                        v{updateInfo.latestVersion}
+                      </button>
+                    )}
+                  </>
+                ) : updateInfo && !updateInfo.hasUpdate ? (
+                  <button
+                    type="button"
+                    onClick={() => void onCheckUpdate()}
+                    title={`当前已是最新版 v${updateInfo.currentVersion || updateInfo.latestVersion}，点击重新检查`}
+                    aria-label="已是最新版，点击重新检查更新"
+                    className="group inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium leading-none text-emerald-700/80 transition-colors hover:bg-[var(--bg-hover)] dark:text-emerald-400/85"
+                  >
+                    <Check className="h-3 w-3 shrink-0" />
+                    <span role="status">已是最新版</span>
+                    <RefreshCw className="h-2.5 w-2.5 opacity-55 group-hover:opacity-100" />
+                  </button>
+                ) : updateInfo?.hasUpdate ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onOpenUpdateModal}
+                      className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[11px] font-semibold leading-none text-[var(--accent-text)] transition hover:brightness-105"
+                    >
+                      {updateIgnored ? (
+                        <>新版本 v{updateInfo.latestVersion}（已忽略）</>
+                      ) : (
+                        <>发现新版本 v{updateInfo.latestVersion}</>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onCheckUpdate()}
+                      title="重新检查更新"
+                      aria-label="重新检查更新"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onCheckUpdate()}
+                    className="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] leading-none text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    检查更新
+                  </button>
+                )}
               </span>
             </div>
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
               轻量化《炉石传说》纯日志桌面记牌器
             </p>
+
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-tertiary)]">
               <span>Tauri v2</span>
               <span>·</span>

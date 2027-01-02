@@ -47,6 +47,20 @@ fn raw_has_dot_segments(path: &str) -> bool {
     path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
+fn hearthlens_download_path(path: &str) -> bool {
+    let Some(segment) = path.strip_prefix("/dl/") else {
+        return false;
+    };
+    !segment.is_empty()
+        && !segment.contains('/')
+        && segment != "."
+        && segment != ".."
+        && !segment.contains("..")
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn hsguru_readonly_path(path: &str) -> bool {
     if path.is_empty() || path == "/" {
         return true;
@@ -157,6 +171,28 @@ pub fn validate_web_url(raw: &str) -> Result<String, String> {
             true
         }
         "www.hsguru.com" | "hsguru.com" => hsguru_readonly_path(path),
+        "data.hearthlens.cn" => {
+            let raw_authority = raw
+                .strip_prefix("https://")
+                .unwrap_or("")
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("");
+            if !raw_authority.eq_ignore_ascii_case("data.hearthlens.cn") {
+                return Err("仅允许打开受信任的外部链接".to_string());
+            }
+            if parsed.fragment().is_some() {
+                return Err("受信任链接不允许携带片段".to_string());
+            }
+            let query_allowed = match parsed.query() {
+                None => true,
+                Some(query) => query == "platform=macos" || query == "platform=windows",
+            };
+            if !query_allowed {
+                return Err("受信任链接不允许携带查询串".to_string());
+            }
+            hearthlens_download_path(path)
+        }
         _ => false,
     };
     if !allow_query {
@@ -299,6 +335,11 @@ mod tests {
             "https://hsguru.com/decks",
             "https://github.com/AmazingAmbudance/HearthPilot",
             "https://github.com/AmazingAmbudance/HearthPilot/releases",
+            "https://data.hearthlens.cn/dl/latest",
+            "https://data.hearthlens.cn/dl/v0.9.2",
+            "https://data.hearthlens.cn/dl/latest?platform=macos",
+            "https://data.hearthlens.cn/dl/v0.9.2?platform=macos",
+            "https://data.hearthlens.cn/dl/v0.9.2?platform=windows",
         ] {
             assert!(validate_web_url(ok).is_ok(), "must allow {ok}");
         }
@@ -339,6 +380,27 @@ mod tests {
             "https://github.com/Pikaconan/HearthLens && calc",
             "https://github.com/Pikaconan/HearthLens#fragment",
             "https://github.com/Pikaconan/HearthLens\n",
+            "https://data.hearthlens.cn/v1/release.json",
+            "https://data.hearthlens.cn/dl",
+            "https://data.hearthlens.cn/dl/",
+            "https://data.hearthlens.cn/dl/a/b",
+            "https://data.hearthlens.cn/dl/../v1/release.json",
+            "https://data.hearthlens.cn/dl/%2e%2e/x",
+            "https://data.hearthlens.cn/dl/..%2fexample",
+            "https://data.hearthlens.cn/dl/latest?foo=bar",
+            "https://data.hearthlens.cn/dl/latest?platform=linux",
+            "https://data.hearthlens.cn/dl/latest?platform=macos&x=1",
+            "https://data.hearthlens.cn/dl/latest#fragment",
+            "https://data.hearthlens.cn/dl/latest?platform=macos#fragment",
+            "https://sub.data.hearthlens.cn/dl/latest",
+            "https://data.hearthlens.cn.evil.example/dl/latest",
+            "http://data.hearthlens.cn/dl/latest",
+            "https://evil.example/dl/latest",
+            "https://data.hearthlens.cn:444/dl/latest",
+            "https://data.hearthlens.cn:443/dl/latest",
+            "https://user:pass@data.hearthlens.cn/dl/latest",
+            "https://data.hearthlens.cn/dl/%2e%2e/v1",
+            "https://data.hearthlens.cn/dl\\latest",
             "",
         ] {
             assert!(validate_web_url(bad).is_err(), "must reject {bad:?}");

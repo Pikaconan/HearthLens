@@ -49,6 +49,7 @@ import type {
   ResolvedDeckDetail,
   StreamOverlayConfig,
   StreamOverlayState,
+  UpdateCheckResult,
 } from "../types/tracker";
 import { normalizePlatformCapabilities } from "./platform";
 
@@ -332,6 +333,7 @@ export const api = {
     }),
   openPluginUrl: (url: string) => invoke<void>("open_plugin_url_cmd", { url }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  checkAppUpdate: () => invoke<UpdateCheckResult>("check_app_update"),
 
   getStreamOverlayState: () =>
     invoke<StreamOverlayState>("get_stream_overlay_state"),

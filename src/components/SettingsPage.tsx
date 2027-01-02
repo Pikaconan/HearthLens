@@ -1494,7 +1494,21 @@ export const SettingsPage: React.FC<Props> = ({
         </section>
       </div>
 
-      {/* 4. Runtime Diagnostic Log */}
+      {/* 4. Update Preferences */}
+      <section className="apple-card rounded-2xl px-5 py-1">
+        <SettingRow
+          title="启动时自动检查更新"
+          description="启动后静默检查一次新版本，仅提醒并通过系统浏览器打开下载链接，不会自动下载或替换程序"
+          right={
+            <ToggleSwitch
+              checked={settings.autoCheckUpdates !== false}
+              onChange={(v) => updateSettings({ autoCheckUpdates: v })}
+            />
+          }
+        />
+      </section>
+
+      {/* 5. Runtime Diagnostic Log */}
       <section className="apple-card rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-1">

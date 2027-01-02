@@ -977,6 +977,10 @@ pub struct AppSettings {
     pub stream_overlay_enabled: bool,
     #[serde(default)]
     pub stream_overlay: crate::stream_overlay::StreamOverlayConfig,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub ignored_update_version: Option<String>,
     pub layout: OverlayLayout,
 }
 
@@ -1031,6 +1035,8 @@ impl Default for AppSettings {
             hearthpilot_device: default_hearthpilot_device(),
             stream_overlay_enabled: false,
             stream_overlay: crate::stream_overlay::StreamOverlayConfig::default(),
+            auto_check_updates: true,
+            ignored_update_version: None,
             layout: OverlayLayout::default(),
         }
     }

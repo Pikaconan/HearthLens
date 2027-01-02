@@ -752,7 +752,24 @@ export interface AppSettings {
   hearthpilotDevice?: "auto" | "cuda" | "mps" | "cpu" | string;
   streamOverlayEnabled?: boolean;
   streamOverlay?: StreamOverlayConfig;
+  autoCheckUpdates?: boolean;
+  ignoredUpdateVersion?: string | null;
   layout: OverlayLayout;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  latestTag: string;
+  hasUpdate: boolean;
+  publishedAt?: string | null;
+  notes?: string | null;
+  downloadUrl: string;
+  downloadFilename?: string | null;
+  downloadSize?: number | null;
+  releaseUrl: string;
+  platform: "windows" | "macos" | string;
+  checkedAt: number;
 }
 
 export interface OverlayHotkeyStatus {

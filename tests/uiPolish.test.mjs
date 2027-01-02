@@ -89,7 +89,7 @@ test("about page removes the diagnostic card and drops unused props", () => {
   ]) {
     assert.equal(about.includes(removed), false, `should be removed: ${removed}`);
   }
-  assert.match(about, /export const AboutPage: React\.FC = \(\) =>/);
+  assert.match(about, /export const AboutPage: React\.FC<AboutPageProps> = \(\{/);
   // QQ group and plain-text email cards remain intact and symmetric.
   assert.match(about, /1128868170/);
   assert.match(about, /pikaconan@qq\.com/);
@@ -97,7 +97,7 @@ test("about page removes the diagnostic card and drops unused props", () => {
   assert.match(about, /grid grid-cols-1 gap-2\.5 sm:grid-cols-2/);
 
   const app = readFileSync("src/App.tsx", "utf8");
-  assert.match(app, /<AboutPage \/>/);
+  assert.match(app, /<AboutPage\b/);
   assert.match(app, /<MetaBrowser \/>/);
   assert.equal(app.includes("<MetaBrowser\n"), false);
   assert.equal(app.includes("<AboutPage logConfig"), false);

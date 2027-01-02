@@ -36,6 +36,14 @@ import {
   readCachedThemeMode,
   subscribeSystemTheme,
 } from "./lib/theme";
+import {
+  createUpdateCheckScheduler,
+  friendlyUpdateError,
+  isUpdateVersionIgnored,
+  shouldShowUpdateBanner,
+  shouldShowUpdateDot,
+  type UpdateCheckScheduler,
+} from "./lib/update";
 import type {
   AppSettings,
   CardDbStatus,
@@ -50,6 +58,7 @@ import type {
   RecorderStatus,
   RecordingStorageSummary,
   ThemeMode,
+  UpdateCheckResult,
 } from "./types/tracker";
 import { BrandLogo } from "./components/BrandLogo";
 import { BnetAccountManager } from "./components/BnetAccountManager";
@@ -60,6 +69,7 @@ import { MetaBrowser } from "./components/MetaBrowser";
 import { PluginsPage } from "./components/PluginsPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { AboutPage } from "./components/AboutPage";
+import { UpdateModal } from "./components/UpdateModal";
 import { formatTime } from "./components/ReplayVideoModal";
 
 type TabId = "decks" | "cards" | "meta" | "stats" | "accounts" | "plugins" | "settings" | "about";
@@ -145,6 +155,19 @@ export const App: React.FC = () => {
   const [recordingSummary, setRecordingSummary] = useState<RecordingStorageSummary | null>(null);
   const [initErrors, setInitErrors] = useState<string[]>([]);
   const [overlayTempHidden, setOverlayTempHidden] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateActionError, setUpdateActionError] = useState<string | null>(null);
+  const updateSchedulerRef = useRef<UpdateCheckScheduler | null>(null);
+  if (!updateSchedulerRef.current) {
+    updateSchedulerRef.current = createUpdateCheckScheduler({
+      check: () => api.checkAppUpdate(),
+      onResult: (info) => setUpdateInfo(info),
+    });
+  }
+  const updateCheckInFlight = useRef(false);
   const [platformCapabilities, setPlatformCapabilities] = useState<PlatformCapabilities>(() =>
     normalizePlatformCapabilities(null)
   );
@@ -152,6 +175,78 @@ export const App: React.FC = () => {
   // so they never resubscribe or replay buffered events.
   const platformCapabilitiesRef = useRef(platformCapabilities);
   platformCapabilitiesRef.current = platformCapabilities;
+
+  const settingsLoadedForUpdate = settings !== null;
+  const autoCheckUpdatesEnabled = settings?.autoCheckUpdates !== false;
+
+  // Startup silent update check: one-shot per session after settings load.
+  // Delegated to the shared scheduler so it coordinates with manual checks and
+  // honours later auto-check toggles; startup failures stay silent.
+  useEffect(() => {
+    if (!settingsLoadedForUpdate) return;
+    updateSchedulerRef.current?.scheduleStartup(autoCheckUpdatesEnabled);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsLoadedForUpdate]);
+
+  useEffect(() => {
+    if (!settingsLoadedForUpdate) return;
+    updateSchedulerRef.current?.setAutoCheckEnabled(autoCheckUpdatesEnabled);
+  }, [settingsLoadedForUpdate, autoCheckUpdatesEnabled]);
+
+  useEffect(
+    () => () => {
+      updateSchedulerRef.current?.dispose();
+    },
+    []
+  );
+
+  const checkUpdateManually = useCallback(async () => {
+    if (updateCheckInFlight.current) return;
+    updateCheckInFlight.current = true;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      await updateSchedulerRef.current?.checkManually();
+      setUpdateError(null);
+    } catch (err) {
+      setUpdateError(friendlyUpdateError(err));
+    } finally {
+      updateCheckInFlight.current = false;
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const ignoreUpdateVersion = useCallback(async () => {
+    if (!updateInfo) return;
+    const saved = await api.patchSettings({
+      ignoredUpdateVersion: updateInfo.latestVersion,
+    });
+    setSettings(saved);
+  }, [updateInfo]);
+
+  const openUpdateDownload = useCallback(async (url: string) => {
+    await api.openExternalUrl(url);
+  }, []);
+
+  const handleBannerDownload = useCallback(async () => {
+    if (!updateInfo) return;
+    setUpdateActionError(null);
+    try {
+      await openUpdateDownload(updateInfo.downloadUrl);
+    } catch {
+      setUpdateActionError("无法打开系统浏览器，请稍后重试。");
+    }
+  }, [openUpdateDownload, updateInfo]);
+
+  const handleBannerIgnore = useCallback(async () => {
+    if (!updateInfo) return;
+    setUpdateActionError(null);
+    try {
+      await ignoreUpdateVersion();
+    } catch {
+      setUpdateActionError("暂时无法保存忽略状态，请稍后重试。");
+    }
+  }, [ignoreUpdateVersion, updateInfo]);
 
   // Sync resolved theme to DOM whenever mode or OS preference changes
   useEffect(() => {
@@ -423,6 +518,16 @@ export const App: React.FC = () => {
     cardDb && (cardDb.source === "hearthstonejson" || cardDb.source === "local-cache")
   );
   const showFirstLaunchWizard = Boolean(settings && !settings.recordingPrompted);
+  const updateIgnored = isUpdateVersionIgnored(
+    updateInfo?.latestVersion,
+    settings?.ignoredUpdateVersion
+  );
+  const showUpdateBanner = shouldShowUpdateBanner(
+    updateInfo,
+    settings?.ignoredUpdateVersion,
+    showFirstLaunchWizard
+  );
+  const showUpdateDot = shouldShowUpdateDot(updateInfo, settings?.ignoredUpdateVersion);
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: "decks", label: "卡组库", icon: <Layers className="h-4 w-4" /> },
@@ -467,6 +572,13 @@ export const App: React.FC = () => {
                 >
                   {item.icon}
                   {item.label}
+                  {item.id === "about" && showUpdateDot && (
+                    <span
+                      className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500"
+                      aria-label="有新版本"
+                      title="有新版本"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -579,6 +691,55 @@ export const App: React.FC = () => {
           tab === "decks" ? "lg:flex lg:flex-col lg:overflow-hidden lg:min-h-0" : ""
         }`}
       >
+        {showUpdateBanner && updateInfo && (
+          <div
+            role="status"
+            className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2 text-xs"
+          >
+            <span className="flex items-center gap-2 font-medium text-[var(--accent-text)]">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              发现新版本 v{updateInfo.latestVersion}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdateActionError(null);
+                  setShowUpdateModal(true);
+                }}
+                className="apple-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium"
+              >
+                查看更新
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBannerDownload()}
+                className="apple-btn-primary rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+              >
+                高速下载
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBannerIgnore()}
+                className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                忽略此版本
+              </button>
+            </div>
+            {updateActionError && (
+              <div className="flex w-full items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-200">
+                <span role="alert">{updateActionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setUpdateActionError(null)}
+                  className="shrink-0 rounded px-1 text-[10px] font-medium hover:bg-[var(--bg-hover)]"
+                >
+                  关闭
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {overlayTempHidden && (
           <div
             role="alert"
@@ -734,9 +895,27 @@ export const App: React.FC = () => {
               onStorageSummaryRefresh={refreshRecordingSummary}
             />
           )}
-          {tab === "about" && <AboutPage />}
+          {tab === "about" && (
+            <AboutPage
+              updateInfo={updateInfo}
+              checkingUpdate={checkingUpdate}
+              updateError={updateError}
+              updateIgnored={updateIgnored}
+              onCheckUpdate={checkUpdateManually}
+              onOpenUpdateModal={() => setShowUpdateModal(true)}
+            />
+          )}
         </TabErrorBoundary>
       </main>
+
+      {showUpdateModal && updateInfo && (
+        <UpdateModal
+          info={updateInfo}
+          ignored={updateIgnored}
+          onClose={() => setShowUpdateModal(false)}
+          onIgnore={ignoreUpdateVersion}
+        />
+      )}
 
       {/* First-Launch 2-Step Setup Wizard (1. HearthstoneJSON Card DB -> 2. Auto Recording) */}
       {showFirstLaunchWizard && (

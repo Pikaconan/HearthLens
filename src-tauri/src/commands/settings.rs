@@ -68,6 +68,18 @@ fn apply_settings_patch(
             base_obj.insert("streamOverlayEnabled".to_string(), v.clone());
             continue;
         }
+        if matches!(k.as_str(), "autoCheckUpdates" | "auto_check_updates") {
+            let Some(enabled) = v.as_bool() else {
+                return Err("自动检查更新设置必须为布尔值".to_string());
+            };
+            base_obj.insert("autoCheckUpdates".to_string(), serde_json::json!(enabled));
+            continue;
+        }
+        if matches!(k.as_str(), "ignoredUpdateVersion" | "ignored_update_version") {
+            let normalized = normalize_ignored_update_version_value(v)?;
+            base_obj.insert("ignoredUpdateVersion".to_string(), normalized);
+            continue;
+        }
         if k == "streamOverlay" || k == "stream_overlay" {
             if let Some(patch_stream) = v.as_object() {
                 let base_stream = base_obj
@@ -88,6 +100,7 @@ fn apply_settings_patch(
     }
     let mut parsed =
         serde_json::from_value::<AppSettings>(base_val).map_err(|e| format!("无效的设置字段: {}", e))?;
+    normalize_update_settings(&mut parsed)?;
     normalize_counter_settings(&mut parsed);
     let stream_patch = patch_obj
         .get("streamOverlay")
@@ -111,6 +124,45 @@ fn apply_settings_patch(
     }
     normalize_stream_overlay_settings(&mut parsed);
     Ok(parsed)
+}
+
+/// Normalize an ignored update version value from a settings patch or persisted model.
+/// `null` and empty/whitespace-only strings clear the ignored version; non-empty values
+/// must be at most 32 chars of `[A-Za-z0-9.-]` after trimming.
+pub(crate) fn normalize_ignored_update_version_str(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 32 {
+        return Err("忽略的版本号长度不能超过 32 个字符".to_string());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return Err("忽略的版本号格式无效".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn normalize_ignored_update_version_value(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    match value {
+        serde_json::Value::Null => Ok(serde_json::Value::Null),
+        serde_json::Value::String(raw) => match normalize_ignored_update_version_str(raw)? {
+            Some(version) => Ok(serde_json::Value::String(version)),
+            None => Ok(serde_json::Value::Null),
+        },
+        _ => Err("忽略的版本号必须为字符串或 null".to_string()),
+    }
+}
+
+pub(crate) fn normalize_update_settings(settings: &mut AppSettings) -> Result<(), String> {
+    settings.ignored_update_version = match settings.ignored_update_version.as_deref() {
+        Some(raw) => normalize_ignored_update_version_str(raw)?,
+        None => None,
+    };
+    Ok(())
 }
 
 /// Normalize stream overlay settings at every persistence boundary (unknown themes
@@ -299,6 +351,7 @@ pub(crate) async fn save_settings(
         let hotkey_changed = next.overlay_toggle_hotkey_enabled
             != guard.overlay_toggle_hotkey_enabled
             || next.overlay_toggle_hotkey != guard.overlay_toggle_hotkey;
+        normalize_update_settings(&mut next)?;
         normalize_counter_settings(&mut next);
         normalize_stream_overlay_settings(&mut next);
         crate::stream_overlay::sanitize_stream_overlay_media_path(
@@ -841,6 +894,80 @@ mod tests {
         let value = serde_json::to_value(&defs[0]).unwrap();
         assert!(value.get("categoryLabel").is_some());
         assert!(value.get("description").is_some());
+    }
+
+    #[test]
+    fn update_settings_defaults_backward_compatible_and_patch_validated() {
+        // Old settings.json without the new fields loads with auto-check on and no ignored version.
+        let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
+        raw.as_object_mut().unwrap().remove("autoCheckUpdates");
+        raw.as_object_mut().unwrap().remove("ignoredUpdateVersion");
+        raw["themeMode"] = serde_json::json!("dark");
+        let parsed: AppSettings = serde_json::from_value(raw).unwrap();
+        assert!(parsed.auto_check_updates);
+        assert_eq!(parsed.ignored_update_version, None);
+        assert_eq!(parsed.theme_mode, "dark");
+
+        let default_json = serde_json::to_value(AppSettings::default()).unwrap();
+        assert_eq!(default_json["autoCheckUpdates"], serde_json::json!(true));
+        assert_eq!(default_json["ignoredUpdateVersion"], serde_json::Value::Null);
+
+        let patched = apply_settings_patch(
+            &parsed,
+            &serde_json::json!({
+                "autoCheckUpdates": false,
+                "ignoredUpdateVersion": "  0.9.2  "
+            }),
+        )
+        .unwrap();
+        assert!(!patched.auto_check_updates);
+        assert_eq!(patched.ignored_update_version.as_deref(), Some("0.9.2"));
+        assert_eq!(patched.theme_mode, "dark");
+
+        for clear in [
+            serde_json::json!(null),
+            serde_json::json!(""),
+            serde_json::json!("   "),
+        ] {
+            let cleared = apply_settings_patch(
+                &patched,
+                &serde_json::json!({ "ignoredUpdateVersion": clear }),
+            )
+            .unwrap();
+            assert_eq!(cleared.ignored_update_version, None);
+        }
+
+        for bad in [
+            serde_json::json!("0.9.2; rm -rf"),
+            serde_json::json!("v0.9.2 beta"),
+            serde_json::json!("a".repeat(33)),
+            serde_json::json!(123),
+        ] {
+            let err = apply_settings_patch(
+                &parsed,
+                &serde_json::json!({ "ignoredUpdateVersion": bad }),
+            )
+            .unwrap_err();
+            assert!(err.contains("版本号"), "unexpected error: {err}");
+        }
+        let err = apply_settings_patch(
+            &parsed,
+            &serde_json::json!({ "autoCheckUpdates": "yes" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("自动检查更新"));
+
+        // Snake-case aliases are accepted as well.
+        let snake = apply_settings_patch(
+            &parsed,
+            &serde_json::json!({
+                "auto_check_updates": false,
+                "ignored_update_version": "v0.9.2"
+            }),
+        )
+        .unwrap();
+        assert!(!snake.auto_check_updates);
+        assert_eq!(snake.ignored_update_version.as_deref(), Some("v0.9.2"));
     }
 
 }

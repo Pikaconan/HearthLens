@@ -33,6 +33,7 @@ mod replay;
 pub mod secret_engine;
 pub mod storage;
 pub mod stream_overlay;
+pub mod updater;
 mod win_icon;
 
 use crate::background::spawn_background_tasks;
@@ -632,6 +633,7 @@ pub fn run() {
             commands::recordings::delete_recording,
             commands::recordings::open_recording_folder,
             commands::recordings::open_recordings_root,
+            updater::check_app_update,
             commands::diagnostics::write_frontend_log,
             commands::diagnostics::get_app_log_path,
             commands::diagnostics::open_logs_folder,

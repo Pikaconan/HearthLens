@@ -3549,6 +3549,8 @@ mod tests {
         let w_active = active_workers.clone();
         let w_stop = observed_stop.clone();
         let w_err = observed_send_err.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let mut mgr = RecorderManager::default();
 
         let res = mgr.start_with_runner(
@@ -3558,7 +3560,8 @@ mod tests {
             move |path, stop_flag, _fps, init_tx| {
                 w_active.fetch_add(1, Ordering::SeqCst);
                 let _ = std::fs::write(&path, b"partial");
-                std::thread::sleep(Duration::from_millis(140));
+                let _ = started_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
                 w_stop.store(stop_flag.load(Ordering::SeqCst), Ordering::SeqCst);
                 if init_tx
                     .send(Ok(RecorderInitInfo {
@@ -3603,12 +3606,18 @@ mod tests {
         );
         assert!(second.is_err());
 
+        // Ensure worker wrote its partial file, then release it from the latch
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker must signal started");
+        release_tx.send(()).expect("worker must still be waiting");
+
         // Wait for reaper to finish
-        for _ in 0..40 {
+        for _ in 0..300 {
             if !mgr.is_reaping() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!mgr.is_busy());
         assert_eq!(active_workers.load(Ordering::SeqCst), 0);

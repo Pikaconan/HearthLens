@@ -485,8 +485,6 @@ export interface RecordingListItem {
 }
 
 export interface MatchRecord {
-  hasReview?: boolean;
-  hasTimeline?: boolean;
   id: string;
   deckId?: string | null;
   deckName?: string | null;
@@ -627,7 +625,6 @@ export interface OverlayLayout {
   discoverPool?: PanelPosition;
   mulliganGuide?: PanelPosition;
   hearthpilotPanel?: PanelPosition;
-  aiAdvisorPanel?: PanelPosition;
   liveCard?: PanelPosition;
   referenceWidth?: number | null;
   referenceHeight?: number | null;
@@ -752,15 +749,7 @@ export interface AppSettings {
   hearthpilotEnabled?: boolean;
   hearthpilotRoot?: string;
   hearthpilotPythonPath?: string;
-  hearthpilotDevice?: "auto" | "cuda" | "cpu" | string;
-  aiAdvisorEnabled?: boolean;
-  aiAdvisorBaseUrl?: string;
-  aiAdvisorHasApiKey?: boolean;
-  aiAdvisorApiKey?: string;
-  aiAdvisorLiveModel?: string;
-  aiAdvisorReviewModel?: string;
-  aiAdvisorExtraPrompt?: string;
-  aiAdvisorIncludeMeta?: boolean;
+  hearthpilotDevice?: "auto" | "cuda" | "mps" | "cpu" | string;
   streamOverlayEnabled?: boolean;
   streamOverlay?: StreamOverlayConfig;
   layout: OverlayLayout;
@@ -782,50 +771,6 @@ export interface PlatformCapabilities {
   supportsBnetAccountSwitch: boolean;
   macosAccessibilityGranted: boolean;
   macosScreenRecordingGranted: boolean;
-}
-
-export interface AiAdvisorConnectionResult {
-  ok: boolean;
-  latencyMs: number;
-  model?: string | null;
-  message: string;
-}
-
-export interface AiAdvisorLiveResponse {
-  ok: boolean;
-  cancelled?: boolean;
-  content?: string;
-  model?: string | null;
-  latencyMs?: number;
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  turn?: number;
-  phase?: string;
-  error?: string | null;
-}
-
-export interface MatchAiReview {
-  matchId: string;
-  model: string;
-  reviewMarkdown: string;
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  createdAt: number;
-  cached?: boolean;
-}
-
-export interface ReviewableMatchItem {
-  matchId: string;
-  result: "WIN" | "LOSS" | "TIE" | string;
-  playerClass: string;
-  opponentClass: string;
-  gameFormat: string;
-  turns: number;
-  playedAt: number;
-  deckName?: string | null;
-  wentFirst?: boolean;
-  hasTimeline?: boolean;
-  hasReview?: boolean;
 }
 
 export interface MetaActionToast {
@@ -1166,7 +1111,39 @@ export function rarityAccent(rarity: string): string {
   }
 }
 
+function tauriArtOrigin(): string | null {
+  if (
+    typeof window === "undefined" ||
+    !("__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>))
+  ) {
+    return null;
+  }
+  const win = window as unknown as {
+    navigator?: {
+      platform?: string;
+      userAgent?: string;
+      userAgentData?: { platform?: string };
+    };
+  };
+  const nav =
+    win.navigator ??
+    (typeof navigator !== "undefined"
+      ? (navigator as unknown as {
+          platform?: string;
+          userAgent?: string;
+          userAgentData?: { platform?: string };
+        })
+      : undefined);
+  const platformText =
+    nav?.userAgentData?.platform || nav?.platform || nav?.userAgent || "";
+  return /win/i.test(platformText)
+    ? "http://hsart.localhost"
+    : "hsart://localhost";
+}
+
 export function cardTileUrl(cardId: string): string {
+  const origin = tauriArtOrigin();
+  if (origin) return `${origin}/tile/${cardId}.jpg`;
   return `https://art.hearthstonejson.com/v1/tiles/${cardId}.jpg`;
 }
 
@@ -1175,6 +1152,8 @@ export function cardRenderUrl(
   locale = "zhCN",
   size: "256x" | "512x" = "256x"
 ): string {
+  const origin = tauriArtOrigin();
+  if (origin) return `${origin}/render/${locale}/${size}/${cardId}.png`;
   return `https://art.hearthstonejson.com/v1/render/latest/${locale}/${size}/${cardId}.png`;
 }
 
@@ -1193,6 +1172,7 @@ export interface HearthPilotEnvCheck {
   resolvedDotnet?: string | null;
   resolvedCheckpoint?: string | null;
   cudaAvailable: boolean;
+  mpsAvailable?: boolean;
   items: HearthPilotEnvCheckItem[];
 }
 

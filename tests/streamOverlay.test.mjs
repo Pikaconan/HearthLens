@@ -1511,22 +1511,23 @@ test("detail clear media failure shows error, keeps retry button and retries suc
   });
 });
 
-test("plugins page exposes the new native live overlay card in the 3-card grid", () => {
+test("plugins page exposes the new native live overlay card in the 2-card grid", () => {
   const src = readFileSync("src/components/PluginsPage.tsx", "utf8");
   const start = src.indexOf("{/* Peer plugin selector cards */}");
   const end = src.indexOf("{/* Selected plugin detail panel */}");
   assert.ok(start >= 0 && end > start);
   const cards = src.slice(start, end);
-  assert.match(cards, /grid grid-cols-1 gap-4 md:grid-cols-3/);
-  assert.match(cards, /AI 军师与战后复盘/);
+  assert.match(cards, /grid grid-cols-1 gap-4 md:grid-cols-2/);
+  assert.equal(cards.includes("AI 军师与战后复盘"), false);
+  assert.equal(cards.includes("BrainCircuit"), false);
   assert.match(cards, /HearthPilot/);
   assert.match(cards, />\s*直播浮窗\s*</);
   assert.match(cards, /Native Overlay · Zero Port/);
   assert.match(cards, /\["原生浮窗", "零端口开销", "段位·战绩·镜头"\]/);
   assert.equal(cards.includes("直播间 UI（OBS 套件）"), false);
   assert.equal(cards.includes(["OBS", "Browser", "Source"].join(" ")), false);
-  assert.equal((cards.match(/>\s*当前\s*</g) ?? []).length, 3);
-  assert.equal((cards.match(/rounded-full border border-\[var\(--border\)\] bg-\[var\(--bg-subtle\)\] px-2 py-0\.5 text-\[10px\] font-medium text-\[var\(--text-secondary\)\]"/g) ?? []).length, 3);
+  assert.equal((cards.match(/>\s*当前\s*</g) ?? []).length, 2);
+  assert.equal((cards.match(/rounded-full border border-\[var\(--border\)\] bg-\[var\(--bg-subtle\)\] px-2 py-0\.5 text-\[10px\] font-medium text-\[var\(--text-secondary\)\]"/g) ?? []).length, 2);
   assert.equal(cards.includes("ring-2"), false);
   assert.equal(cards.includes("inset-y-0 left-0"), false);
   assert.equal(cards.includes("bg-[var(--accent)] text-white"), false);
@@ -1534,7 +1535,9 @@ test("plugins page exposes the new native live overlay card in the 3-card grid",
   assert.match(src, /events\.onStreamOverlayState/);
   assert.match(src, /resolveStreamOverlayBadge\(streamState, streamEnabled\)/);
   assert.match(src, /onStateChange=\{setStreamState\}/);
-  assert.match(src, /const enabledCount = \[aiEnabled, hpEnabled, streamEnabled\]\.filter\(Boolean\)\.length;/);
+  assert.match(src, /const enabledCount = \[hpEnabled, streamEnabled\]\.filter\(Boolean\)\.length;/);
+  assert.match(src, /setSelected\(PLUGIN_TAB_HP\);\s*\}\s*\}, \[settings, selected, hpEnabled, streamEnabled\]\);/);
+  assert.equal(src.includes("PLUGIN_TAB_AI"), false);
   assert.equal(src.includes("getStreamOverlay" + "Status"), false);
   assert.equal(src.includes("StreamOverlay" + "Status"), false);
 });

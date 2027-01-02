@@ -454,38 +454,19 @@ pub struct CardArtSource {
 
 impl CardArtSource {
     pub async fn ensure_card_art(&self, card_id: &str, kind: &str) -> Result<String, String> {
-        let sub_dir = self.cache_dir.join("art").join(kind);
-        let _ = fs::create_dir_all(&sub_dir);
-        let ext = if kind == "tile" { "jpg" } else { "png" };
-        let file_path = sub_dir.join(format!("{}.{}", card_id, ext));
-        if file_path.exists() {
-            return Ok(file_path.to_string_lossy().to_string());
+        let route = match kind {
+            "tile" => crate::card_art::ArtRoute::tile(card_id),
+            "render" => crate::card_art::ArtRoute::render(card_id, &self.locale, "256x"),
+            _ => return Err("不支持的卡图类型".to_string()),
         }
-
-        let url = if kind == "tile" {
-            format!("https://art.hearthstonejson.com/v1/tiles/{}.jpg", card_id)
-        } else {
-            format!(
-                "https://art.hearthstonejson.com/v1/render/latest/{}/256x/{}.png",
-                self.locale, card_id
-            )
-        };
-
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let resp = client
-            .get(&url)
-            .send()
+        .map_err(|_| "无效的卡图参数".to_string())?;
+        let path = crate::card_art::ensure_art_file(&self.cache_dir, &route)
             .await
-            .map_err(|e| format!("Art download failed: {}", e))?;
-        if !resp.status().is_success() {
-            return Err(format!("Art HTTP {}", resp.status()));
-        }
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        fs::write(&file_path, &bytes).map_err(|e| e.to_string())?;
-        Ok(file_path.to_string_lossy().to_string())
+            .map_err(|err| match err {
+                crate::card_art::ArtError::NotFound => "Art HTTP 404".to_string(),
+                crate::card_art::ArtError::BadGateway => "Art download failed".to_string(),
+            })?;
+        Ok(path.to_string_lossy().to_string())
     }
 }
 #[tokio::test]

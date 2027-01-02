@@ -140,9 +140,9 @@ test("match stats top toolbar combines sub-tabs and mode filters in one balanced
   assert.match(secondary, /recorderStatus\?\.recording/);
   assert.match(secondary, /subTab === "matches" && storageSummary/);
   assert.match(secondary, /subTab === "matches" && \(/);
-  // Preserve existing features: copy report, AI review modal, recording filter.
+  // Preserve existing features: copy report and recording filter; AI review is removed.
   assert.match(src, /handleCopyDailyReport/);
-  assert.match(src, /AiReviewModal/);
+  assert.doesNotMatch(src, /AiReviewModal|aiAdvisor|reviewableMatches/);
   assert.match(src, /filteredRecordings/);
 });
 

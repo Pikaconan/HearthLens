@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub mod ai_context;
 mod board;
 mod decks;
 mod rewind;
@@ -325,7 +324,6 @@ pub struct GameState {
     entities: HashMap<i32, Entity>,
     current_entity_id: Option<i32>,
     block_stack: Vec<BlockFrame>,
-    pub(crate) timeline: crate::ai_advisor::TimelineCollector,
     before_play: Option<Box<rewind::BeforePlay>>,
     reset_dump: Option<rewind::ResetDump>,
     drawn_from_base_entities: HashSet<i32>,
@@ -382,8 +380,6 @@ pub struct GameState {
     turn_changed_awaiting_player: bool,
     player_changed_awaiting_turn: bool,
     pub match_recorded: bool,
-    /// Monotonic sequence incremented only for genuine new games (never reconnects).
-    pub match_sequence: u64,
     pub secret_engine: SecretEngine,
 }
 
@@ -424,7 +420,6 @@ impl Default for GameState {
             entities: HashMap::new(),
             current_entity_id: None,
             block_stack: Vec::new(),
-            timeline: Default::default(),
             before_play: None,
             reset_dump: None,
             drawn_from_base_entities: HashSet::new(),
@@ -472,7 +467,6 @@ impl Default for GameState {
             turn_changed_awaiting_player: false,
             player_changed_awaiting_turn: false,
             match_recorded: false,
-            match_sequence: 0,
             secret_engine: SecretEngine::default(),
         }
     }
@@ -527,18 +521,6 @@ impl GameState {
         }
         self.player_classes.insert(player_id, class.to_uppercase());
         self.player_class_locked.insert(player_id, true);
-    }
-
-    pub(crate) fn clear_timeline(&mut self) {
-        self.timeline = Default::default();
-        if let Some(before) = self.before_play.as_mut() {
-            before.timeline = Default::default();
-        }
-    }
-    pub(crate) fn collect_ai_plays(&mut self, db: &CardDb) {
-        self.timeline.sync_match(self.match_sequence);
-        let played = self.ai_compact_played(db);
-        self.timeline.observe_plays(played);
     }
 
     pub fn set_log_session_id(&mut self, session_id: Option<String>) {
@@ -715,10 +697,6 @@ impl GameState {
         // neither recorded a result NOR returned to a non-gameplay lobby scene (HUB/TOURNAMENT/etc.).
         let is_reconnect =
             !self.match_recorded && !self.left_match_for_lobby && self.started_at.is_some();
-        if !is_reconnect {
-            self.clear_timeline();
-            self.match_sequence = self.match_sequence.wrapping_add(1);
-        }
         self.left_match_for_lobby = false;
         let prev_started_at = if is_reconnect { self.started_at } else { None };
         let prev_started_log = if is_reconnect {
@@ -5247,7 +5225,6 @@ mod tests {
             let line = format!("D 12:00:00.000 GameState.DebugPrintPower() - {payload}");
             let event = parse_power_line(&line).unwrap_or_else(|| panic!("unparsed {payload}"));
             assert!(gs.apply_event(event, db, &[]).is_none());
-            gs.collect_ai_plays(db);
         }
     }
 
@@ -5286,7 +5263,7 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_rebuild_keeps_played_entity_baseline() {
+    fn reconnect_rebuild_keeps_opponent_played_snapshot_baseline() {
         let db = CardDb::new(PathBuf::new(), "zhCN");
         let mut gs = GameState::default();
         let play = |gs: &mut GameState, id: i32| {
@@ -5302,17 +5279,14 @@ mod tests {
                 "BLOCK_END",
             ]);
         };
-        let plays = |gs: &GameState| {
-            let rec = gs.build_match_record("WIN".into(), "reconnect".into());
-            let doc = gs
-                .timeline
-                .clone()
-                .finish(gs.ai_compact_snapshot(&db), &rec);
-            doc.rounds
-                .into_iter()
-                .flat_map(|round| round.plays_since_previous)
-                .filter(|line| line.starts_with("对手打出："))
-                .count()
+        let assert_overlay = |gs: &GameState, count: u32| {
+            let rows = gs.snapshot(&db).opponent_played;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].card_id, "CORE_EDR_004_2026");
+            assert_eq!(
+                (rows[0].count, rows[0].remaining),
+                (count, count as i32)
+            );
         };
 
         replay_events(
@@ -5326,14 +5300,6 @@ mod tests {
             ],
         );
         play(&mut gs, 60);
-        assert_eq!(plays(&gs), 1);
-        let history = gs.ai_compact_played(&db).opponent_played;
-        let assert_overlay = |gs: &GameState, count: u32| {
-            let rows = gs.snapshot(&db).opponent_played;
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].card_id, "CORE_EDR_004_2026");
-            assert_eq!((rows[0].count, rows[0].remaining), (count, count as i32));
-        };
         assert_overlay(&gs, 1);
         replay_events(
             &mut gs,
@@ -5348,7 +5314,6 @@ mod tests {
                 "tag=ZONE value=PLAY",
             ],
         );
-        assert_eq!(plays(&gs), 1);
         assert_overlay(&gs, 1);
         // A second reconnect with a hidden entity must keep the same baseline.
         replay_events(
@@ -5362,10 +5327,8 @@ mod tests {
                 "tag=CONTROLLER value=2",
             ],
         );
-        assert_eq!(gs.ai_compact_played(&db).opponent_played, history);
         assert_overlay(&gs, 1);
         play(&mut gs, 61);
-        assert_eq!(plays(&gs), 2);
         assert_overlay(&gs, 2);
         replay_events(
             &mut gs,
@@ -5375,7 +5338,6 @@ mod tests {
                 "tag=ZONE value=PLAY",
             ],
         );
-        assert_eq!(plays(&gs), 2);
         assert_overlay(&gs, 2);
     }
 
@@ -5506,7 +5468,6 @@ mod tests {
         assert_eq!(hand.origin_kind, "DRAW");
         assert!(hand.revealed_card_id.is_none());
         assert!(snap.player_played.is_empty() && snap.opponent_played.is_empty());
-        assert!(gs.ai_compact_played(&db).opponent_played.is_empty());
         assert!(!gs.entities.contains_key(&160));
         replay_events(
             &mut gs,
@@ -5521,16 +5482,6 @@ mod tests {
         );
         let snap = gs.snapshot(&db);
         assert_eq!(snap.opponent_played[0].count, 1);
-        let rec = gs.build_match_record("WIN".into(), "rewind".into());
-        let final_snap = gs.ai_compact_snapshot(&db);
-        let doc = gs.timeline.finish(final_snap, &rec);
-        assert_eq!(
-            doc.rounds
-                .iter()
-                .map(|r| r.plays_since_previous.len())
-                .sum::<usize>(),
-            1
-        );
         assert!(snap.opponent_hand.is_empty());
     }
 
@@ -10535,21 +10486,6 @@ mod tests {
     }
 
 
-    #[test]
-    fn match_sequence_increments_only_for_genuine_new_games() {
-        let mut gs = GameState::default();
-        assert_eq!(gs.match_sequence, 0);
-        gs.reset_for_new_game();
-        assert_eq!(gs.match_sequence, 1);
-        // Same ongoing match without a lobby exit / recorded result = reconnect.
-        gs.reset_for_new_game();
-        assert_eq!(gs.match_sequence, 1);
-        // Returning to HUB then starting a new game increments the sequence.
-        gs.apply_scene_transition(Some("GAMEPLAY"), "HUB".to_string());
-        gs.reset_for_new_game();
-        assert_eq!(gs.match_sequence, 2);
-    }
-
     fn make_hogger_test_db(cache_dir: &str) -> CardDb {
         let mut db = CardDb::new(PathBuf::from(cache_dir), "zhCN");
         let cards = [
@@ -11641,7 +11577,6 @@ mod tests {
             let line = format!("D 12:00:00.000 GameState.DebugPrintPower() - {payload}");
             if let Some(event) = parse_power_line(&line) {
                 assert!(gs.apply_event(event, db, &[]).is_none());
-                gs.collect_ai_plays(db);
             }
         }
     }

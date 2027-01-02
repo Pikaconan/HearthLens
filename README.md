@@ -20,9 +20,12 @@
 
 ### macOS 首次使用提示
 
+- **首次打开被 Gatekeeper 拦截**：若提示「Apple 无法验证」，任选以下任一方式放行：
+  1. **终端命令（推荐）**：将 `HearthLens.app` 拖入「应用程序」后执行 `xattr -cr /Applications/HearthLens.app`；
+  2. **系统设置**：双击拦截弹窗点「完成」→ 打开 **系统设置 → 隐私与安全性** → 底部点 **「仍要打开」**。
 - **全屏「游戏模式」**：全屏对局时 macOS 会自动开启「游戏模式」并限制后台浮窗刷新率；若遇到浮窗拖动或刷新手感不够顺滑，可在屏幕顶部菜单栏点击游戏手柄图标关闭「游戏模式」，或将《炉石传说》切换为**窗口模式**，即可获得 120Hz 跟手顺滑拖动体验。
 - **可选权限**：全局鼠标滚轮穿透需要「辅助功能」权限（可选，未授权时其余核心记牌功能仍可正常使用；授权后请到「系统设置 → macOS 系统权限状态」点击「刷新状态」，全局滚轮监听会自动恢复）；「屏幕录制」权限用于稳定枚举并跟随《炉石传说》窗口（可选）。
-- **功能范围**：macOS 一期核心功能完整可用（实时记牌、起手留牌、卡牌图鉴、环境卡组、卡组对比/构筑、AI 军师与 Keychain 密钥托管、全局快捷键与透明浮窗等），暂不包含对局录屏、实时帧率监测、直播浮窗自动抓段位与战网账号切换，相关入口会在界面自动隐藏。
+- **功能范围**：macOS 一期核心功能完整可用（实时记牌、起手留牌、卡牌图鉴、环境卡组、卡组对比/构筑、全局快捷键与透明浮窗等），暂不包含对局录屏、实时帧率监测、直播浮窗自动抓段位与战网账号切换，相关入口会在界面自动隐藏。
 
 ---
 
@@ -132,12 +135,11 @@
 - **卡牌图鉴（2026 圣甲虫年标准轮换）**：独立侧边栏页面支持标准 / 狂野切换（狂野保留重印版本）与「包含衍生 / 不可收集牌」开关，右上角提供「同步最新卡牌」按钮一键刷新；提供空格多词模糊搜索、常驻职业与法力多选、可折叠多维筛选（扩展包 / 稀有度 / 类型 / 种族 / 派系 / 关键字 / 死骑符文 / 攻血范围）、高清卡图网格与列表双视图、键盘翻页、返回顶部及完整单卡详情弹窗（高清原图、风味文本、画师、关联衍生牌跳转、发现池预览与我的卡组引用直达）。
 - **战网个人双号免密切换**：仅通过安全读写战网官方 `Battle.net.config`（不存储密码、不读取内存、首次修改自动备份为 `.hearthlens.bak`（兼容保留已有 `.hsbuddy.bak` 备份）），支持个人自有账号最多保存 **2 个**（支持同邮箱国服与国际服分别保存）、自动区服同步、昵称与邮箱脱敏展示、炉石运行中安全确认与「登录新账号」自动清理战网登录态。
 
-### 8. 扩展插件（三卡中心：HearthPilot、AI 军师/战后复盘与直播浮窗）
-- **零打包、低耦合、关闭零开销**：左侧导航栏「扩展插件」页面升级为同级极简三卡中心，所有插件按需启用，HearthLens 本体不打包任何 Python / PyTorch / .NET 运行时或模型权重；关闭插件时 0 子进程、0 抓帧、0 端口、0 轮询开销。
+### 8. 扩展插件（双卡中心：HearthPilot 与直播浮窗）
+- **零打包、低耦合、关闭零开销**：左侧导航栏「扩展插件」页面升级为同级极简双卡中心，所有插件按需启用，HearthLens 本体不打包任何 Python / PyTorch / .NET 运行时或模型权重；关闭插件时 0 子进程、0 抓帧、0 端口、0 轮询开销。
 - **插件一 — HearthPilot（只读建议模式）**：内置无头桥接脚本直接调用用户本地 HearthPilot 的 `client/` 模块（零改动原仓库、不弹出原生 Tkinter 窗口、不包含自动打牌与内存读写）。提供 GitHub 引导、一键 5 项环境体检（含 CUDA 加速检测与缺失项修复命令）、高级自定义 venv/Conda Python 与设备选择、以及离线 `Power.log` 回放测试。
 - **HearthPilot 游戏内建议浮窗**：默认自动同步 HearthLens 当前追踪卡组（同时保留 HearthPilot 预设 Profile 切换），以 HearthLens 原生可拖拽透明浮窗完整呈现对手卡组推断、预估胜率（含局面直评）、斩杀提醒、换牌/发现抉择与回合打法推荐（含 Top 3 候选与胜率差）。开启后随《炉石传说》进程自动预热与回收，非标准模式（狂野等）自动静默暂停并隐藏。
-- **插件二 — AI 军师与战后复盘助手（BYOK 通用大模型）**：支持 DeepSeek / OpenAI / Gemini / 本地 Ollama 快捷预设与自定义 OpenAI 兼容端点（自带 API Key，本地 Ollama 可留空）。局内提供独立透明浮窗，按需一键询问当前打法或起手留牌，**零自动请求、零自动烧 Token**；战后可一键生成结构化复盘报告并本地缓存，保留最近 50 局脱敏时间轴（SQLite schema v1 → v2 自动迁移）。全程 100% 纯官方日志只读，出站前剥离战网昵称、自定义卡组名、邮箱与本地路径，API Key 全链路脱敏。
-- **插件三 — 直播浮窗（原生零端口 · 段位 / 战绩 / 镜头与虚拟形象）**：面向炉石直播与录屏场景的原生左下角游戏内浮窗（默认宽 `356px`、左下贴底自动锚定、实心不透明底板彻底遮挡底层战网昵称与好友按钮，支持切换毛玻璃与自定义宽度/拖拽/命名方案持久化）。集成段位低频 GDI 自动抓帧（支持负 `X` 偏移居中与退对局定格防穿帮）或手动数字、本场/今日/当前卡组自动战绩与连胜、可选极简标语，以及 4 模式底部媒体源（关闭 / 物理与虚拟摄像头 / 本地 MP4·WebM 循环视频 / PNG·GIF·WebP 虚拟形象），严格按需仅对本应用源放行摄像头权限并在隐藏/关闭时立刻释放硬件。
+- **插件二 — 直播浮窗（原生零端口 · 段位 / 战绩 / 镜头与虚拟形象）**：面向炉石直播与录屏场景的原生左下角游戏内浮窗（默认宽 `356px`、左下贴底自动锚定、实心不透明底板彻底遮挡底层战网昵称与好友按钮，支持切换毛玻璃与自定义宽度/拖拽/命名方案持久化）。集成段位低频 GDI 自动抓帧（支持负 `X` 偏移居中与退对局定格防穿帮）或手动数字、本场/今日/当前卡组自动战绩与连胜、可选极简标语，以及 4 模式底部媒体源（关闭 / 物理与虚拟摄像头 / 本地 MP4·WebM 循环视频 / PNG·GIF·WebP 虚拟形象），严格按需仅对本应用源放行摄像头权限并在隐藏/关闭时立刻释放硬件。
 
 ### 9. 极简外观、单实例、关于炉镜与日志诊断
 - **全局浅色 / 深色 / 随系统主题**：主窗口与 Windows 原生标题栏联动换肤，透明浮窗支持独立浅色/深色/跟随主界面设置。
@@ -152,7 +154,7 @@
 - **桌面框架**：Tauri v2（Rust）
 - **前端界面**：React 19 + TypeScript + Tailwind CSS v4 + Vite 6 + Lucide Icons
 - **数据存储**：SQLite（`rusqlite` 本地离线存储）
-- **录屏与系统集成**：Windows Win32 API、Windows Graphics Capture（WGC）、WASAPI、Media Foundation；macOS AppKit / 非激活 `NSPanel`、CoreGraphics / Quartz、NSWorkspace 前台进程检测、Carbon 全局快捷键与 Security Keychain
+- **录屏与系统集成**：Windows Win32 API、Windows Graphics Capture（WGC）、WASAPI、Media Foundation；macOS AppKit / 非激活 `NSPanel`、CoreGraphics / Quartz、NSWorkspace 前台进程检测与 Carbon 全局快捷键
 
 ---
 
@@ -162,11 +164,11 @@
 hearthlens/
 ├── src/                        # 前端 React + TypeScript
 │   ├── App.tsx                 # 主窗口布局、主题切换、侧边栏与首次启动引导
-│   ├── components/             # 卡组库（DeckLibrary）、卡组对比（DeckCompareView / DeckDiffContent）、构筑套牌（DeckBuilderView）、卡牌图鉴、环境卡组、战绩统计、战网账号、扩展插件、AI 复盘弹窗、计数器开关弹窗、回放播放器、系统设置、关于炉镜；共享 AppleSelect 与 CardPreviewPopover（Portal 真实尺寸防抖悬停卡图）
-│   ├── overlay/                # 浮窗入口、牌库与对手面板、计时和场攻、留牌建议、HearthPilot / AI 军师 / 直播浮窗（LiveCardPanel）、悬停预览
-│   ├── lib/                    # Tauri 命令/事件封装（tauri.ts）、卡组对比 Diff 引擎（deckDiff.ts）、构筑规则与奇闻/备牌/重印归并引擎（deckBuilder.ts）、共享悬停坐标/钳制（cardPopover.ts）、AI 军师预设、计数器过滤、留牌文案与段位工具、主题工具、全局快捷键解析与录制（hotkey.ts）、浮窗自适应布局映射/Clamp（overlayLayout.ts）
+│   ├── components/             # 卡组库（DeckLibrary）、卡组对比（DeckCompareView / DeckDiffContent）、构筑套牌（DeckBuilderView）、卡牌图鉴、环境卡组、战绩统计、战网账号、扩展插件、计数器开关弹窗、回放播放器、系统设置、关于炉镜；共享 AppleSelect 与 CardPreviewPopover（Portal 真实尺寸防抖悬停卡图）
+│   ├── overlay/                # 浮窗入口、牌库与对手面板、计时和场攻、留牌建议、HearthPilot / 直播浮窗（LiveCardPanel）、悬停预览
+│   ├── lib/                    # Tauri 命令/事件封装（tauri.ts）、卡组对比 Diff 引擎（deckDiff.ts）、构筑规则与奇闻/备牌/重印归并引擎（deckBuilder.ts）、共享悬停坐标/钳制（cardPopover.ts）、计数器过滤、留牌文案与段位工具、主题工具、全局快捷键解析与录制（hotkey.ts）、浮窗自适应布局映射/Clamp（overlayLayout.ts）
 │   └── types/                  # TypeScript 数据类型定义（含 Deck / ResolvedDeckDetail / DeckBuilderMeta / FabledPackage 等）
-├── tests/                      # 前端 Node 单测与回归测试（含 AI 军师、计数器开关、界面布局等）
+├── tests/                      # 前端 Node 单测与回归测试（含计数器开关、界面布局等）
 ├── assets/screenshots/         # README 精选界面预览截图（桌面主界面亮/暗主题与游戏内实机）
 ├── src-tauri/                  # 后端 Rust（含 tauri.macos.conf.json / Info.plist 独立 macOS 打包配置，Windows 保持 bundle.active=false）
 │   ├── src/
@@ -174,7 +176,6 @@ hearthlens/
 │   │   ├── commands/           # 按功能划分的 Tauri 命令
 │   │   ├── background/         # 卡库加载、对局轮询与录屏调度、浮窗跟随、剪贴板监听
 │   │   ├── card_browser.rs     # 卡牌图鉴内存查询、多维筛选与单卡详情组装
-│   │   ├── ai_advisor.rs       # AI 军师与战后复盘（BYOK 通用大模型、出站脱敏、复盘缓存）
 │   │   ├── hearthpilot.rs      # HearthPilot 外部插件进程管理、环境体检与 Job Object 回收
 │   │   ├── stream_overlay.rs   # 原生直播浮窗状态管理、三口径战绩、低频 GDI 段位抓帧定格与受管媒体缓存
 │   │   ├── win_icon.rs         # Windows 主窗口原生 DPI 32bpp 图标加载（LoadImageW PE 32512）
@@ -189,17 +190,17 @@ hearthlens/
 │   │   ├── data_migration.rs   # 旧版 HSBuddy 数据目录首次启动安全平滑迁移（仅拷贝、WAL 校验）
 │   │   ├── parser.rs           # Power.log 事件解析器
 │   │   ├── game_state.rs       # 对局事件、职业锁定、区域迁移和断线重连
-│   │   ├── game_state/         # 回溯处理、牌库与场攻计算、浮窗快照、AI 上下文时间轴
+│   │   ├── game_state/         # 回溯处理、牌库与场攻计算、浮窗快照
 │   │   ├── overlay_profiles.rs # 命名浮窗方案与布局切换（含可选 overlay_auto_scale 兼容）
 │   │   ├── counters/           # 41 项机制计数器权威目录与分类引擎（catalog 及各类实现）
 │   │   ├── secret_engine.rs    # 奥秘候选与动作排除引擎
 │   │   ├── discover_pool.rs    # 发现池规则与候选推理（已校验清理误条目，修复雷纳索尔王子误判）
 │   │   ├── hotkey.rs           # 全局快捷键平台模块（Win32 RegisterHotKey 独立消息泵；macOS Carbon RegisterEventHotKey + 主线程调度 + Option 别名；热更新/冲突回滚/中文错误）
 │   │   ├── platform.rs         # 双端平台能力与权限诊断（macOS 辅助功能/屏幕录制检测、隐私设置白名单、滚轮监听幂等恢复）
-│   │   ├── secret.rs           # AI 军师 API Key 安全存储（Windows DPAPI / macOS 登录钥匙串不透明引用与事务回收）
 │   │   ├── related_cards.rs    # 衍生牌与备牌关联解析
 │   │   ├── deck_code.rs        # 炉石卡组代码编解码（含备牌）与复制卡组代码防剪贴板自触发记录
 │   │   ├── card_db.rs          # HearthstoneJSON 卡牌库缓存与中英词典
+│   │   ├── card_art.rs         # hsart:// 卡图异步协议、本地缓存、共享客户端/限流/singleflight 与原子落盘
 │   │   ├── log_watcher.rs      # Power/Decks/LoadingScreen 日志实时追踪
 │   │   ├── log_config.rs       # 炉石 log.config 一键检测与安全配置
 │   │   ├── recorder.rs         # WGC + DXGI GPU 零拷贝录屏（H.264/HEVC）、音频捕获与 FPS 监测
@@ -208,7 +209,7 @@ hearthlens/
 │   │   ├── meta_browser.rs     # 环境卡组云端 HTTP 拉取、逻辑日缓存、本地解码与留牌查询
 │   │   ├── bnet_account.rs     # 战网账号切换（配置原子读写、区服同步与进程管理）
 │   │   ├── storage.rs          # SQLite 卡组/战绩/录像/留牌/账号/设置持久化
-│   │   └── storage/            # SQLite schema（含 v2 时间轴与复盘表）与版本迁移
+│   │   └── storage/            # SQLite schema（含 v2 历史时间轴/复盘表兼容迁移）与版本迁移
 │   └── assets/                 # HearthPilot 无头桥接脚本
 ├── index.html                  # 主窗口 HTML 入口
 ├── overlay.html                # 透明游戏浮窗 HTML 入口
@@ -311,7 +312,6 @@ HearthLens（Windows 绿色单文件版 `hearthlens.exe` 与 macOS `HearthLens.a
 | `%AppData%\Battle.net\` | 仅使用「战网账号切换」时修改 | 更新战网 `Battle.net.config` 的登录列表与区服字段（首次修改前自动备份原文件为 `Battle.net.config.hearthlens.bak`） |
 | `~/Library/Application Support/com.hearthlens.tracker/`（macOS） | 启动即生成 | macOS 应用数据根目录：SQLite 数据库（`hearthlens.db`）、运行日志（`logs/hearthlens.log`）、卡牌与环境卡组缓存（`cache/`）、插件桥接脚本（`plugins/`） |
 | `~/Library/Preferences/Blizzard/Hearthstone/log.config`（macOS） | 仅点击「一键配置炉石日志」时写入 | 合并写入炉石官方 `log.config`（首次修改前自动备份原文件为 `log.config.hearthlens.bak`） |
-| macOS 登录钥匙串（服务名 `com.hearthlens.tracker.ai-advisor`） | 仅保存 AI 军师 API Key 时创建/更新 | 加密托管 API Key；SQLite 仅存 `keychain:v1:<不透明引用>`，不落明文或可逆密文 |
 | `~/Library/Application Support/com.hsbuddy.tracker/`（macOS 旧版，仅读取） | 首次启动平滑迁移时只读拷贝 | 旧版 HSBuddy 数据平滑迁移来源，只读不改动不删除 |
 
 ### 从旧版 HSBuddy 平滑迁移
@@ -336,8 +336,7 @@ HearthLens（Windows 绿色单文件版 `hearthlens.exe` 与 macOS `HearthLens.a
 
 1. **删除程序本体**：将 `HearthLens.app` 拖入废纸篓（或从「应用程序 / 下载」中删除 `.app` 与 `.dmg`）。
 2. **清理软件自身数据与缓存**：删除 `~/Library/Application Support/com.hearthlens.tracker/`（如仍保留旧版数据，可一并删除 `~/Library/Application Support/com.hsbuddy.tracker/`）。
-3. **（可选）清理钥匙串条目**：在「钥匙串访问」中搜索并删除服务名 `com.hearthlens.tracker.ai-advisor` 的条目（仅当曾保存过 AI 军师 API Key）。
-4. **（可选）还原炉石配置**：如需恢复 `~/Library/Preferences/Blizzard/Hearthstone/log.config`，可将同目录下的 `log.config.hearthlens.bak` 重命名还原。
+3. **（可选）还原炉石配置**：如需恢复 `~/Library/Preferences/Blizzard/Hearthstone/log.config`，可将同目录下的 `log.config.hearthlens.bak` 重命名还原。
 
 ---
 

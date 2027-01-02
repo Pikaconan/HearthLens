@@ -25,7 +25,6 @@ export const OVERLAY_PANEL_KEYS: OverlayPanelKey[] = [
   "discoverPool",
   "mulliganGuide",
   "hearthpilotPanel",
-  "aiAdvisorPanel",
   "liveCard",
 ];
 
@@ -49,7 +48,6 @@ export const OVERLAY_PANEL_SIZES: Record<OverlayPanelKey, OverlayPanelSize> = {
   discoverPool: { width: 288, height: 300 },
   mulliganGuide: { width: 264, height: 360 },
   hearthpilotPanel: { width: 360, height: 420 },
-  aiAdvisorPanel: { width: 360, height: 420 },
   liveCard: { width: 380, height: 260 },
 };
 
@@ -68,7 +66,6 @@ export const DEFAULT_OVERLAY_PANEL_POSITIONS: OverlayPanelLayout = {
   discoverPool: { x: 268, y: 281 },
   mulliganGuide: { x: 828, y: 173 },
   hearthpilotPanel: { x: 268, y: 238 },
-  aiAdvisorPanel: { x: 1292, y: 180 },
   liveCard: { x: 8, y: -1 },
 };
 
@@ -435,11 +432,6 @@ export function buildDefaultOverlayLayout(
   positions.hearthpilotPanel = {
     x: positions.secretPanel.x,
     y: (238 / OVERLAY_REFERENCE_HEIGHT) * vh,
-  };
-  const ai = visual("aiAdvisorPanel");
-  positions.aiAdvisorPanel = {
-    x: Math.max(margin, attackX - ai.w - 12),
-    y: (180 / OVERLAY_REFERENCE_HEIGHT) * vh,
   };
   positions.liveCard = { x: 8, y: -1 };
 

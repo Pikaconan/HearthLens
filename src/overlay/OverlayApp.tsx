@@ -1,7 +1,6 @@
 import { openingHand } from "../lib/openingHand";
 import { subscribeGame } from "../lib/gameSubscription";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { appLocalDataDir } from "@tauri-apps/api/path";
 import { Lock, RotateCcw } from "lucide-react";
 import { api, events } from "../lib/tauri";
@@ -56,7 +55,6 @@ import { PlayerPanel } from "./PlayerPanel";
 import { OpponentPanel } from "./OpponentPanel";
 import { BoardPanels } from "./BoardPanels";
 import { HearthPilotPanel } from "./HearthPilotPanel";
-import { AiAdvisorPanel } from "./AiAdvisorPanel";
 import { HoverPreview } from "./HoverPreview";
 import { LiveCardPanel } from "./LiveCardPanel";
 
@@ -80,7 +78,6 @@ export const OverlayApp: React.FC = () => {
   const [overlayWindowVisible, setOverlayWindowVisible] = useState(false);
   const [managedMediaDir, setManagedMediaDir] = useState("");
   const [hovered, setHovered] = useState<HoverItem | null>(null);
-  const [cachedRenderSrc, setCachedRenderSrc] = useState<Record<string, string>>({});
   const [relatedCards, setRelatedCards] = useState<CardInfo[]>([]);
   const [hoveredDiscover, setHoveredDiscover] = useState<{
     targetKey: string;
@@ -91,7 +88,6 @@ export const OverlayApp: React.FC = () => {
     item: HoverItem;
     pool: DiscoverPoolPreview;
   } | null>(null);
-  const [pinnedHoveredCandidate, setPinnedHoveredCandidate] = useState<CardInfo | null>(null);
   const [activeDeckStats, setActiveDeckStats] = useState<DeckStatSummary | null>(null);
   const [activeDeckFormat, setActiveDeckFormat] = useState<number | null>(null);
   const [mulliganLookup, setMulliganLookup] = useState<MulliganLookupResult | null>(null);
@@ -280,41 +276,6 @@ export const OverlayApp: React.FC = () => {
     []
   );
 
-  const activePreviewCardId = useMemo(() => {
-    if (pinnedPreview) {
-      if (pinnedHoveredCandidate) return pinnedHoveredCandidate.cardId;
-      if (pinnedPreview.item.kind === "card") return pinnedPreview.item.cardId;
-      if (pinnedPreview.item.kind === "oppHand") {
-        return pinnedPreview.item.hand.revealedCardId || pinnedPreview.item.hand.creatorCardId || null;
-      }
-      return null;
-    }
-    if (!hovered) return null;
-    if (hovered.kind === "card") return hovered.cardId;
-    if (hovered.kind === "oppHand") {
-      return hovered.hand.revealedCardId || hovered.hand.creatorCardId || null;
-    }
-    return null;
-  }, [pinnedPreview, pinnedHoveredCandidate, hovered]);
-
-  // Cache local card render art for hovered card or pinned preview / hovered candidate
-  useEffect(() => {
-    const cid = activePreviewCardId;
-    if (!cid || cid.startsWith("ENT_") || cachedRenderSrc[cid]) return;
-    let active = true;
-    api
-      .getCardArtPath(cid, "render")
-      .then((localPath) => {
-        if (active && localPath) {
-          setCachedRenderSrc((prev) => ({ ...prev, [cid]: convertFileSrc(localPath) }));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [activePreviewCardId, cachedRenderSrc]);
-
   // Fetch related / sideboard cards on hover (with in-memory cache)
   useEffect(() => {
     const showRelated = settings?.showRelatedCards ?? true;
@@ -370,14 +331,12 @@ export const OverlayApp: React.FC = () => {
   useEffect(() => {
     discoverCacheRef.current.clear();
     setPinnedPreview(null);
-    setPinnedHoveredCandidate(null);
   }, [state?.activeDeckId, state?.gameFormat, cardDbVersion]);
 
   useEffect(() => {
     if (settings?.showDiscoverPool === false) {
       setPinnedPreview(null);
-      setPinnedHoveredCandidate(null);
-    }
+      }
   }, [settings?.showDiscoverPool]);
 
   const hoveredDiscoverInfo =
@@ -599,8 +558,7 @@ export const OverlayApp: React.FC = () => {
       const action = resolvePinToggleAction(pinnedPreviewRef.current?.targetKey, matched.key);
       if (action === "unpin") {
         setPinnedPreview(null);
-        setPinnedHoveredCandidate(null);
-        return;
+            return;
       }
       const r = matched.el.getBoundingClientRect();
       const rectSnapshot = {
@@ -619,8 +577,7 @@ export const OverlayApp: React.FC = () => {
         item: { ...matched.meta, rect: rectSnapshot, targetKey: matched.key },
         pool,
       });
-      setPinnedHoveredCandidate(null);
-    };
+      };
     window.addEventListener("hearthlens-settings-error", onSaveError);
     window.addEventListener("wheel", onNativeWheel, { passive: true, capture: true });
     window.addEventListener("contextmenu", onContextMenu, { capture: true });
@@ -1070,7 +1027,6 @@ export const OverlayApp: React.FC = () => {
   const defaultDiscoverPoolPos: PanelPosition = { x: 272, y: 281 };
   const defaultMulliganGuidePos: PanelPosition = { x: 828, y: 173 };
   const defaultHearthPilotPos: PanelPosition = { x: 268, y: 238 };
-  const defaultAiAdvisorPos: PanelPosition = { x: 1540, y: 180 };
   const defaultLiveCardPos: PanelPosition = {
     x: 8,
     y: -1,
@@ -1088,7 +1044,6 @@ export const OverlayApp: React.FC = () => {
         discoverPool: settings.layout.discoverPool ?? defaultDiscoverPoolPos,
         mulliganGuide: settings.layout.mulliganGuide ?? defaultMulliganGuidePos,
         hearthpilotPanel: settings.layout.hearthpilotPanel ?? defaultHearthPilotPos,
-        aiAdvisorPanel: settings.layout.aiAdvisorPanel ?? defaultAiAdvisorPos,
         liveCard: settings.layout.liveCard ?? defaultLiveCardPos,
       }
     : {
@@ -1105,7 +1060,6 @@ export const OverlayApp: React.FC = () => {
         discoverPool: defaultDiscoverPoolPos,
         mulliganGuide: defaultMulliganGuidePos,
         hearthpilotPanel: defaultHearthPilotPos,
-        aiAdvisorPanel: defaultAiAdvisorPos,
         liveCard: defaultLiveCardPos,
         referenceWidth: 1920,
         referenceHeight: 1080,
@@ -1216,8 +1170,7 @@ export const OverlayApp: React.FC = () => {
       if (action === "unpin_preview") {
         e.preventDefault();
         setPinnedPreview(null);
-        setPinnedHoveredCandidate(null);
-      } else if (action === "lock_overlay") {
+          } else if (action === "lock_overlay") {
         handleLockNow();
       }
     };
@@ -1231,8 +1184,7 @@ export const OverlayApp: React.FC = () => {
   useEffect(() => {
     if (!showGameplayPanels || !state?.inGame) {
       setPinnedPreview(null);
-      setPinnedHoveredCandidate(null);
-    }
+      }
   }, [showGameplayPanels, state?.inGame]);
   const handleDragEnd = useCallback(() => {
     // Edit mode batches adjacent drops and flushes on Esc. Live drops save now.
@@ -1356,14 +1308,6 @@ export const OverlayApp: React.FC = () => {
         registerInteractiveTarget={registerInteractiveTarget}
         registerScrollContainer={registerScrollContainer}
       />
-      <AiAdvisorPanel
-        controls={controls}
-        state={state}
-        settings={settings}
-        visible={showGameplayPanels}
-        registerInteractiveTarget={registerInteractiveTarget}
-        registerScrollContainer={registerScrollContainer}
-      />
       {showGameplayPanels && showMulliganGuide && (
         <MulliganPanel
           controls={controls}
@@ -1387,16 +1331,13 @@ export const OverlayApp: React.FC = () => {
         <HoverPreview
           hovered={pinnedPreview.item}
           locale={settings?.locale ?? "zhCN"}
-          cachedRenderSrc={cachedRenderSrc}
           relatedCards={[]}
           hoveredDiscoverInfo={pinnedPreview.pool}
           showRelatedCards={false}
           pinned
-          hoveredCandidate={pinnedHoveredCandidate}
-          onCandidateHover={setPinnedHoveredCandidate}
+          throttleHoverOnScroll={macDrag}
           onUnpin={() => {
             setPinnedPreview(null);
-            setPinnedHoveredCandidate(null);
           }}
           registerInteractiveTarget={registerInteractiveTarget}
           registerScrollContainer={registerScrollContainer}
@@ -1406,7 +1347,6 @@ export const OverlayApp: React.FC = () => {
           <HoverPreview
             hovered={hovered}
             locale={settings?.locale ?? "zhCN"}
-            cachedRenderSrc={cachedRenderSrc}
             relatedCards={relatedCards}
             hoveredDiscoverInfo={hoveredDiscoverInfo}
             showRelatedCards={settings?.showRelatedCards ?? true}

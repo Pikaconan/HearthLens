@@ -134,10 +134,6 @@ test("frontend and backend wire platform capability commands and macOS pruning",
   const hearthpilot = readFileSync("src-tauri/src/hearthpilot.rs", "utf8");
   assert.match(hearthpilot, /item 1 of argv/);
   assert.match(hearthpilot, /\.arg\(init_arg\)/);
-  const secret = readFileSync("src-tauri/src/secret.rs", "utf8");
-  assert.match(secret, /cleanup_refs_for_transition/);
-  assert.match(secret, /cleanup_reference/);
-  assert.doesNotMatch(secret, /&kSecClass as/);
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /api\.getPlatformCapabilities\(\)/);
   assert.match(app, /onboardingStepCount/);

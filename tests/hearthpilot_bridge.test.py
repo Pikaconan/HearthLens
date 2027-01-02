@@ -123,14 +123,53 @@ class PowerLogTracker:
 """,
     "profiles.py": """
 DEFAULT_GLOBAL_CONFIG = {"deck_name": "FakeDeck"}
+
+def _profile_from_entry(name, entry, cfg):
+    if not isinstance(entry, dict):
+        entry = {}
+    return {
+        "deck_name": entry.get("deck_name") or entry.get("name") or name or cfg.get("deck_name") or "FakeDeck",
+        "deck_code": entry.get("deck_code", cfg.get("deck_code", "")),
+        "own_deck_cards": entry.get("own_deck_cards", cfg.get("own_deck_cards", [])),
+        "model": entry.get("model", cfg.get("model", "fake.pt")),
+        "backend_command": entry.get("backend_command", cfg.get("backend_command", [])),
+    }
+
 def list_profiles(cfg):
+    profiles = cfg.get("profiles")
+    if isinstance(profiles, dict):
+        return [str(k) for k in profiles.keys()]
+    if isinstance(profiles, list):
+        return [
+            str(p.get("name"))
+            for p in profiles
+            if isinstance(p, dict) and p.get("name")
+        ]
     return []
+
 def resolve_profile_config(cfg, name=None):
+    profiles = cfg.get("profiles")
+    if isinstance(profiles, dict) and profiles:
+        active = name or cfg.get("active_profile")
+        if active not in profiles:
+            active = next(iter(profiles))
+        return (active, _profile_from_entry(active, profiles.get(active), cfg))
+    if isinstance(profiles, list) and profiles:
+        entries = [p for p in profiles if isinstance(p, dict)]
+        if entries:
+            active = name or cfg.get("active_profile")
+            chosen = next(
+                (p for p in entries if p.get("name") == active),
+                entries[0],
+            )
+            label = chosen.get("name") or active or "profile"
+            return (label, _profile_from_entry(label, chosen, cfg))
     profile = {
         "deck_name": cfg.get("deck_name") or "FakeDeck",
-        "own_deck_cards": [],
-        "model": "fake.pt",
-        "backend_command": [],
+        "deck_code": cfg.get("deck_code", ""),
+        "own_deck_cards": cfg.get("own_deck_cards", []),
+        "model": cfg.get("model", "fake.pt"),
+        "backend_command": cfg.get("backend_command", []),
     }
     return (name or profile["deck_name"], profile)
 """,
@@ -258,6 +297,26 @@ class BridgeTestBase(unittest.TestCase):
             initial_deck=None,
         )
         return bridge
+
+    def make_root(self, tag):
+        root = Path(tempfile.mkdtemp(prefix=f"hearthlens-hp-{tag}-", dir=self.tmp))
+        shutil.copytree(self.hp_root / "client", root / "client")
+        (root / "exp" / "v62").mkdir(parents=True, exist_ok=True)
+        return root
+
+    def make_bridge_at(self, root, device="auto"):
+        return self.hb.HeadlessHearthPilotBridge(
+            hp_root=root,
+            logs_root="",
+            device=device,
+            initial_deck=None,
+        )
+
+    def write_file(self, root, rel, content=b"x"):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
 
     def _wait_until(self, predicate, timeout=3.0, message="condition timed out"):
         deadline = time.monotonic() + timeout
@@ -675,6 +734,510 @@ class OfflineReplayFailureTests(BridgeTestBase):
         self.assertIn("离线回放评估失败", with_reason.state["footer"])
         self.assertIn("模拟推理失败", with_reason.state["footer"])
         self.assertFalse(with_reason.state["inGame"])
+
+
+class CheckpointModeAdaptationTests(BridgeTestBase):
+    V71_FILES = (
+        "checkpoints/v7.1/v62_cardid_val/best_mw.pt",
+        "checkpoints/v7.1/autonet_v4_pol/best.pt",
+        "checkpoints/v7.1/autonet_v4_val/best.pt",
+    )
+
+    def _write_v71(self, root):
+        self.write_file(root, "exp/v62/v71_baseline.json", b"{}")
+        for rel in self.V71_FILES:
+            self.write_file(root, rel, b"w" * 64)
+
+    def _write_v7(self, root):
+        self.write_file(
+            root,
+            "exp/v62/v7_baseline.json",
+            b'{"checkpoints":{"policy":"checkpoints/v7/policy.pt","value":"checkpoints/v7/value.pt"}}',
+        )
+        self.write_file(root, "checkpoints/v7/policy.pt", b"v" * 32)
+        self.write_file(root, "checkpoints/v7/value.pt", b"v" * 32)
+
+    def _write_example_backend(self, root, backend_command=None):
+        if backend_command is None:
+            backend_command = [
+                "python",
+                "exp/autostone_advisor_bridge.py",
+                "--worker",
+                "--ckpt",
+                "checkpoints/old.pt",
+            ]
+        self.write_file(
+            root,
+            "client/config.example.json",
+            __import__("json").dumps({"backend_command": backend_command}).encode("utf-8"),
+        )
+
+    def test_v71_auto_rewrite_removes_ckpt_and_injects_flag(self):
+        root = self.make_root("v71-auto")
+        self._write_v71(root)
+        self._write_example_backend(root)
+        bridge = self.make_bridge_at(root)
+        cmd = bridge.effective_profile["backend_command"]
+        self.assertIn("--v71", cmd)
+        self.assertIn("--worker", cmd)
+        self.assertIn("exp/autostone_advisor_bridge.py", cmd)
+        self.assertNotIn("--ckpt", cmd)
+        self.assertFalse(any(arg.startswith("--ckpt") for arg in cmd))
+        self.assertFalse(any("old.pt" in arg for arg in cmd))
+        self.assertGreater(len(cmd), 2)
+        self.assertTrue(self.hb._profile_uses_checkpoint_flags(bridge.effective_profile))
+        signature = self.hb._backend_signature(bridge.effective_profile)
+        self.assertIn("--v71", signature[1])
+        changed = dict(bridge.effective_profile)
+        changed["backend_command"] = list(cmd) + ["--device", "mps"]
+        self.assertNotEqual(self.hb._backend_signature(changed), signature)
+
+        # Empty model is accepted whenever --v71 is present, and profile hasModel is true.
+        profile = dict(bridge.effective_profile)
+        profile["model"] = ""
+        bridge._DecisionClient = lambda profile, client_dir: FakeDaemon()
+        bridge.running = True
+        bridge._boot_model(bridge.boot_gen, profile)
+        self.assertTrue(bridge.model_ready)
+        self.assertIsNone(bridge.boot_error)
+        bridge.effective_profile = profile
+        self.assertTrue(bridge._build_profile_entries()[0]["hasModel"])
+
+    def test_v7_auto_rewrite_when_default_model_missing_only(self):
+        root = self.make_root("v7-auto")
+        self._write_v7(root)
+        self._write_example_backend(root)
+        bridge = self.make_bridge_at(root)
+        cmd = bridge.effective_profile["backend_command"]
+        self.assertIn("--v7", cmd)
+        self.assertNotIn("--ckpt", cmd)
+        self.assertNotIn("--v71", cmd)
+        self.assertIn("--worker", cmd)
+        self.assertGreater(len(cmd), 2)
+
+        # When the legacy default model exists, keep the old single-file path untouched.
+        legacy_root = self.make_root("v7-legacy-model")
+        self._write_v7(legacy_root)
+        self._write_example_backend(legacy_root)
+        self.write_file(legacy_root, "client/fake.pt", b"legacy")
+        legacy_bridge = self.make_bridge_at(legacy_root)
+        legacy_cmd = legacy_bridge.effective_profile["backend_command"]
+        self.assertIn("--ckpt", legacy_cmd)
+        self.assertNotIn("--v7", legacy_cmd)
+        self.assertNotIn("--v71", legacy_cmd)
+
+    def test_explicit_config_model_or_backend_is_preserved(self):
+        root = self.make_root("explicit-model")
+        self._write_v71(root)
+        self._write_example_backend(root)
+        self.write_file(root, "client/custom.pt", b"custom")
+        self.write_file(root, "client/config.json", b'{"model":"custom.pt"}')
+        bridge = self.make_bridge_at(root)
+        cmd = bridge.effective_profile["backend_command"]
+        self.assertEqual(bridge.effective_profile["model"], "custom.pt")
+        self.assertIn("--ckpt", cmd)
+        self.assertNotIn("--v71", cmd)
+
+        backend_root = self.make_root("explicit-backend")
+        self._write_v71(backend_root)
+        self._write_example_backend(backend_root)
+        self.write_file(
+            backend_root,
+            "client/config.json",
+            b'{"backend_command":["python","exp/autostone_advisor_bridge.py","--v7"]}',
+        )
+        backend_bridge = self.make_bridge_at(backend_root)
+        backend_cmd = backend_bridge.effective_profile["backend_command"]
+        self.assertIn("--v7", backend_cmd)
+        self.assertNotIn("--v71", backend_cmd)
+        self.assertNotIn("--ckpt", backend_cmd)
+        profile = dict(backend_bridge.effective_profile)
+        profile["model"] = ""
+        backend_bridge._DecisionClient = lambda profile, client_dir: FakeDaemon()
+        backend_bridge.running = True
+        backend_bridge._boot_model(backend_bridge.boot_gen, profile)
+        self.assertTrue(backend_bridge.model_ready)
+        backend_bridge.effective_profile = profile
+        self.assertTrue(backend_bridge._build_profile_entries()[0]["hasModel"])
+
+        # Only legacy single .pt present (no v7/v7.1 baselines): no rewrite.
+        legacy_root = self.make_root("legacy-only")
+        self._write_example_backend(legacy_root)
+        self.write_file(legacy_root, "checkpoints/old.pt", b"legacy")
+        self.write_file(legacy_root, "client/fake.pt", b"legacy")
+        legacy_bridge = self.make_bridge_at(legacy_root)
+        legacy_cmd = legacy_bridge.effective_profile["backend_command"]
+        self.assertIn("--ckpt", legacy_cmd)
+        self.assertNotIn("--v71", legacy_cmd)
+        self.assertNotIn("--v7", legacy_cmd)
+
+    def _recording_decision_client(self):
+        captured = []
+
+        class RecordingDaemon(FakeDaemon):
+            def __init__(self, profile, client_dir):
+                super().__init__()
+                self.profile = profile
+                captured.append(profile)
+
+        return captured, RecordingDaemon
+
+    def test_config_example_supplies_backend_command_for_empty_or_non_model_user_config(self):
+        for user_config in ({}, {"logs_root": "other"}):
+            root = self.make_root("example-fill")
+            self._write_v71(root)
+            self._write_example_backend(root)
+            self.write_file(
+                root,
+                "client/config.json",
+                __import__("json").dumps(user_config).encode("utf-8"),
+            )
+            bridge = self.make_bridge_at(root)
+            cmd = bridge.effective_profile["backend_command"]
+            self.assertIn("--v71", cmd)
+            self.assertIn("exp/autostone_advisor_bridge.py", cmd)
+            self.assertIn("--worker", cmd)
+            self.assertNotIn("--ckpt", cmd)
+            self.assertNotEqual(cmd, ["--v71"])
+            self.assertGreater(len(cmd), 2)
+            self.assertTrue(self.hb._profile_has_model(bridge.effective_profile))
+            bridge.effective_profile["model"] = ""
+            captured, Recorder = self._recording_decision_client()
+            bridge._DecisionClient = Recorder
+            bridge.running = True
+            bridge._boot_model(bridge.boot_gen, dict(bridge.effective_profile))
+            self.assertTrue(bridge.model_ready)
+            self.assertEqual(len(captured), 1)
+            self.assertIn("--v71", captured[0]["backend_command"])
+            self.assertNotEqual(captured[0]["backend_command"], ["--v71"])
+            bridge.effective_profile = captured[0]
+            self.assertTrue(bridge._build_profile_entries()[0]["hasModel"])
+
+    def test_missing_config_example_and_backend_command_never_marks_flag_only_ready(self):
+        # Even with complete v7.1 weights, no executable command means no auto flag injection.
+        root = self.make_root("no-example-no-command")
+        self._write_v71(root)
+        bridge = self.make_bridge_at(root)
+        cmd = bridge.effective_profile["backend_command"]
+        self.assertEqual(cmd, [])
+        self.assertNotIn("--v71", cmd)
+        self.assertNotEqual(cmd, ["--v71"])
+
+        self.write_file(root, "client/config.json", b'{"model":""}')
+        bridge_empty = self.make_bridge_at(root)
+        self.assertEqual(bridge_empty.effective_profile["backend_command"], [])
+        self.assertFalse(self.hb._profile_has_model(bridge_empty.effective_profile))
+        bridge_empty.effective_profile = dict(bridge_empty.effective_profile)
+        bridge_empty.effective_profile["model"] = ""
+        bridge_empty.effective_profile["backend_command"] = ["--v71"]
+        self.assertFalse(self.hb._profile_has_model(bridge_empty.effective_profile))
+        self.assertFalse(bridge_empty._build_profile_entries()[0]["hasModel"])
+        bridge_empty._DecisionClient = lambda profile, client_dir: FakeDaemon()
+        bridge_empty.running = True
+        bridge_empty._boot_model(bridge_empty.boot_gen, dict(bridge_empty.effective_profile))
+        self.assertFalse(bridge_empty.model_ready)
+        self.assertIn("尚未指定模型", bridge_empty.boot_error or "")
+        bridge_empty.effective_profile["backend_command"] = []
+        self.assertFalse(self.hb._profile_has_model(bridge_empty.effective_profile))
+        self.assertFalse(bridge_empty._build_profile_entries()[0]["hasModel"])
+
+    def test_rewrite_handles_quoted_ckpt_path_and_template_v62(self):
+        root = self.make_root("quoted-v62")
+        self._write_v71(root)
+        backend_string = 'python exp/autostone_advisor_bridge.py --ckpt "old path/model.pt" --v62 --worker'
+        self._write_example_backend(root, backend_string)
+        bridge = self.make_bridge_at(root)
+        cmd = bridge.effective_profile["backend_command"]
+        self.assertIn("--v71", cmd)
+        self.assertIn("--worker", cmd)
+        self.assertIn("exp/autostone_advisor_bridge.py", cmd)
+        self.assertNotIn("--ckpt", cmd)
+        self.assertNotIn("--v62", cmd)
+        self.assertFalse(any("old path" in arg or "model.pt" in arg for arg in cmd))
+        self.assertGreater(len(cmd), 2)
+        rewritten = self.hb._rewrite_backend_command(
+            'python script.py --ckpt "old path/model.pt" --v62 --v7 --worker', "--v71"
+        )
+        self.assertEqual(
+            rewritten,
+            ["python", "script.py", "--worker", "--v71"],
+        )
+        self.assertEqual(self.hb._command_args('--ckpt "old path/model.pt"')[1], "old path/model.pt")
+
+    def _write_multi_profile_example(self, root):
+        example = {
+            "active_profile": "克苏恩德",
+            "backend_cwd": "exp",
+            "decks": "decks",
+            "backend_command": [
+                "python",
+                "exp/autostone_advisor_bridge.py",
+                "--worker",
+            ],
+            "profiles": {
+                "克苏恩德": {
+                    "deck_name": "克苏恩德",
+                    "deck_code": "AAECAThunDeckCode",
+                    "own_deck_cards": ["C_THUN_01", "C_THUN_02"],
+                    "model": "thun.pt",
+                    "backend_command": [
+                        "python",
+                        "exp/autostone_advisor_bridge.py",
+                        "--ckpt",
+                        "thun.pt",
+                    ],
+                },
+                "蛋战": {
+                    "deck_name": "蛋战",
+                    "deck_code": "AAECEggDeckCode",
+                    "own_deck_cards": ["EGG_01"],
+                },
+            },
+        }
+        self.write_file(
+            root,
+            "client/config.example.json",
+            __import__("json").dumps(example).encode("utf-8"),
+        )
+
+    def test_flat_legacy_config_does_not_inherit_example_profiles(self):
+        root = self.make_root("flat-legacy")
+        self._write_multi_profile_example(root)
+        user_flat = {
+            "deck_name": "蛋战",
+            "deck_code": "AAECEggWarriorEggDeck",
+            "own_deck_cards": ["EGG_106", "EGG_107", "EGG_108"],
+            "model": "old-egg.pt",
+            "backend_command": [
+                "python",
+                "exp/autostone_advisor_bridge.py",
+                "--ckpt",
+                "old path/old-egg.pt",
+            ],
+            "logs_root": "other",
+        }
+        self.write_file(
+            root,
+            "client/config.json",
+            __import__("json").dumps(user_flat).encode("utf-8"),
+        )
+        bridge = self.make_bridge_at(root)
+        # Example profiles/active_profile must not be injected into flat config.
+        self.assertFalse(bridge.cfg.get("profiles"))
+        self.assertNotEqual(bridge.cfg.get("active_profile"), "克苏恩德")
+        self.assertEqual(bridge.cfg.get("active_profile"), "蛋战")
+        # Runtime defaults missing from the flat config are still filled from the example.
+        self.assertEqual(bridge.cfg.get("backend_cwd"), "exp")
+        self.assertEqual(bridge.cfg.get("decks"), "decks")
+        # User flat deck fields win end-to-end (effective profile + tracker).
+        self.assertEqual(bridge.cfg.get("deck_name"), "蛋战")
+        self.assertEqual(bridge.cfg.get("deck_code"), user_flat["deck_code"])
+        self.assertEqual(bridge.cfg.get("own_deck_cards"), user_flat["own_deck_cards"])
+        self.assertEqual(bridge.effective_profile["deck_name"], "蛋战")
+        self.assertEqual(bridge.effective_profile["deck_code"], user_flat["deck_code"])
+        self.assertEqual(
+            bridge.effective_profile["own_deck_cards"], user_flat["own_deck_cards"]
+        )
+        self.assertEqual(bridge.effective_profile["model"], "old-egg.pt")
+        self.assertIn("--ckpt", bridge.effective_profile["backend_command"])
+        self.assertNotIn("--v71", bridge.effective_profile["backend_command"])
+        self.assertEqual(bridge.tracker.deck_name, "蛋战")
+        self.assertEqual(bridge.tracker.deck_code, user_flat["deck_code"])
+        self.assertEqual(bridge.tracker.own_deck_cards, user_flat["own_deck_cards"])
+
+    def test_template_profiles_still_fill_empty_and_non_model_user_config(self):
+        for user_config in ({}, {"logs_root": "other"}):
+            root = self.make_root("template-profiles")
+            self._write_multi_profile_example(root)
+            self.write_file(
+                root,
+                "client/config.json",
+                __import__("json").dumps(user_config).encode("utf-8"),
+            )
+            bridge = self.make_bridge_at(root)
+            self.assertTrue(bridge.cfg.get("profiles"))
+            self.assertEqual(bridge.cfg.get("active_profile"), "克苏恩德")
+            self.assertEqual(bridge.effective_profile["deck_name"], "克苏恩德")
+            self.assertEqual(
+                bridge.effective_profile["deck_code"], "AAECAThunDeckCode"
+            )
+            self.assertEqual(bridge.tracker.deck_name, "克苏恩德")
+
+    def test_rewrite_handles_ckpt_equals_quoted_path(self):
+        self.assertEqual(
+            self.hb._command_args(
+                'python script.py --ckpt="old path/model.pt" --worker'
+            ),
+            ["python", "script.py", "--ckpt=old path/model.pt", "--worker"],
+        )
+        self.assertEqual(
+            self.hb._rewrite_backend_command(
+                'python script.py --ckpt="old path/model.pt" --v62 --worker',
+                "--v71",
+            ),
+            ["python", "script.py", "--worker", "--v71"],
+        )
+        root = self.make_root("ckpt-equals-quoted")
+        self._write_v71(root)
+        backend_string = 'python exp/autostone_advisor_bridge.py --ckpt="old path/model.pt" --v62 --worker'
+        self._write_example_backend(root, backend_string)
+        bridge = self.make_bridge_at(root)
+        cmd = bridge.effective_profile["backend_command"]
+        self.assertIn("--v71", cmd)
+        self.assertIn("--worker", cmd)
+        self.assertIn("exp/autostone_advisor_bridge.py", cmd)
+        self.assertNotIn("--ckpt", cmd)
+        self.assertNotIn("--v62", cmd)
+        self.assertFalse(
+            any("old path" in arg or "model.pt" in arg or "path/model.pt" in arg for arg in cmd),
+            cmd,
+        )
+        self.assertGreater(len(cmd), 2)
+
+    def test_empty_model_allowed_for_all_checkpoint_flags_only(self):
+        for flag in ("--v71", "--v7.1", "--v7", "--v62"):
+            bridge = self.make_bridge()
+            profile = dict(bridge.effective_profile)
+            profile["model"] = ""
+            profile["backend_command"] = ["python", "exp/autostone_advisor_bridge.py", flag]
+            bridge._DecisionClient = lambda profile, client_dir: FakeDaemon()
+            bridge.running = True
+            bridge._boot_model(bridge.boot_gen, profile)
+            self.assertTrue(bridge.model_ready, f"{flag} should boot with empty model")
+            self.assertIsNone(bridge.boot_error, f"{flag} should not report boot error")
+            bridge.effective_profile = profile
+            self.assertTrue(
+                bridge._build_profile_entries()[0]["hasModel"],
+                f"{flag} should mark hasModel true",
+            )
+
+        missing = self.make_bridge()
+        profile = dict(missing.effective_profile)
+        profile["model"] = ""
+        profile["backend_command"] = ["python", "exp/autostone_advisor_bridge.py"]
+        missing._DecisionClient = lambda profile, client_dir: FakeDaemon()
+        missing.running = True
+        missing._boot_model(missing.boot_gen, profile)
+        self.assertFalse(missing.model_ready)
+        self.assertIn("尚未指定模型", missing.boot_error or "")
+
+
+class AssembleChoiceTests(BridgeTestBase):
+    def _assemble_request(self, body="BODY_1"):
+        return {
+            "type": "choose",
+            "choiceLayout": "assemble",
+            "assembleBodyCardId": body,
+            "choiceOptions": [
+                {
+                    "entityId": 101,
+                    "cardId": "CARD_A",
+                    "assembleSide": "left",
+                    "assembleSlot": "first",
+                },
+                {
+                    "entityId": 102,
+                    "cardId": "CARD_B",
+                    "assembleSide": "right",
+                    "assembleSlot": "second",
+                },
+            ],
+        }
+
+    def _assemble_response(self):
+        return {
+            "ok": True,
+            "type": "choose",
+            "source": "SRC",
+            "elapsedMs": 10,
+            "options": [
+                {"entityId": 101, "cardId": "CARD_A", "cost": 2, "delta": 5.5},
+                {"entityId": 102, "cardId": "CARD_B", "cost": 3, "delta": 1.2},
+            ],
+        }
+
+    def _prime_names(self, bridge):
+        bridge.names = {
+            "BODY_1": "本体卡",
+            "CARD_A": "左前半卡",
+            "CARD_B": "右后半卡",
+            "SRC": "来源卡",
+        }
+
+    def test_live_assemble_choice_displays_position_annotations(self):
+        bridge = self.make_bridge()
+        self._prime_names(bridge)
+        bridge.running = True
+        bridge.req_seq = 1
+        bridge._run_request(self._assemble_request(), 1, FakeDaemon(self._assemble_response()))
+        self.assertEqual(bridge.state["responseKind"], "choose")
+        self.assertEqual(bridge.state["posteriorText"], "组装建议（本体：本体卡）")
+        self.assertEqual(bridge.state["choose"]["sourceName"], "本体卡")
+        options = bridge.state["choose"]["options"]
+        self.assertEqual(len(options), 2)
+        self.assertEqual(options[0]["name"], "左前半卡（左 · 前半）")
+        self.assertEqual(options[1]["name"], "右后半卡（右 · 后半）")
+        self.assertEqual(
+            options[0]["scoreText"],
+            "最优",
+            "candidate score format must stay compatible",
+        )
+        for opt in options:
+            self.assertEqual(
+                set(opt.keys()),
+                {"index", "cardId", "name", "cost", "scoreText", "lethal", "isBest"},
+            )
+        self.assertEqual(bridge.state["footer"], "组装推荐完成 · 0.01 秒")
+
+    def test_replay_assemble_choice_also_uses_assemble_meta(self):
+        bridge = self.make_bridge()
+        self._prime_names(bridge)
+        bridge.running = True
+        bridge.replay_seq = 1
+        bridge.tracker.in_game = False
+        bridge.state["inGame"] = False
+        bridge._run_replay_request(
+            self._assemble_request(), 1, FakeDaemon(self._assemble_response())
+        )
+        self.assertEqual(bridge.state["posteriorText"], "组装建议（本体：本体卡）")
+        self.assertEqual(bridge.state["choose"]["sourceName"], "本体卡")
+        self.assertEqual(bridge.state["footer"], "组装推荐完成 · 0.01 秒")
+
+    def test_assemble_without_body_falls_back_to_source_name(self):
+        bridge = self.make_bridge()
+        self._prime_names(bridge)
+        bridge.running = True
+        bridge.req_seq = 1
+        bridge._run_request(
+            self._assemble_request(body=""), 1, FakeDaemon(self._assemble_response())
+        )
+        self.assertEqual(bridge.state["posteriorText"], "组装建议")
+        self.assertEqual(bridge.state["choose"]["sourceName"], "来源卡")
+
+    def test_normal_discover_choice_display_is_unchanged(self):
+        bridge = self.make_bridge()
+        self._prime_names(bridge)
+        bridge.running = True
+        bridge.req_seq = 1
+        request = {
+            "type": "choose",
+            "choiceLayout": "discover",
+            "choiceOptions": [],
+        }
+        response = {
+            "ok": True,
+            "type": "choose",
+            "source": "SRC",
+            "elapsedMs": 20,
+            "options": [
+                {"entityId": 101, "cardId": "CARD_A", "cost": 2, "delta": 5.5},
+            ],
+        }
+        bridge._run_request(request, 1, FakeDaemon(response))
+        self.assertEqual(bridge.state["posteriorText"], "发现 / 抉择建议（来源：来源卡）")
+        self.assertEqual(bridge.state["choose"]["sourceName"], "来源卡")
+        self.assertEqual(bridge.state["choose"]["options"][0]["name"], "左前半卡")
+        self.assertEqual(bridge.state["footer"], "发现推荐完成 · 0.02 秒")
 
 
 class PausedGateTests(BridgeTestBase):

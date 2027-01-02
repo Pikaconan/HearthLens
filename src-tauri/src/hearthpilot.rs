@@ -158,6 +158,7 @@ pub struct HearthPilotEnvCheck {
     pub resolved_dotnet: Option<String>,
     pub resolved_checkpoint: Option<String>,
     pub cuda_available: bool,
+    pub mps_available: bool,
     pub items: Vec<HearthPilotEnvCheckItem>,
 }
 
@@ -618,6 +619,30 @@ fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+const DOTNET_MACOS_CANDIDATES: &[&str] = &[
+    "/usr/local/share/dotnet/dotnet",
+    "/opt/homebrew/bin/dotnet",
+    "/opt/homebrew/opt/dotnet/libexec/dotnet",
+];
+
+fn dotnet_install_hint_for_os(os: &str) -> &'static str {
+    if os == "macos" {
+        "brew install --cask dotnet-sdk"
+    } else {
+        "winget install Microsoft.DotNet.SDK.10"
+    }
+}
+
+fn dotnet_install_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        dotnet_install_hint_for_os("macos")
+    } else if cfg!(target_os = "windows") {
+        dotnet_install_hint_for_os("windows")
+    } else {
+        dotnet_install_hint_for_os("linux")
+    }
+}
+
 pub fn resolve_dotnet_executable() -> Option<PathBuf> {
     let binary = if cfg!(windows) { "dotnet.exe" } else { "dotnet" };
     if let Ok(root) = std::env::var("DOTNET_ROOT") {
@@ -637,49 +662,360 @@ pub fn resolve_dotnet_executable() -> Option<PathBuf> {
         if prog.is_file() {
             return Some(prog);
         }
+    } else {
+        for candidate in DOTNET_MACOS_CANDIDATES {
+            let cand = PathBuf::from(candidate);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
     }
     find_in_path(&[binary, "dotnet"])
 }
 
-fn resolve_checkpoint_path(root: &Path) -> Option<PathBuf> {
-    let client_dir = root.join("client");
-    for cfg_name in ["config.json", "config.example.json"] {
-        let cfg_path = client_dir.join(cfg_name);
-        if let Ok(text) = std::fs::read_to_string(&cfg_path) {
-            let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(clean) {
-                if let Some(model_str) = val.get("model").and_then(|v| v.as_str()) {
-                    let trimmed = model_str.trim();
-                    if !trimmed.is_empty() {
-                        let cand = client_dir.join(trimmed);
-                        if cand.is_file() {
-                            return Some(cand);
-                        }
-                    }
+const V71_CHECKPOINTS: &[&str] = &[
+    "checkpoints/v7.1/v62_cardid_val/best_mw.pt",
+    "checkpoints/v7.1/autonet_v4_pol/best.pt",
+    "checkpoints/v7.1/autonet_v4_val/best.pt",
+];
+const V7_BASELINE_PATH: &str = "exp/v62/v7_baseline.json";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CheckpointResult {
+    Ready { primary: PathBuf, detail: String },
+    Incomplete { detail: String, hint: Option<String> },
+    NotFound,
+}
+
+impl CheckpointResult {
+    fn primary(&self) -> Option<PathBuf> {
+        match self {
+            CheckpointResult::Ready { primary, .. } => Some(primary.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn client_config(root: &Path) -> Option<serde_json::Value> {
+    // Only the user's own config.json counts as explicit configuration.
+    // config.example.json is upstream template data and must never mask
+    // automatic v7.1/v7 checkpoint detection.
+    let cfg_path = root.join("client").join("config.json");
+    let text = std::fs::read_to_string(&cfg_path).ok()?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str::<serde_json::Value>(clean).ok()
+}
+
+fn config_backend_args(val: &serde_json::Value) -> Vec<String> {
+    match val.get("backend_command") {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(|s| s.to_string()))
+            .collect(),
+        Some(serde_json::Value::String(raw)) => {
+            raw.split_whitespace().map(|s| s.to_string()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn checkpoint_size_label(paths: &[PathBuf]) -> String {
+    let total: u64 = paths
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .sum();
+    format!("{:.2}M", total as f64 / (1024.0 * 1024.0))
+}
+
+fn v71_checkpoint_result(root: &Path) -> Option<CheckpointResult> {
+    let dir = root.join("checkpoints").join("v7.1");
+    let paths: Vec<PathBuf> = V71_CHECKPOINTS.iter().map(|rel| root.join(rel)).collect();
+    if paths.iter().all(|path| path.is_file()) {
+        return Some(CheckpointResult::Ready {
+            primary: paths[0].clone(),
+            detail: format!(
+                "已检测到 v7.1 三网集成权重（{}）",
+                checkpoint_size_label(&paths)
+            ),
+        });
+    }
+    if dir.is_dir() || paths.iter().any(|path| path.exists()) {
+        let missing: Vec<&str> = V71_CHECKPOINTS
+            .iter()
+            .zip(paths.iter())
+            .filter(|(_, path)| !path.is_file())
+            .map(|(rel, _)| *rel)
+            .collect();
+        return Some(CheckpointResult::Incomplete {
+            detail: format!(
+                "v7.1 三网集成权重不完整，缺少：{}；请完整解压 hearthpilot-v7.1-checkpoints.zip 至 checkpoints/v7.1/",
+                missing.join("、")
+            ),
+            hint: Some(
+                "请在 HearthPilot 根目录完整解压 hearthpilot-v7.1-checkpoints.zip".to_string(),
+            ),
+        });
+    }
+    None
+}
+
+fn v71_missing_result() -> CheckpointResult {
+    CheckpointResult::Incomplete {
+        detail: format!(
+            "v7.1 三网集成权重不完整，缺少：{}；请完整解压 hearthpilot-v7.1-checkpoints.zip 至 checkpoints/v7.1/",
+            V71_CHECKPOINTS.join("、")
+        ),
+        hint: Some("请在 HearthPilot 根目录完整解压 hearthpilot-v7.1-checkpoints.zip".to_string()),
+    }
+}
+
+fn v7_expected_from_baseline(root: &Path, baseline_path: &Path) -> Option<Vec<(String, PathBuf)>> {
+    let text = std::fs::read_to_string(baseline_path).ok()?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let val = serde_json::from_str::<serde_json::Value>(clean).ok()?;
+    let checkpoints = val.get("checkpoints")?;
+    let mut raw_paths = Vec::new();
+    fn collect(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.to_ascii_lowercase().ends_with(".pt") {
+                    out.push(trimmed.to_string());
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for item in map.values() {
+                    collect(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    collect(checkpoints, &mut raw_paths);
+    let baseline_dir = baseline_path.parent().unwrap_or(root);
+    let expected = raw_paths
+        .into_iter()
+        .map(|rel| {
+            let path = PathBuf::from(&rel);
+            let resolved = if path.is_absolute() {
+                path.clone()
+            } else if root.join(&path).exists() {
+                root.join(&path)
+            } else {
+                baseline_dir.join(&path)
+            };
+            (rel, resolved)
+        })
+        .collect::<Vec<_>>();
+    Some(expected)
+}
+
+fn v7_incomplete_result(missing: &[String]) -> CheckpointResult {
+    let missing_text = if missing.is_empty() {
+        "checkpoints/v7/**/*.pt".to_string()
+    } else {
+        missing.join("、")
+    };
+    CheckpointResult::Incomplete {
+        detail: format!(
+            "v7 权重不完整，缺少：{missing_text}；请补齐 v7 权重文件后重试"
+        ),
+        hint: Some(
+            "请确认 exp/v62/v7_baseline.json 映射的 .pt 权重已完整下载到 checkpoints/v7/"
+                .to_string(),
+        ),
+    }
+}
+
+fn v7_checkpoint_result(root: &Path) -> Option<CheckpointResult> {
+    let baseline_path = root.join(V7_BASELINE_PATH);
+    let v7_dir = root.join("checkpoints").join("v7");
+    let baseline_exists = baseline_path.is_file();
+    let expected = if baseline_exists {
+        v7_expected_from_baseline(root, &baseline_path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !expected.is_empty() {
+        let missing: Vec<String> = expected
+            .iter()
+            .filter(|(_, path)| !path.is_file())
+            .map(|(display, _)| display.clone())
+            .collect();
+        if missing.is_empty() {
+            let existing: Vec<PathBuf> = expected.into_iter().map(|(_, path)| path).collect();
+            return Some(CheckpointResult::Ready {
+                primary: existing[0].clone(),
+                detail: format!("已检测到 v7 权重（{}）", checkpoint_size_label(&existing)),
+            });
+        }
+        // Upstream ships exp/v62/v7_baseline.json by default. If no local
+        // checkpoints/v7/ directory or mapped weight exists yet, treat the
+        // baseline as an unpopulated template and let legacy *.pt fallback run.
+        let any_local_v7 = v7_dir.is_dir() || expected.iter().any(|(_, path)| path.exists());
+        if !any_local_v7 {
+            return None;
+        }
+        return Some(v7_incomplete_result(&missing));
+    }
+    if v7_dir.is_dir() {
+        // Without a baseline mapping the complete v7 file set is unknown; never
+        // report an arbitrary fragment as Ready.
+        if baseline_exists {
+            return Some(CheckpointResult::Incomplete {
+                detail: "v7 权重不完整，缺少：exp/v62/v7_baseline.json 中有效的 checkpoints .pt 清单或完整 v7 权重文件；请补齐完整 V7 权重后重试".to_string(),
+                hint: Some(
+                    "请确认 exp/v62/v7_baseline.json 提供完整 checkpoints 映射，且对应 .pt 权重已完整下载到 checkpoints/v7/"
+                        .to_string(),
+                ),
+            });
+        }
+        return Some(CheckpointResult::Incomplete {
+            detail: "v7 权重不完整，缺少：exp/v62/v7_baseline.json（完整权重清单）与完整 v7 权重文件；仅检测到未知残片，无法确认完整性".to_string(),
+            hint: Some(
+                "请补齐 exp/v62/v7_baseline.json 与完整 V7 权重文件后再试".to_string(),
+            ),
+        });
+    }
+    None
+}
+
+fn v7_explicit_result(root: &Path) -> CheckpointResult {
+    if let Some(result) = v7_checkpoint_result(root) {
+        return result;
+    }
+    let baseline = root.join(V7_BASELINE_PATH);
+    if baseline.is_file() {
+        if let Some(expected) = v7_expected_from_baseline(root, &baseline) {
+            let missing: Vec<String> = expected
+                .iter()
+                .filter(|(_, path)| !path.is_file())
+                .map(|(display, _)| display.clone())
+                .collect();
+            if !missing.is_empty() {
+                return v7_incomplete_result(&missing);
+            }
+        }
+    }
+    v7_incomplete_result(&[])
+}
+
+fn resolve_checkpoint_details(root: &Path) -> CheckpointResult {
+    if let Some(cfg) = client_config(root) {
+        if let Some(model_str) = cfg.get("model").and_then(|value| value.as_str()) {
+            let trimmed = model_str.trim();
+            if !trimmed.is_empty() {
+                let candidate = PathBuf::from(trimmed);
+                let cand = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    root.join("client").join(candidate)
+                };
+                if cand.is_file() {
+                    let name = cand
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(trimmed)
+                        .to_string();
+                    return CheckpointResult::Ready {
+                        primary: cand,
+                        detail: format!("已检测到配置指定权重：{name}"),
+                    };
                 }
             }
         }
+        let args = config_backend_args(&cfg);
+        if args.iter().any(|arg| arg == "--v71" || arg == "--v7.1") {
+            return v71_checkpoint_result(root).unwrap_or_else(v71_missing_result);
+        }
+        if args.iter().any(|arg| arg == "--v7") {
+            return v7_explicit_result(root);
+        }
+    }
+
+    if let Some(result) = v71_checkpoint_result(root) {
+        return result;
+    }
+    if let Some(result) = v7_checkpoint_result(root) {
+        return result;
     }
 
     let ckpt_dir = root.join("checkpoints");
     if let Ok(entries) = std::fs::read_dir(&ckpt_dir) {
         let mut pts: Vec<PathBuf> = entries
             .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("pt"))
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("pt"))
                         .unwrap_or(false)
             })
             .collect();
         pts.sort();
         if let Some(first) = pts.into_iter().next() {
-            return Some(first);
+            let name = first
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("weights.pt")
+                .to_string();
+            return CheckpointResult::Ready {
+                primary: first,
+                detail: format!("已检测到旧版单文件权重：{name}"),
+            };
         }
     }
-    None
+    CheckpointResult::NotFound
+}
+
+#[cfg(test)]
+fn resolve_checkpoint_path(root: &Path) -> Option<PathBuf> {
+    resolve_checkpoint_details(root).primary()
+}
+
+fn selected_device_available(cuda_available: bool, mps_available: bool, device: &str) -> bool {
+    match device.trim().to_ascii_lowercase().as_str() {
+        "cuda" => cuda_available,
+        "mps" => mps_available,
+        _ => true,
+    }
+}
+
+fn accelerator_note(cuda_available: bool, mps_available: bool, device: &str) -> &'static str {
+    match device.trim().to_ascii_lowercase().as_str() {
+        "cuda" => {
+            if cuda_available {
+                "CUDA 可用"
+            } else {
+                "当前未检测到 CUDA（建议切回 auto 或 cpu）"
+            }
+        }
+        "mps" => {
+            if mps_available {
+                "MPS 可用"
+            } else {
+                "当前未检测到 MPS（建议切回 auto 或 cpu）"
+            }
+        }
+        "cpu" => "CPU 模式",
+        _ => {
+            if cuda_available {
+                "CUDA 可用"
+            } else if mps_available {
+                "MPS 可用"
+            } else {
+                "CPU 模式"
+            }
+        }
+    }
 }
 
 pub fn validate_bridge_dependencies(root: &Path) -> Result<(), String> {
@@ -762,34 +1098,31 @@ pub fn check_environment(
     // 2. Python + PyTorch + numpy
     let resolved_py = resolve_python_executable(&root_path, custom_python);
     let mut cuda_available = false;
+    let mut mps_available = false;
+    let python_binary_hint = if cfg!(windows) { "python.exe" } else { "python" };
     let (py_ok, py_detail, py_hint) = match &resolved_py {
         None => (
             false,
             if custom_python.trim().is_empty() {
-                "未找到 Python（可在高级设置中指定 venv / conda 的 python.exe）".to_string()
+                format!("未找到 Python（可在高级设置中指定 venv / conda 的 {python_binary_hint}）")
             } else {
                 "指定的 Python 路径不存在".to_string()
             },
             Some("python -m pip install -r requirements.txt".to_string()),
         ),
         Some(py_exe) => {
-            let probe = "import json, sys; import torch, numpy; print(json.dumps({'py': sys.version.split()[0], 'torch': torch.__version__, 'cuda': bool(torch.cuda.is_available())}))";
+            let probe = "import json, sys; import torch, numpy; print(json.dumps({'py': sys.version.split()[0], 'torch': torch.__version__, 'cuda': bool(torch.cuda.is_available()), 'mps': bool(getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available())}))";
             match run_command_capture(py_exe, &["-c", probe]) {
                 Ok(out) => {
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&out) {
                         let py_ver = val["py"].as_str().unwrap_or("?");
                         let torch_ver = val["torch"].as_str().unwrap_or("?");
                         cuda_available = val["cuda"].as_bool().unwrap_or(false);
-                        let cuda_note = if cuda_available {
-                            "CUDA 可用"
-                        } else if device == "cuda" {
-                            "当前未检测到 CUDA（建议切回 auto 或 cpu）"
-                        } else {
-                            "CPU 模式"
-                        };
+                        mps_available = val["mps"].as_bool().unwrap_or(false);
+                        let accel_note = accelerator_note(cuda_available, mps_available, device);
                         (
                             true,
-                            format!("Python {py_ver} · PyTorch {torch_ver} · {cuda_note}"),
+                            format!("Python {py_ver} · PyTorch {torch_ver} · {accel_note}"),
                             None,
                         )
                     } else {
@@ -804,6 +1137,7 @@ pub fn check_environment(
             }
         }
     };
+    let py_ok = py_ok && selected_device_available(cuda_available, mps_available, device);
     items.push(HearthPilotEnvCheckItem {
         id: "python".to_string(),
         label: "Python 与 PyTorch 依赖".to_string(),
@@ -818,7 +1152,7 @@ pub fn check_environment(
         None => (
             false,
             "未检测到 dotnet（需要 .NET 10 SDK）".to_string(),
-            Some("winget install Microsoft.DotNet.SDK.10".to_string()),
+            Some(dotnet_install_hint().to_string()),
         ),
         Some(dn) => match run_command_capture(dn, &["--version"]) {
             Ok(ver) => {
@@ -833,14 +1167,14 @@ pub fn check_environment(
                     if is_v10 {
                         None
                     } else {
-                        Some("winget install Microsoft.DotNet.SDK.10".to_string())
+                        Some(dotnet_install_hint().to_string())
                     },
                 )
             }
             Err(_) => (
                 false,
                 "找到 dotnet 但执行 --version 失败".to_string(),
-                Some("winget install Microsoft.DotNet.SDK.10".to_string()),
+                Some(dotnet_install_hint().to_string()),
             ),
         },
     };
@@ -876,29 +1210,29 @@ pub fn check_environment(
         },
     });
 
-    // 5. Model checkpoint (.pt)
-    let resolved_ckpt = if repo_ok {
-        resolve_checkpoint_path(&root_path)
+    // 5. Model checkpoint (v7.1 three-network / v7 / legacy single .pt)
+    let checkpoint = if repo_ok {
+        resolve_checkpoint_details(&root_path)
     } else {
-        None
+        CheckpointResult::NotFound
     };
-    let ckpt_ok = resolved_ckpt.is_some();
-    let ckpt_name = resolved_ckpt
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
+    let resolved_ckpt = checkpoint.primary();
+    let (ckpt_ok, ckpt_detail, ckpt_hint) = match checkpoint {
+        CheckpointResult::Ready { detail, .. } => (true, detail, None),
+        CheckpointResult::Incomplete { detail, hint } => (false, detail, hint),
+        CheckpointResult::NotFound => (
+            false,
+            "未在 checkpoints/ 下找到可用模型权重，请从 GitHub Releases 下载 V7.1（hearthpilot-v7.1-checkpoints.zip）、V7 或旧版单文件 .pt"
+                .to_string(),
+            None,
+        ),
+    };
     items.push(HearthPilotEnvCheckItem {
         id: "checkpoint".to_string(),
-        label: "模型权重文件（.pt）".to_string(),
+        label: "模型权重文件（V7.1 / V7 / .pt）".to_string(),
         ok: ckpt_ok,
-        detail: if ckpt_ok {
-            format!("已检测到权重：{ckpt_name}")
-        } else {
-            "未在 checkpoints/ 下找到 .pt 模型权重，请从 GitHub Releases 下载并放入 checkpoints/"
-                .to_string()
-        },
-        hint_command: None,
+        detail: ckpt_detail,
+        hint_command: ckpt_hint,
     });
 
     let ready = items.iter().all(|i| i.ok);
@@ -913,6 +1247,7 @@ pub fn check_environment(
         resolved_dotnet: resolved_dotnet.map(|p| p.to_string_lossy().to_string()),
         resolved_checkpoint: resolved_ckpt.map(|p| p.to_string_lossy().to_string()),
         cuda_available,
+        mps_available,
         items,
     }
 }
@@ -1718,6 +2053,321 @@ mod tests {
         assert!(
             child.try_wait().expect("wait status").is_some(),
             "child must be terminated and reaped when job binding fails"
+        );
+    }
+
+    fn temp_checkpoint_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hearthlens-hp-ckpt-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_test_file(root: &Path, rel: &str, bytes: usize) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+
+    fn prepare_repo(root: &Path) {
+        write_test_file(root, "client/power_log_parser.py", 1);
+        write_test_file(root, "client/decision_client.py", 1);
+        write_test_file(root, "exp/autostone_advisor_bridge.py", 1);
+    }
+
+    #[test]
+    fn checkpoint_detection_prefers_complete_v71_three_network_weights() {
+        let root = temp_checkpoint_root("v71-ok");
+        prepare_repo(&root);
+        for rel in V71_CHECKPOINTS {
+            write_test_file(&root, rel, 100_000);
+        }
+        let result = resolve_checkpoint_details(&root);
+        match &result {
+            CheckpointResult::Ready { primary, detail } => {
+                assert_eq!(primary, &root.join(V71_CHECKPOINTS[0]));
+                assert!(detail.contains("已检测到 v7.1 三网集成权重"));
+                assert!(detail.contains('M'));
+            }
+            other => panic!("expected v7.1 ready, got {other:?}"),
+        }
+        assert_eq!(
+            resolve_checkpoint_path(&root),
+            Some(root.join(V71_CHECKPOINTS[0]))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_detection_reports_missing_v71_files_in_detail() {
+        let root = temp_checkpoint_root("v71-missing");
+        prepare_repo(&root);
+        write_test_file(&root, V71_CHECKPOINTS[0], 10_000);
+        let result = resolve_checkpoint_details(&root);
+        match &result {
+            CheckpointResult::Incomplete { detail, hint } => {
+                assert!(detail.contains(V71_CHECKPOINTS[1]), "missing path 1: {detail}");
+                assert!(detail.contains(V71_CHECKPOINTS[2]), "missing path 2: {detail}");
+                assert!(detail.contains("hearthpilot-v7.1-checkpoints.zip"));
+                assert!(!detail.contains(V71_CHECKPOINTS[0]));
+                assert!(hint.as_deref().unwrap_or("").contains("hearthpilot-v7.1-checkpoints.zip"));
+            }
+            other => panic!("expected v7.1 incomplete, got {other:?}"),
+        }
+        let check = check_environment(
+            &root.to_string_lossy(),
+            &root.join("missing-python").to_string_lossy(),
+            "auto",
+        );
+        let item = check
+            .items
+            .iter()
+            .find(|item| item.id == "checkpoint")
+            .unwrap();
+        assert!(!item.ok);
+        assert!(item.detail.contains(V71_CHECKPOINTS[1]));
+        assert!(item.detail.contains("hearthpilot-v7.1-checkpoints.zip"));
+        let serialized = serde_json::to_value(&check).unwrap();
+        assert!(serialized.get("mpsAvailable").is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_detection_v7_baseline_complete_and_missing() {
+        let root = temp_checkpoint_root("v7");
+        prepare_repo(&root);
+        std::fs::create_dir_all(root.join("exp/v62")).unwrap();
+        std::fs::write(
+            root.join(V7_BASELINE_PATH),
+            r#"{"checkpoints":{"policy":"checkpoints/v7/policy.pt","value":"checkpoints/v7/value.pt"}}"#,
+        )
+        .unwrap();
+        write_test_file(&root, "checkpoints/v7/policy.pt", 2048);
+        let missing = resolve_checkpoint_details(&root);
+        match &missing {
+            CheckpointResult::Incomplete { detail, .. } => {
+                assert!(detail.contains("checkpoints/v7/value.pt"), "{detail}");
+                assert!(detail.contains("v7 权重不完整"));
+            }
+            other => panic!("expected incomplete v7, got {other:?}"),
+        }
+        write_test_file(&root, "checkpoints/v7/value.pt", 2048);
+        let ready = resolve_checkpoint_details(&root);
+        match &ready {
+            CheckpointResult::Ready { detail, .. } => {
+                assert!(detail.contains("已检测到 v7 权重"), "{detail}");
+            }
+            other => panic!("expected ready v7, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Without a baseline mapping a lone fragment must never be reported Ready.
+        let dir_only = temp_checkpoint_root("v7-dir");
+        write_test_file(&dir_only, "checkpoints/v7/model.pt", 1024);
+        let orphan = resolve_checkpoint_details(&dir_only);
+        match &orphan {
+            CheckpointResult::Incomplete { detail, .. } => {
+                assert!(detail.contains("v7_baseline.json"), "{detail}");
+                assert!(detail.contains("不完整"), "{detail}");
+            }
+            other => panic!("expected incomplete orphan v7, got {other:?}"),
+        }
+        assert_eq!(resolve_checkpoint_path(&dir_only), None);
+        let _ = std::fs::remove_dir_all(&dir_only);
+    }
+
+    #[test]
+    fn checkpoint_detection_falls_back_to_legacy_single_pt() {
+        let root = temp_checkpoint_root("legacy");
+        prepare_repo(&root);
+        write_test_file(&root, "checkpoints/old-r12a.pt", 4096);
+        let result = resolve_checkpoint_details(&root);
+        match &result {
+            CheckpointResult::Ready { primary, detail } => {
+                assert!(primary.ends_with("old-r12a.pt"));
+                assert_eq!(detail, "已检测到旧版单文件权重：old-r12a.pt");
+            }
+            other => panic!("expected legacy ready, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_detection_ignores_config_example_and_prefers_v71() {
+        let root = temp_checkpoint_root("example-v71");
+        prepare_repo(&root);
+        write_test_file(&root, "client/old-default.pt", 2048);
+        std::fs::write(
+            root.join("client/config.example.json"),
+            r#"{"model":"old-default.pt"}"#,
+        )
+        .unwrap();
+        write_test_file(&root, "checkpoints/legacy.pt", 1024);
+        for rel in V71_CHECKPOINTS {
+            write_test_file(&root, rel, 4096);
+        }
+        let result = resolve_checkpoint_details(&root);
+        match &result {
+            CheckpointResult::Ready { primary, detail } => {
+                assert!(detail.contains("已检测到 v7.1 三网集成权重"), "{detail}");
+                assert_eq!(primary, &root.join(V71_CHECKPOINTS[0]));
+                assert!(!detail.contains("旧版单文件"));
+            }
+            other => panic!("config.example.json must not mask v7.1, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_detection_baseline_only_falls_back_to_legacy_pt() {
+        let root = temp_checkpoint_root("baseline-template");
+        prepare_repo(&root);
+        write_test_file(&root, "checkpoints/legacy.pt", 2048);
+        std::fs::create_dir_all(root.join("exp/v62")).unwrap();
+        std::fs::write(
+            root.join(V7_BASELINE_PATH),
+            r#"{"checkpoints":{"policy":"checkpoints/v7/policy.pt","value":"checkpoints/v7/value.pt"}}"#,
+        )
+        .unwrap();
+        let result = resolve_checkpoint_details(&root);
+        match &result {
+            CheckpointResult::Ready { primary, detail } => {
+                assert!(primary.ends_with("legacy.pt"));
+                assert_eq!(detail, "已检测到旧版单文件权重：legacy.pt");
+            }
+            other => panic!("upstream baseline template alone must fall back to legacy .pt, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_detection_orphan_v7_fragment_without_baseline_never_ready() {
+        let root = temp_checkpoint_root("orphan-fragment");
+        prepare_repo(&root);
+        write_test_file(&root, "checkpoints/v7/base/best.pt", 2048);
+        let result = resolve_checkpoint_details(&root);
+        match &result {
+            CheckpointResult::Incomplete { detail, .. } => {
+                assert!(detail.contains("v7_baseline.json"), "{detail}");
+                assert!(detail.contains("不完整"), "{detail}");
+            }
+            other => panic!("orphan fragment must be incomplete, got {other:?}"),
+        }
+        assert_eq!(resolve_checkpoint_path(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_detection_prefers_explicit_config_model_or_backend_flag() {
+        let root = temp_checkpoint_root("config-priority");
+        prepare_repo(&root);
+        for rel in V71_CHECKPOINTS {
+            write_test_file(&root, rel, 2048);
+        }
+        write_test_file(&root, "client/my-custom.pt", 4096);
+        std::fs::write(
+            root.join("client/config.json"),
+            r#"{"model":"my-custom.pt"}"#,
+        )
+        .unwrap();
+        let configured = resolve_checkpoint_details(&root);
+        match &configured {
+            CheckpointResult::Ready { primary, detail } => {
+                assert!(primary.ends_with("my-custom.pt"));
+                assert!(detail.contains("配置指定权重：my-custom.pt"));
+            }
+            other => panic!("expected configured model, got {other:?}"),
+        }
+
+        // Explicit backend flag chooses that mode even if legacy weights exist.
+        let flagged = temp_checkpoint_root("config-flag");
+        prepare_repo(&flagged);
+        write_test_file(&flagged, "checkpoints/legacy.pt", 1024);
+        std::fs::write(
+            flagged.join("client/config.json"),
+            r#"{"backend_command":["python","autostone_advisor_bridge.py","--v71"]}"#,
+        )
+        .unwrap();
+        let incomplete = resolve_checkpoint_details(&flagged);
+        match &incomplete {
+            CheckpointResult::Incomplete { detail, .. } => {
+                assert!(detail.contains("v7.1 三网集成权重不完整"), "{detail}");
+                assert!(detail.contains(V71_CHECKPOINTS[0]));
+            }
+            other => panic!("expected explicit v71 to validate v71 files, got {other:?}"),
+        }
+        // Switching the explicit flag to --v7 validates v7 instead.
+        std::fs::write(
+            flagged.join("client/config.json"),
+            r#"{"backend_command":["python","autostone_advisor_bridge.py","--v7"]}"#,
+        )
+        .unwrap();
+        let v7_missing = resolve_checkpoint_details(&flagged);
+        match &v7_missing {
+            CheckpointResult::Incomplete { detail, .. } => {
+                assert!(detail.contains("v7 权重不完整"), "{detail}");
+            }
+            other => panic!("expected explicit v7 to validate v7 files, got {other:?}"),
+        }
+        // Explicit --v7 with a baseline mapping reports the exact missing files.
+        std::fs::create_dir_all(flagged.join("exp/v62")).unwrap();
+        std::fs::write(
+            flagged.join(V7_BASELINE_PATH),
+            r#"{"checkpoints":{"policy":"checkpoints/v7/policy.pt"}}"#,
+        )
+        .unwrap();
+        let v7_precise = resolve_checkpoint_details(&flagged);
+        match &v7_precise {
+            CheckpointResult::Incomplete { detail, .. } => {
+                assert!(detail.contains("checkpoints/v7/policy.pt"), "{detail}");
+            }
+            other => panic!("expected precise explicit v7 missing list, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&flagged);
+    }
+
+    #[test]
+    fn accelerator_note_handles_cuda_mps_and_device_choices() {
+        assert_eq!(accelerator_note(true, false, "auto"), "CUDA 可用");
+        assert_eq!(accelerator_note(false, true, "auto"), "MPS 可用");
+        assert_eq!(accelerator_note(false, false, "auto"), "CPU 模式");
+        assert_eq!(accelerator_note(true, false, "cpu"), "CPU 模式");
+        assert_eq!(accelerator_note(false, true, "mps"), "MPS 可用");
+        assert!(accelerator_note(false, false, "mps").contains("未检测到 MPS"));
+        assert!(accelerator_note(false, false, "mps").contains("auto"));
+        assert!(accelerator_note(false, false, "mps").contains("cpu"));
+        assert!(accelerator_note(false, false, "cuda").contains("未检测到 CUDA"));
+        assert_eq!(accelerator_note(true, false, "cuda"), "CUDA 可用");
+        assert!(selected_device_available(true, false, "auto"));
+        assert!(selected_device_available(false, false, "cpu"));
+        assert!(!selected_device_available(false, false, "mps"));
+        assert!(selected_device_available(false, true, "mps"));
+        assert!(!selected_device_available(false, false, "cuda"));
+        assert!(selected_device_available(true, false, "cuda"));
+    }
+
+    #[test]
+    fn macos_dotnet_fallback_candidates_and_install_hint() {
+        assert_eq!(
+            DOTNET_MACOS_CANDIDATES,
+            &[
+                "/usr/local/share/dotnet/dotnet",
+                "/opt/homebrew/bin/dotnet",
+                "/opt/homebrew/opt/dotnet/libexec/dotnet",
+            ]
+        );
+        assert_eq!(
+            dotnet_install_hint_for_os("macos"),
+            "brew install --cask dotnet-sdk"
+        );
+        assert_eq!(
+            dotnet_install_hint_for_os("windows"),
+            "winget install Microsoft.DotNet.SDK.10"
         );
     }
 

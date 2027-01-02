@@ -1,7 +1,7 @@
-pub mod ai_advisor;
 pub mod app_log;
 mod background;
 pub mod bnet_account;
+pub mod card_art;
 pub mod card_browser;
 pub mod card_db;
 mod commands;
@@ -40,7 +40,6 @@ use crate::card_db::CardDb;
 use crate::commands::settings::apply_main_window_theme;
 use crate::game_state::GameState;
 use crate::game_updates::GameSummary;
-use crate::ai_advisor::AiAdvisorManager;
 use crate::hearthpilot::HearthPilotManager;
 use crate::models::{AppSettings, Deck, MetaDecksSnapshot};
 use crate::pending::{flush_pending_matches, PendingQueue};
@@ -67,7 +66,6 @@ pub struct AppState {
     pub last_meta_copied_code: Arc<Mutex<Option<(String, Instant)>>>,
     pub meta_decks: Arc<Mutex<MetaDecksSnapshot>>,
     pub hearthpilot: Arc<Mutex<HearthPilotManager>>,
-    pub ai_advisor: Arc<Mutex<AiAdvisorManager>>,
     pub stream_overlay: Arc<crate::stream_overlay::StreamOverlayManager>,
     /// Non-persisted runtime state: overlay temporarily hidden by global hotkey.
     pub overlay_temp_hidden: AtomicBool,
@@ -433,7 +431,6 @@ pub fn run() {
         last_meta_copied_code: Arc::new(Mutex::new(None)),
         meta_decks: Arc::new(Mutex::new(MetaDecksSnapshot::default())),
         hearthpilot: Arc::new(Mutex::new(HearthPilotManager::default())),
-        ai_advisor: Arc::new(Mutex::new(AiAdvisorManager::default())),
         stream_overlay: Arc::new(crate::stream_overlay::StreamOverlayManager::new(
             stream_overlay_config,
             storage,
@@ -477,6 +474,18 @@ pub fn run() {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 responder.respond(serve_recording_protocol(&app, request));
+            });
+        })
+        .register_asynchronous_uri_scheme_protocol("hsart", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let cache_dir = {
+                    let state = app.state::<AppState>();
+                    let db = state.card_db.read().await;
+                    db.cache_dir().to_path_buf()
+                };
+                let response = crate::card_art::handle_protocol_request(request, &cache_dir).await;
+                responder.respond(response);
             });
         })
         .on_window_event(|window, event| {
@@ -634,13 +643,6 @@ pub fn run() {
             commands::plugins::pick_local_path_cmd,
             commands::plugins::open_plugin_url_cmd,
             commands::plugins::open_external_url,
-            commands::plugins::test_ai_advisor_connection,
-            commands::plugins::ask_ai_advisor_live,
-            commands::plugins::cancel_ai_advisor_live,
-            commands::plugins::cancel_ai_advisor_review,
-            commands::plugins::generate_match_ai_review,
-            commands::plugins::get_match_ai_review,
-            commands::plugins::list_reviewable_matches,
             commands::stream_overlay::get_stream_overlay_state,
             commands::stream_overlay::reset_stream_overlay_session,
             commands::stream_overlay::set_stream_overlay_mock_mode,
@@ -687,7 +689,6 @@ pub fn run() {
 }
 
 mod atomic_file;
-mod secret;
 
 #[cfg(test)]
 mod tests {

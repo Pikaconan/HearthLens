@@ -84,29 +84,10 @@ fn apply_settings_patch(
             }
             continue;
         }
-        // Process secrets separately so malformed key values cannot be
-        // interpolated into serde diagnostics.
-        if k != "aiAdvisorApiKey" && k != "aiAdvisorHasApiKey" {
-            base_obj.insert(k.clone(), v.clone());
-        }
+        base_obj.insert(k.clone(), v.clone());
     }
     let mut parsed =
         serde_json::from_value::<AppSettings>(base_val).map_err(|e| format!("无效的设置字段: {}", e))?;
-    normalize_ai_settings(&mut parsed)?;
-    parsed.ai_advisor_api_key = match patch_obj.get("aiAdvisorApiKey") {
-        Some(v) => {
-            let key = v.as_str().ok_or("Key 必须为字符串")?;
-            if !key.is_empty() && !patch_obj.contains_key("aiAdvisorBaseUrl") {
-                return Err("请同时指定 Key 对应的服务地址".into());
-            }
-            crate::secret::seal(&parsed.ai_advisor_base_url, key)?
-        }
-        None if parsed.ai_advisor_base_url == current.ai_advisor_base_url => {
-            current.ai_advisor_api_key.clone()
-        }
-        None => String::new(),
-    };
-    parsed.ai_advisor_has_api_key = !parsed.ai_advisor_api_key.is_empty();
     normalize_counter_settings(&mut parsed);
     let stream_patch = patch_obj
         .get("streamOverlay")
@@ -157,53 +138,6 @@ pub(crate) fn normalize_overlay_hotkey_settings(settings: &mut AppSettings) -> R
     Ok(())
 }
 
-/// Validate AI advisor settings at every persistence boundary (front + back).
-pub(crate) fn normalize_ai_settings(settings: &mut AppSettings) -> Result<(), String> {
-    let raw_url = settings.ai_advisor_base_url.trim().to_string();
-    if raw_url.is_empty() {
-        settings.ai_advisor_base_url.clear();
-    } else {
-        settings.ai_advisor_base_url = crate::ai_advisor::validate_ai_base_url(&raw_url)?;
-    }
-    settings.ai_advisor_extra_prompt =
-        crate::ai_advisor::truncate_extra_prompt(settings.ai_advisor_extra_prompt.trim());
-    Ok(())
-}
-
-/// Removes replaced/newly-created macOS Keychain items around a settings
-/// transition. If the request fails anywhere before commit (validation,
-/// hotkey re-registration, SQLite commit), Drop deletes the freshly created
-/// reference and keeps the old one intact. On successful commit the replaced
-/// old reference is deleted after durability is established.
-struct SecretTransitionGuard {
-    old_key: String,
-    new_key: String,
-    committed: bool,
-}
-
-impl SecretTransitionGuard {
-    fn new(old_key: String, new_key: String) -> Self {
-        Self {
-            old_key,
-            new_key,
-            committed: false,
-        }
-    }
-
-    fn commit_succeeded(mut self) {
-        self.committed = true;
-        crate::secret::apply_transition_cleanup(&self.old_key, &self.new_key, true);
-    }
-}
-
-impl Drop for SecretTransitionGuard {
-    fn drop(&mut self) {
-        if !self.committed {
-            crate::secret::apply_transition_cleanup(&self.old_key, &self.new_key, false);
-        }
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn patch_settings(
     patch: serde_json::Value,
@@ -216,21 +150,15 @@ pub(crate) async fn patch_settings(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (
         next_candidate,
-        secret_guard,
         prev_media_path,
         theme_changed,
         lock_changed,
         hp_disabled,
-        ai_disabled,
         hotkey_changed,
     ) = {
         let guard = state.settings.lock().unwrap();
         let prev_media_path = guard.stream_overlay.media_file_path.clone();
-        let prev_api_key = guard.ai_advisor_api_key.clone();
         let mut next = apply_settings_patch(&guard, &patch)?;
-        // Created immediately after seal() so ANY later validation/hotkey/commit
-        // failure rolls back a freshly created Keychain item.
-        let secret_guard = SecretTransitionGuard::new(prev_api_key, next.ai_advisor_api_key.clone());
         crate::stream_overlay::sanitize_stream_overlay_media_path(
             &mut next.stream_overlay,
             &cache_root,
@@ -239,18 +167,15 @@ pub(crate) async fn patch_settings(
         let theme_changed = next.theme_mode != guard.theme_mode;
         let lock_changed = next.overlay_locked != guard.overlay_locked;
         let hp_disabled = guard.hearthpilot_enabled && !next.hearthpilot_enabled;
-        let ai_disabled = guard.ai_advisor_enabled && !next.ai_advisor_enabled;
         let hotkey_changed = next.overlay_toggle_hotkey_enabled
             != guard.overlay_toggle_hotkey_enabled
             || next.overlay_toggle_hotkey != guard.overlay_toggle_hotkey;
         (
             next,
-            secret_guard,
             prev_media_path,
             theme_changed,
             lock_changed,
             hp_disabled,
-            ai_disabled,
             hotkey_changed,
         )
     };
@@ -281,10 +206,6 @@ pub(crate) async fn patch_settings(
             }
         }
     };
-    // DB commit is durable: now it is safe to delete a replaced old Keychain
-    // item (overwrite or clear). On any earlier error path the guard's Drop
-    // already removed the newly created item instead.
-    secret_guard.commit_succeeded();
     drop(_write_guard);
     if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
         // Re-check the latest authoritative reference while holding the settings lock so an
@@ -309,13 +230,6 @@ pub(crate) async fn patch_settings(
 
     if hp_disabled {
         state.hearthpilot.lock().unwrap().stop(Some(&app));
-    }
-    if ai_disabled {
-        let mut mgr = state.ai_advisor.lock().unwrap();
-        mgr.cancel_live();
-        mgr.cancel_review();
-        drop(mgr);
-        state.game_state.lock().unwrap().clear_timeline();
     }
 
     state
@@ -372,9 +286,8 @@ pub(crate) async fn save_settings(
     let _write_guard = SETTINGS_HOTKEY_WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (next_candidate, secret_guard, prev_media_path, ai_disabled, hotkey_changed) = {
+    let (next_candidate, prev_media_path, hotkey_changed) = {
         let guard = state.settings.lock().unwrap();
-        let prev_api_key = guard.ai_advisor_api_key.clone();
         let prev_media_path = guard.stream_overlay.media_file_path.clone();
         let mut next = settings;
         next.active_deck_id = guard.active_deck_id.clone();
@@ -382,35 +295,24 @@ pub(crate) async fn save_settings(
         if next.layout_epoch != guard.layout_epoch {
             return Err("浮窗方案已切换，请使用最新设置".into());
         }
-        normalize_ai_settings(&mut next)?;
         normalize_overlay_hotkey_settings(&mut next)?;
         let hotkey_changed = next.overlay_toggle_hotkey_enabled
             != guard.overlay_toggle_hotkey_enabled
             || next.overlay_toggle_hotkey != guard.overlay_toggle_hotkey;
-        next.ai_advisor_api_key = if next.ai_advisor_base_url == guard.ai_advisor_base_url {
-            guard.ai_advisor_api_key.clone()
-        } else {
-            // Changing endpoint clears the bound key; the old Keychain item is
-            // removed only after this commit succeeds.
-            String::new()
-        };
-        next.ai_advisor_has_api_key = !next.ai_advisor_api_key.is_empty();
-        let secret_guard = SecretTransitionGuard::new(prev_api_key, next.ai_advisor_api_key.clone());
         normalize_counter_settings(&mut next);
         normalize_stream_overlay_settings(&mut next);
         crate::stream_overlay::sanitize_stream_overlay_media_path(
             &mut next.stream_overlay,
             &cache_root,
         );
-        let ai_disabled = guard.ai_advisor_enabled && !next.ai_advisor_enabled;
-        (next, secret_guard, prev_media_path, ai_disabled, hotkey_changed)
+        (next, prev_media_path, hotkey_changed)
     };
     if hotkey_changed {
         if let Err(err) = crate::apply_overlay_hotkey(&app, &next_candidate) {
             return Err(err);
         }
     }
-    let (merged, prev_media_path, ai_disabled) = {
+    let (merged, prev_media_path) = {
         let mut guard = state.settings.lock().unwrap();
         match state
             .storage
@@ -418,7 +320,7 @@ pub(crate) async fn save_settings(
             .unwrap()
             .commit_settings(&mut guard, next_candidate)
         {
-            Ok(saved) => (saved, prev_media_path, ai_disabled),
+            Ok(saved) => (saved, prev_media_path),
             Err(err) => {
                 let rollback = guard.clone();
                 drop(guard);
@@ -430,8 +332,6 @@ pub(crate) async fn save_settings(
             }
         }
     };
-    // Durable commit: delete a replaced/cleared old Keychain reference now.
-    secret_guard.commit_succeeded();
     drop(_write_guard);
     if prev_media_path != merged.stream_overlay.media_file_path && !prev_media_path.is_empty() {
         // Re-check the latest authoritative reference while holding the settings lock so an
@@ -454,13 +354,6 @@ pub(crate) async fn save_settings(
         }
     }
 
-    if ai_disabled {
-        let mut mgr = state.ai_advisor.lock().unwrap();
-        mgr.cancel_live();
-        mgr.cancel_review();
-        drop(mgr);
-        state.game_state.lock().unwrap().clear_timeline();
-    }
     state
         .stream_overlay
         .apply_settings(merged.stream_overlay_enabled, &merged.stream_overlay);
@@ -779,91 +672,75 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
-    fn key_patch_preserves_only_same_endpoint_and_supports_explicit_removal() {
-        let first=apply_settings_patch(&AppSettings::default(),&serde_json::json!({"aiAdvisorBaseUrl":"https://example.com/v1","aiAdvisorApiKey":"secret"})).unwrap();
-        let next = apply_settings_patch(&first, &serde_json::json!({"themeMode":"dark"})).unwrap();
-        assert_eq!(
-            crate::secret::bound(&next, &next.ai_advisor_base_url).unwrap(),
-            "secret"
-        );
-        for patch in [
-            serde_json::json!({"aiAdvisorApiKey":""}),
-            serde_json::json!({"aiAdvisorBaseUrl":"http://localhost:1234"}),
-        ] {
-            let cleared = apply_settings_patch(&next, &patch).unwrap();
-            assert!(!cleared.ai_advisor_has_api_key && cleared.ai_advisor_api_key.is_empty());
-        }
-    }
-
-    #[test]
-    fn legacy_settings_default_ai_advisor_fields_and_validate_url() {
+    fn legacy_settings_with_ai_advisor_fields_deserialize_and_patch_silently() {
+        // Old settings.json persisted by versions that still shipped the AI advisor
+        // plugin must load cleanly even though every aiAdvisor* field is now gone.
         let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
         let obj = raw.as_object_mut().unwrap();
-        for key in [
-            "aiAdvisorEnabled",
-            "aiAdvisorBaseUrl",
-            "aiAdvisorApiKey",
-            "aiAdvisorLiveModel",
-            "aiAdvisorReviewModel",
-            "aiAdvisorExtraPrompt",
-            "aiAdvisorIncludeMeta",
-        ] {
-            obj.remove(key);
-        }
-        if let Some(layout) = obj.get_mut("layout").and_then(|v| v.as_object_mut()) {
-            layout.remove("aiAdvisorPanel");
-            layout.remove("hearthpilotPanel");
-        }
-        let parsed: AppSettings = serde_json::from_value(raw).unwrap();
-        assert!(!parsed.ai_advisor_enabled);
-        assert_eq!(parsed.ai_advisor_base_url, "");
-        assert_eq!(parsed.ai_advisor_api_key, "");
-        assert_eq!(parsed.ai_advisor_live_model, "");
-        assert_eq!(parsed.ai_advisor_review_model, "");
-        assert_eq!(parsed.ai_advisor_extra_prompt, "");
-        assert!(parsed.ai_advisor_include_meta);
-        assert!(parsed.layout.ai_advisor_panel.x > 0.0);
-        assert!(parsed.layout.hearthpilot_panel.x > 0.0);
+        obj.insert("aiAdvisorEnabled".into(), serde_json::json!(true));
+        obj.insert(
+            "aiAdvisorBaseUrl".into(),
+            serde_json::json!("https://api.deepseek.com/v1"),
+        );
+        obj.insert("aiAdvisorHasApiKey".into(), serde_json::json!(true));
+        obj.insert("aiAdvisorApiKey".into(), serde_json::json!("dpapi:v1:legacy-secret"));
+        obj.insert("aiAdvisorLiveModel".into(), serde_json::json!("deepseek-chat"));
+        obj.insert("aiAdvisorReviewModel".into(), serde_json::json!("deepseek-reasoner"));
+        obj.insert("aiAdvisorExtraPrompt".into(), serde_json::json!("旧版补充指令"));
+        obj.insert("aiAdvisorIncludeMeta".into(), serde_json::json!(false));
+        obj.insert("futureUnknownKey".into(), serde_json::json!({"nested": true}));
+        let layout = obj.get_mut("layout").and_then(|v| v.as_object_mut()).unwrap();
+        layout.insert("aiAdvisorPanel".into(), serde_json::json!({"x": 1292.0, "y": 180.0}));
+        layout.insert("hearthpilotPanel".into(), serde_json::json!({"x": 300.0, "y": 240.0}));
+        raw["themeMode"] = serde_json::json!("dark");
 
-        // Invalid URLs are rejected before persistence.
-        for bad in [
-            "http://api.example.com/v1",
-            "https://user:pass@api.example.com/v1",
-            "https://api.example.com/v1?x=1",
-            "https://api.example.com/v1#frag",
-            "https://api.example.com/v1/../x",
-        ] {
-            let err = apply_settings_patch(&parsed, &serde_json::json!({ "aiAdvisorBaseUrl": bad }))
-                .unwrap_err();
-            assert!(
-                ["Base URL", "回环", "凭据", "查询参数", "片段", "路径穿越", "仅允许", "localhost"]
-                    .iter()
-                    .any(|needle| err.contains(needle)),
-                "unexpected error: {err}"
-            );
-        }
-        // Loopback http and https are accepted and normalized; extra prompt is capped at 600 chars.
-        let ok = apply_settings_patch(
+        let parsed: AppSettings = serde_json::from_value(raw).unwrap();
+        assert_eq!(parsed.theme_mode, "dark");
+        assert_eq!(parsed.layout.hearthpilot_panel.x, 300.0);
+        assert_eq!(parsed.layout.hearthpilot_panel.y, 240.0);
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!serialized.contains("aiAdvisor"));
+        assert!(!serialized.contains("legacy-secret"));
+        let roundtrip: AppSettings = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtrip.layout.hearthpilot_panel.x, 300.0);
+
+        // Stale patches from an older window carrying aiAdvisor* fields and a legacy
+        // layout key are ignored instead of failing the whole settings update.
+        let patched = apply_settings_patch(
             &parsed,
             &serde_json::json!({
-                "aiAdvisorBaseUrl": "https://api.deepseek.com/v1/",
-                "aiAdvisorExtraPrompt": "字".repeat(800),
-                "aiAdvisorEnabled": true,
+                "aiAdvisorEnabled": false,
+                "aiAdvisorBaseUrl": "not a url",
+                "aiAdvisorApiKey": "",
+                "layoutEpoch": 0,
+                "layout": {
+                    "aiAdvisorPanel": {"x": 1.0, "y": 2.0},
+                    "turnTimer": {"x": 22.0, "y": 30.0}
+                }
             }),
         )
         .unwrap();
-        assert_eq!(ok.ai_advisor_base_url, "https://api.deepseek.com/v1");
-        assert_eq!(ok.ai_advisor_extra_prompt.chars().count(), 600);
-        assert!(ok.ai_advisor_enabled);
-        let local = apply_settings_patch(
-            &ok,
-            &serde_json::json!({ "aiAdvisorBaseUrl": "http://127.0.0.1:11434/v1" }),
-        )
-        .unwrap();
-        assert_eq!(local.ai_advisor_base_url, "http://127.0.0.1:11434/v1");
-    }
+        assert_eq!(patched.layout.turn_timer.x, 22.0);
+        assert_eq!(patched.layout.turn_timer.y, 30.0);
+        assert_eq!(patched.layout.hearthpilot_panel.x, 300.0);
+        let patched_json = serde_json::to_string(&patched).unwrap();
+        assert!(!patched_json.contains("aiAdvisor"));
 
+        // Legacy overlay layout JSON without the removed panel field still loads.
+        let legacy_layout = serde_json::json!({
+            "playerDeck": {"x": 1664.0, "y": 40.0},
+            "opponentPanel": {"x": 16.0, "y": 40.0},
+            "secretPanel": {"x": 268.0, "y": 40.0},
+            "turnTimer": {"x": 846.0, "y": 14.0},
+            "hearthpilotPanel": {"x": 268.0, "y": 238.0},
+            "aiAdvisorPanel": {"x": 1292.0, "y": 180.0},
+            "liveCard": {"x": 8.0, "y": -1.0}
+        });
+        let layout: crate::models::OverlayLayout = serde_json::from_value(legacy_layout).unwrap();
+        assert_eq!(layout.player_deck.x, 1664.0);
+        assert_eq!(layout.hearthpilot_panel.x, 268.0);
+        assert!(!serde_json::to_string(&layout).unwrap().contains("aiAdvisor"));
+    }
 
     #[test]
     fn overlay_hotkey_and_auto_scale_legacy_defaults_and_validation() {

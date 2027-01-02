@@ -157,3 +157,51 @@ test("replay failure footer without lastError is detected as terminal failure", 
   assert.equal(isHearthPilotReplayFailedFooter("引擎预热中，就绪后自动开始离线回放…"), false);
   assert.equal(isHearthPilotReplayFailedFooter("评估完成 · 1 节点 · 0.01 秒"), false);
 });
+
+test("hearthpilot page documents V7.1 checkpoints and platform-aware MPS/device/python UI", () => {
+  const plugins = readFileSync("src/components/PluginsPage.tsx", "utf8");
+  assert.match(plugins, /hearthpilot-v7\.1-checkpoints\.zip/);
+  assert.match(plugins, /checkpoints\/v7\.1\//);
+  assert.match(plugins, /兼容 V7 权重与旧版单文件 \.pt/);
+  assert.match(plugins, /V7\.1/);
+  assert.match(plugins, /\{ id: "mps", label: "Apple MPS" \}/);
+  assert.match(plugins, /默认自动优先 Apple MPS，无加速自动回落 CPU/);
+  assert.match(plugins, /默认自动优先 CUDA，无独显自动回落 CPU/);
+  assert.match(plugins, /envCheck\.mpsAvailable/);
+  assert.match(plugins, /全部就绪（Apple MPS 加速可用）/);
+  assert.match(plugins, /全部就绪（CUDA 加速可用）/);
+  assert.match(plugins, /全部就绪（CPU 推理模式）/);
+  assert.match(plugins, /所选设备不可用（请切换为自动或仅 CPU）/);
+  assert.match(plugins, /device === "mps" && !envCheck\?\.mpsAvailable/);
+  assert.match(plugins, /device === "cuda" && !envCheck\?\.cudaAvailable/);
+  assert.match(plugins, /\/path\/to\/\.venv\/bin\/python/);
+  assert.match(plugins, /选择 Python/);
+  assert.match(plugins, /选择 python\.exe/);
+  assert.match(plugins, /platformCapabilities=\{capabilities\}/);
+  assert.match(plugins, /platformCapabilities\?: PlatformCapabilities/);
+
+  const types = readFileSync("src/types/tracker.ts", "utf8");
+  assert.match(types, /mpsAvailable\?: boolean;/);
+  assert.match(types, /hearthpilotDevice\?: "auto" \| "cuda" \| "mps" \| "cpu" \| string;/);
+});
+
+test("release workflow and README document macOS Gatekeeper first-open guidance", () => {
+  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+  const windowsEnd = workflow.indexOf("release-macos:");
+  assert.ok(windowsEnd > 0, "release-macos job must exist");
+  const windowsJob = workflow.slice(0, windowsEnd);
+  assert.match(windowsJob, /HearthLens-\$\{tag\}-universal\.dmg/);
+  assert.match(windowsJob, /xattr -cr \/Applications\/HearthLens\.app/);
+  assert.match(windowsJob, /系统设置 → 隐私与安全性/);
+  assert.match(windowsJob, /「仍要打开」/);
+  assert.match(windowsJob, /Apple 无法验证/);
+
+  const readme = readFileSync("README.md", "utf8");
+  assert.match(readme, /xattr -cr \/Applications\/HearthLens\.app/);
+  assert.match(readme, /系统设置 → 隐私与安全性/);
+  assert.match(readme, /「仍要打开」/);
+  assert.match(readme, /Apple 无法验证/);
+  // Preserve README contact red line: plain email, never a mailto: link.
+  assert.equal(readme.includes("mailto:"), false);
+  assert.match(readme, /pikaconan@qq\.com/);
+});

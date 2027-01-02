@@ -1,9 +1,9 @@
 use crate::models::{
     AppSettings, BnetAccount, ClassMatchupStat, DailyReportItem, DailyReportOverview, Deck,
     DeckCardEntry, DeckStatSummary, DurationSummary, FormatStatSummary, HourlyStatItem,
-    MatchAiReview, MatchDeckOption, MatchPageResult, MatchQueryFilter, MatchRecord,
-    MatchStatsOverview, MatchTimelineRecord, MatchupBreakdown, MulliganCardStat, MulliganGuide,
-    RecordingInfo, RecordingListItem, ReviewableMatchItem, SessionSummary, TurnMarker,
+    MatchDeckOption, MatchPageResult, MatchQueryFilter, MatchRecord, MatchStatsOverview,
+    MatchupBreakdown, MulliganCardStat, MulliganGuide, RecordingInfo, RecordingListItem,
+    SessionSummary, TurnMarker,
 };
 use chrono::{Duration as ChronoDuration, Local, TimeZone, Timelike};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection};
@@ -1511,9 +1511,7 @@ impl Storage {
 
         let select_sql = format!(
             "SELECT id, deck_id, deck_name, player_class, opponent_class, opponent_name,
-                    game_format, result, went_first, turns, duration_sec, played_at,
-                    EXISTS(SELECT 1 FROM match_timelines t WHERE t.match_id=matches.id),
-                    EXISTS(SELECT 1 FROM match_ai_reviews r WHERE r.match_id=matches.id)
+                    game_format, result, went_first, turns, duration_sec, played_at
              FROM matches
              {}
              ORDER BY played_at DESC, id DESC
@@ -1534,8 +1532,6 @@ impl Storage {
             .query_map(params_from_iter(page_params.iter()), |row| {
                 let id: String = row.get(0)?;
                 Ok(crate::models::MatchPageRow {
-                    has_timeline: row.get(12)?,
-                    has_review: row.get(13)?,
                     record: MatchRecord {
                         recording: rec_by_match.get(&id).cloned(),
                         id,
@@ -1575,263 +1571,6 @@ impl Storage {
         let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
         delete_match_rows(&tx, id)?;
         tx.commit().map_err(|e| e.to_string())
-    }
-
-    /// Persist a desensitized per-match round timeline, retaining only the most
-    /// recent 50 entries (`created_at ASC` oldest evicted first).
-    pub fn insert_with_timeline(
-        &self,
-        rec: &MatchRecord,
-        timeline: Option<&MatchTimelineRecord>,
-    ) -> Result<(), String> {
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
-        self.insert_match(rec)?;
-        if let Some(t) = timeline {
-            if t.match_id != rec.id {
-                return Err("时间轴与对局不匹配".into());
-            }
-            if self.get_deleted_match_intent(&rec.id)?.is_none() {
-                Self::write_timeline(&tx, t)?;
-            }
-        }
-        tx.commit().map_err(|e| e.to_string())
-    }
-    #[cfg(test)]
-    fn save_match_timeline(&self, record: &MatchTimelineRecord) -> Result<(), String> {
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
-        Self::write_timeline(&tx, record)?;
-        tx.commit().map_err(|e| e.to_string())
-    }
-    fn write_timeline(
-        tx: &rusqlite::Transaction<'_>,
-        record: &MatchTimelineRecord,
-    ) -> Result<(), String> {
-        tx.execute(
-            "INSERT INTO match_timelines (
-                match_id, format, player_class, opponent_class, timeline_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(match_id) DO UPDATE SET
-                format = excluded.format,
-                player_class = excluded.player_class,
-                opponent_class = excluded.opponent_class,
-                timeline_json = excluded.timeline_json,
-                created_at = excluded.created_at",
-            params![
-                record.match_id,
-                record.format,
-                record.player_class,
-                record.opponent_class,
-                record.timeline_json,
-                record.created_at,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        let count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM match_timelines", [], |row| row.get(0))
-            .map_err(|e| e.to_string())?;
-        let excess = (count - 50).max(0);
-        if excess > 0 {
-            tx.execute(
-                "DELETE FROM match_timelines WHERE match_id IN (
-                    SELECT match_id FROM match_timelines
-                    ORDER BY created_at ASC, rowid ASC LIMIT ?1
-                 )",
-                params![excess],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    pub fn get_match_timeline(&self, match_id: &str) -> Result<Option<MatchTimelineRecord>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT match_id, format, player_class, opponent_class, timeline_json, created_at
-                 FROM match_timelines WHERE match_id = ?1",
-            )
-            .map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query_map(params![match_id], |row| {
-                Ok(MatchTimelineRecord {
-                    match_id: row.get(0)?,
-                    format: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    player_class: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    opponent_class: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    timeline_json: row.get(4)?,
-                    created_at: row.get(5)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        match rows.next() {
-            Some(row) => Ok(Some(row.map_err(|e| e.to_string())?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn save_match_review(&self, review: &MatchAiReview) -> Result<(), String> {
-        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        // Refuse orphan writes when the parent match was deleted while the
-        // review request was still in flight.
-        let exists: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM matches WHERE id = ?1",
-                params![review.match_id],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let deleted_intent: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM deleted_match_recording_intents WHERE match_id = ?1",
-                params![review.match_id],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if exists == 0 || deleted_intent > 0 {
-            return Err("对局记录不存在或已被删除，无法保存复盘".to_string());
-        }
-        tx.execute(
-            "INSERT INTO match_ai_reviews (
-                match_id, model, review_markdown, prompt_tokens, completion_tokens, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(match_id) DO UPDATE SET
-                model = excluded.model,
-                review_markdown = excluded.review_markdown,
-                prompt_tokens = excluded.prompt_tokens,
-                completion_tokens = excluded.completion_tokens,
-                created_at = excluded.created_at",
-            params![
-                review.match_id,
-                review.model,
-                review.review_markdown,
-                review.prompt_tokens,
-                review.completion_tokens,
-                review.created_at,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())
-    }
-
-    pub fn get_match_review(&self, match_id: &str) -> Result<Option<MatchAiReview>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT match_id, model, review_markdown, prompt_tokens, completion_tokens, created_at
-                 FROM match_ai_reviews WHERE match_id = ?1",
-            )
-            .map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query_map(params![match_id], |row| {
-                Ok(MatchAiReview {
-                    match_id: row.get(0)?,
-                    model: row.get(1)?,
-                    review_markdown: row.get(2)?,
-                    prompt_tokens: row.get(3)?,
-                    completion_tokens: row.get(4)?,
-                    created_at: row.get(5)?,
-                    cached: true,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        match rows.next() {
-            Some(row) => Ok(Some(row.map_err(|e| e.to_string())?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn get_reviewable_match(
-        &self,
-        match_id: &str,
-    ) -> Result<Option<ReviewableMatchItem>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT m.id, m.result, m.player_class, m.opponent_class, m.game_format,
-                        m.turns, m.played_at, m.deck_name, m.went_first,
-                        EXISTS(SELECT 1 FROM match_timelines t WHERE t.match_id = m.id),
-                        EXISTS(SELECT 1 FROM match_ai_reviews r WHERE r.match_id = m.id)
-                 FROM matches m
-                 WHERE m.id = ?1
-                   AND (EXISTS(SELECT 1 FROM match_timelines t WHERE t.match_id = m.id)
-                        OR EXISTS(SELECT 1 FROM match_ai_reviews r WHERE r.match_id = m.id))",
-            )
-            .map_err(|e| e.to_string())?;
-        let mut rows = stmt
-            .query_map(params![match_id], |row| {
-                Ok(ReviewableMatchItem {
-                    match_id: row.get(0)?,
-                    result: row.get(1)?,
-                    player_class: row.get(2)?,
-                    opponent_class: row.get(3)?,
-                    game_format: row.get(4)?,
-                    turns: row.get(5)?,
-                    played_at: row.get(6)?,
-                    deck_name: row.get(7)?,
-                    went_first: row.get::<_, i32>(8)? != 0,
-                    has_timeline: row.get::<_, i32>(9)? != 0,
-                    has_review: row.get::<_, i32>(10)? != 0,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        match rows.next() {
-            Some(row) => Ok(Some(row.map_err(|e| e.to_string())?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn list_reviewable_matches(&self, limit: usize) -> Result<Vec<ReviewableMatchItem>, String> {
-        let limit = limit.clamp(1, 500) as i64;
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT m.id, m.result, m.player_class, m.opponent_class, m.game_format,
-                        m.turns, m.played_at, m.deck_name, m.went_first,
-                        EXISTS(SELECT 1 FROM match_timelines t WHERE t.match_id = m.id),
-                        EXISTS(SELECT 1 FROM match_ai_reviews r WHERE r.match_id = m.id)
-                 FROM matches m
-                 WHERE EXISTS(SELECT 1 FROM match_timelines t WHERE t.match_id = m.id)
-                    OR EXISTS(SELECT 1 FROM match_ai_reviews r WHERE r.match_id = m.id)
-                 ORDER BY m.played_at DESC, m.id DESC
-                 LIMIT ?1",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![limit], |row| {
-                Ok(ReviewableMatchItem {
-                    match_id: row.get(0)?,
-                    result: row.get(1)?,
-                    player_class: row.get(2)?,
-                    opponent_class: row.get(3)?,
-                    game_format: row.get(4)?,
-                    turns: row.get(5)?,
-                    played_at: row.get(6)?,
-                    deck_name: row.get(7)?,
-                    went_first: row.get::<_, i32>(8)? != 0,
-                    has_timeline: row.get::<_, i32>(9)? != 0,
-                    has_review: row.get::<_, i32>(10)? != 0,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn match_has_timeline(&self, match_id: &str) -> Result<bool, String> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM match_timelines WHERE match_id = ?1)",
-                params![match_id],
-                |row| row.get::<_, i32>(0),
-            )
-            .map(|v| v != 0)
-            .map_err(|e| e.to_string())
     }
 
     pub fn compute_stats(&self, format_filter: Option<&str>) -> Result<MatchStatsOverview, String> {
@@ -2359,50 +2098,12 @@ impl Storage {
             |row| row.get(0),
         );
         match res {
-            Ok(json) => {
-                let mut s: AppSettings = serde_json::from_str(&json).unwrap_or_default();
-                if let Ok(url) = crate::ai_advisor::validate_ai_base_url(&s.ai_advisor_base_url) {
-                    s.ai_advisor_base_url = url;
-                }
-                if let Ok(stored_key) = crate::secret::stored(&s) {
-                    let migrated = stored_key != s.ai_advisor_api_key;
-                    if migrated {
-                        // Persist the reference first; only adopt the new Keychain
-                        // value after a successful DB write. On failure delete the
-                        // freshly created Keychain item and keep the original DB
-                        // value untouched (never write plaintext either).
-                        let mut next = s.clone();
-                        next.ai_advisor_api_key = stored_key.clone();
-                        next.ai_advisor_has_api_key = !stored_key.is_empty();
-                        if self.save_settings(&next).is_ok() {
-                            s = next;
-                        } else {
-                            crate::secret::apply_transition_cleanup(
-                                &s.ai_advisor_api_key,
-                                &stored_key,
-                                false,
-                            );
-                            crate::app_log::warn(
-                                "settings",
-                                "API Key migration pending; original storage preserved",
-                            );
-                        }
-                    } else {
-                        s.ai_advisor_has_api_key = !s.ai_advisor_api_key.is_empty();
-                    }
-                }
-                s
-            }
+            Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
             Err(_) => AppSettings::default(),
         }
     }
 
     /// Caller holds the application settings mutex. Publish only a durable snapshot.
-    ///
-    /// The returned/published settings always carry the exact persisted secret
-    /// reference (not a stale legacy plaintext that was converted during this
-    /// write), so later replace/clear operations can delete the right Keychain
-    /// item and in-memory state never diverges from SQLite.
     pub(crate) fn commit_settings(
         &self,
         current: &mut AppSettings,
@@ -2412,44 +2113,21 @@ impl Storage {
             return Err("设置已在其他窗口更新，请刷新后重试".into());
         }
         next.revision = current.revision.checked_add(1).ok_or("设置版本号异常")?;
-        let persisted = self.persist_settings(&next)?;
-        *current = persisted.clone();
-        Ok(persisted)
-    }
-
-    /// Persist `settings`, returning the actually-published snapshot whose
-    /// `ai_advisor_api_key` is the durable stored reference.
-    ///
-    /// If SQLite write fails after `secret::stored()` created a brand-new
-    /// Keychain item from legacy plaintext, delete ONLY that newly created
-    /// reference and leave the previous/old item untouched.
-    fn persist_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
-        let original_key = settings.ai_advisor_api_key.as_str();
-        // Serialize first so later failures cannot leave a freshly created
-        // macOS Keychain item stranded.
-        let mut value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
-        let stored_key = crate::secret::stored(settings)?;
-        let mut persisted = settings.clone();
-        persisted.ai_advisor_api_key = stored_key.clone();
-        persisted.ai_advisor_has_api_key = !stored_key.is_empty();
-        value["aiAdvisorApiKey"] = stored_key.clone().into();
-        let json = value.to_string();
-        if let Err(err) = self.conn.execute(
-            "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
-             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-            params![json],
-        ) {
-            // If `stored()` migrated legacy plaintext into a new Keychain item,
-            // roll back only that newly created item. Plaintext is never written
-            // to SQLite and an existing old reference is never deleted here.
-            crate::secret::apply_transition_cleanup(original_key, &stored_key, false);
-            return Err(err.to_string());
-        }
-        Ok(persisted)
+        self.save_settings(&next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
-        self.persist_settings(settings).map(|_| ())
+        let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![json],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ==================== Battle.net Accounts CRUD ====================
@@ -3541,502 +3219,63 @@ mod tests {
     }
 
     #[test]
-    fn match_and_timeline_rollback_and_old_pages_retain_review_flags() {
+    fn legacy_v2_timeline_review_rows_and_ai_settings_stay_compatible() {
         let db = Storage::open_in_memory().unwrap();
-        let m = match_record("old", 1);
-        let timeline = timeline_record("old", 1);
-        db.conn.execute_batch("CREATE TRIGGER fail_t BEFORE INSERT ON match_timelines BEGIN SELECT RAISE(ABORT,'fail'); END;").unwrap();
-        assert!(db.insert_with_timeline(&m, Some(&timeline)).is_err());
-        assert!(!db.match_exists("old").unwrap());
-        db.conn.execute_batch("DROP TRIGGER fail_t").unwrap();
-        db.insert_with_timeline(&m, Some(&timeline)).unwrap();
-        db.save_match_review(&MatchAiReview {
-            match_id: "old".into(),
-            model: "test".into(),
-            review_markdown: "saved".into(),
-            prompt_tokens: None,
-            completion_tokens: None,
-            created_at: 2,
-            cached: false,
-        })
-        .unwrap();
-        for i in 0..500 {
-            db.insert_match(&match_record(&i.to_string(), 10 + i))
-                .unwrap();
-        }
+        // An upgraded v2 database may still contain rows in the legacy AI tables.
+        db.insert_match(&match_record("old-1", 1)).unwrap();
+        db.insert_match(&match_record("old-2", 2)).unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO match_timelines (match_id, format, player_class, opponent_class, timeline_json, created_at)
+                     VALUES ('old-1','STANDARD','MAGE','HUNTER','{}',1);
+                 INSERT INTO match_ai_reviews (match_id, model, review_markdown, prompt_tokens, completion_tokens, created_at)
+                     VALUES ('old-1','legacy-model','saved',10,20,1);",
+            )
+            .unwrap();
         let page = db
             .query_matches(&MatchQueryFilter {
-                page: Some(21),
+                page: Some(1),
                 page_size: Some(25),
                 ..Default::default()
             })
             .unwrap();
+        assert_eq!(page.items.len(), 2);
         let row = serde_json::to_value(&page.items[0]).unwrap();
-        assert_eq!(row["id"], "old");
-        assert_eq!(row["hasReview"], true);
-        assert_eq!(row["hasTimeline"], true);
-    }
+        assert_eq!(row["id"], "old-2");
+        assert!(row.get("hasReview").is_none());
+        assert!(row.get("hasTimeline").is_none());
 
-    #[cfg(any(windows, target_os = "macos"))]
-    fn legacy_secret_ref_prefix() -> &'static str {
-        if cfg!(target_os = "macos") {
-            crate::secret::KEYCHAIN_PREFIX
-        } else {
-            crate::secret::DPAPI_PREFIX
-        }
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    fn insert_legacy_plaintext_settings(db: &Storage, url: &str, key: &str) {
-        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
-        old["aiAdvisorBaseUrl"] = url.into();
-        old["aiAdvisorApiKey"] = key.into();
+        // Old settings rows carrying removed aiAdvisor* keys and legacy layout keys load cleanly.
+        let mut old_settings = serde_json::to_value(AppSettings::default()).unwrap();
+        old_settings["themeMode"] = serde_json::json!("dark");
+        old_settings["aiAdvisorEnabled"] = serde_json::json!(true);
+        old_settings["aiAdvisorApiKey"] = serde_json::json!("dpapi:v1:legacy");
+        old_settings["layout"]["aiAdvisorPanel"] = serde_json::json!({"x": 1292.0, "y": 180.0});
         db.conn
             .execute(
-                "INSERT OR REPLACE INTO settings(key,value_json) VALUES('app_settings',?1)",
-                [old.to_string()],
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app_settings', ?1)",
+                [old_settings.to_string()],
             )
             .unwrap();
-    }
+        let loaded = db.load_settings();
+        assert_eq!(loaded.theme_mode, "dark");
+        assert!(!serde_json::to_string(&loaded).unwrap().contains("aiAdvisor"));
 
-    #[cfg(any(windows, target_os = "macos"))]
-    fn inject_settings_write_failure(db: &Storage) {
-        db.conn
-            .execute_batch(
-                "CREATE TRIGGER fail_settings_update BEFORE UPDATE ON settings
-                 BEGIN SELECT RAISE(ABORT, 'injected settings write failure'); END;",
-            )
-            .unwrap();
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    fn clear_settings_write_failure(db: &Storage) {
-        db.conn
-            .execute_batch("DROP TRIGGER fail_settings_update;")
-            .unwrap();
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    struct SecretCleanupGuard {
-        refs: Vec<String>,
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    impl SecretCleanupGuard {
-        fn track(&mut self, reference: &str) {
-            if crate::secret::parse_keychain_reference(reference).is_some() {
-                self.refs.push(reference.to_string());
-            }
-        }
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    impl Drop for SecretCleanupGuard {
-        fn drop(&mut self) {
-            for reference in &self.refs {
-                crate::secret::cleanup_reference(reference);
-            }
-        }
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    #[test]
-    fn two_databases_migrate_plaintext_independently_and_rollback_isolated() {
-        let db_a = Storage::open_in_memory().unwrap();
-        let db_b = Storage::open_in_memory().unwrap();
-        let url_a = "https://a.example.com/v1";
-        let url_b = "https://b.example.com/v1";
-        insert_legacy_plaintext_settings(&db_a, url_a, "secret-alpha");
-        insert_legacy_plaintext_settings(&db_b, url_b, "secret-beta");
-        let mut cleanup = SecretCleanupGuard { refs: Vec::new() };
-
-        // A migrates successfully to its own isolated reference.
-        let a_settings = db_a.load_settings();
-        let a_ref = a_settings.ai_advisor_api_key.clone();
-        cleanup.track(&a_ref);
-        assert!(a_ref.starts_with(legacy_secret_ref_prefix()));
-        assert!(!a_ref.contains("secret-alpha"));
-        assert_eq!(crate::secret::bound(&a_settings, url_a).unwrap(), "secret-alpha");
-        assert_eq!(crate::secret::bound(&a_settings, url_b).unwrap(), "");
-
-        // B migration persistence fails: its freshly created reference is rolled
-        // back, DB B keeps the untouched legacy value, and A remains readable.
-        inject_settings_write_failure(&db_b);
-        let b_failed = db_b.load_settings();
-        assert_eq!(
-            b_failed.ai_advisor_api_key, "secret-beta",
-            "failed migration must keep the original in-memory value"
-        );
-        let raw_b: String = db_b
+        // Deleting matches still cleans the legacy timeline/review rows without schema errors.
+        db.delete_match("old-1").unwrap();
+        assert!(!db.match_exists("old-1").unwrap());
+        let remaining: i64 = db
             .conn
             .query_row(
-                "SELECT value_json FROM settings WHERE key='app_settings'",
+                "SELECT (SELECT COUNT(*) FROM match_timelines) + (SELECT COUNT(*) FROM match_ai_reviews)",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(raw_b.contains("secret-beta"));
-        assert!(!raw_b.contains(legacy_secret_ref_prefix()));
-        let a_after_b_failure = db_a.load_settings();
-        assert_eq!(a_after_b_failure.ai_advisor_api_key, a_ref);
-        assert_eq!(
-            crate::secret::bound(&a_after_b_failure, url_a).unwrap(),
-            "secret-alpha"
-        );
-
-        // B retries through commit_settings after the DB recovers: DB and the
-        // published/returned in-memory snapshot share a distinct reference.
-        clear_settings_write_failure(&db_b);
-        let mut current_b = b_failed;
-        let mut next_b = current_b.clone();
-        next_b.theme_mode = "dark".to_string();
-        let saved_b = db_b.commit_settings(&mut current_b, next_b).unwrap();
-        let b_ref = current_b.ai_advisor_api_key.clone();
-        cleanup.track(&b_ref);
-        assert!(b_ref.starts_with(legacy_secret_ref_prefix()));
-        assert_ne!(b_ref, "secret-beta");
-        assert_eq!(saved_b.ai_advisor_api_key, b_ref);
-        assert!(saved_b.ai_advisor_has_api_key);
-        let raw_b_after: String = db_b
-            .conn
-            .query_row(
-                "SELECT value_json FROM settings WHERE key='app_settings'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(raw_b_after.contains(&b_ref));
-        assert!(!raw_b_after.contains("secret-beta"));
-        assert_eq!(crate::secret::bound(&current_b, url_b).unwrap(), "secret-beta");
-
-        // Distinct databases/plaintext secrets never collide or overwrite.
-        assert_ne!(a_ref, b_ref);
-        let a_final = db_a.load_settings();
-        assert_eq!(a_final.ai_advisor_api_key, a_ref);
-        assert_eq!(crate::secret::bound(&a_final, url_a).unwrap(), "secret-alpha");
-        assert_eq!(crate::secret::bound(&a_final, url_b).unwrap(), "");
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    #[test]
-    fn failed_load_migration_recovers_through_commit_settings_with_persisted_reference() {
-        let db = Storage::open_in_memory().unwrap();
-        let url = "https://retry.example.com/v1";
-        insert_legacy_plaintext_settings(&db, url, "secret-retry");
-        let mut cleanup = SecretCleanupGuard { refs: Vec::new() };
-
-        inject_settings_write_failure(&db);
-        let mut current = db.load_settings();
-        assert_eq!(
-            current.ai_advisor_api_key, "secret-retry",
-            "temporary persistence failure keeps legacy plaintext in memory"
-        );
-
-        // Later unrelated settings commit retries persistence: the converted
-        // reference must land in BOTH SQLite and the published in-memory state.
-        clear_settings_write_failure(&db);
-        let mut next = current.clone();
-        next.overlay_opacity = 0.75;
-        let saved = db.commit_settings(&mut current, next).unwrap();
-        cleanup.track(&current.ai_advisor_api_key);
-        assert!(current.ai_advisor_api_key.starts_with(legacy_secret_ref_prefix()));
-        assert!(!current.ai_advisor_api_key.contains("secret-retry"));
-        assert_eq!(saved.ai_advisor_api_key, current.ai_advisor_api_key);
-        assert!(saved.ai_advisor_has_api_key);
-        assert!((saved.overlay_opacity - 0.75).abs() < 1e-9);
-        assert_eq!(
-            crate::secret::bound(&current, url).unwrap(),
-            "secret-retry",
-            "published settings must resolve through the persisted reference"
-        );
-        let raw: String = db
-            .conn
-            .query_row(
-                "SELECT value_json FROM settings WHERE key='app_settings'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(raw.contains(&current.ai_advisor_api_key));
-        assert!(!raw.contains("secret-retry"));
-        let reloaded = db.load_settings();
-        assert_eq!(reloaded.ai_advisor_api_key, current.ai_advisor_api_key);
-
-        // The persisted reference in memory is the exact one a later clear/replace
-        // plans for cleanup (macOS Keychain reference; Windows DPAPI needs no item delete).
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(
-                crate::secret::cleanup_refs_for_transition(&current.ai_advisor_api_key, "", true),
-                vec![current.ai_advisor_api_key.clone()]
-            );
-            let replacement = "keychain:v1:replacement-account";
-            assert_eq!(
-                crate::secret::cleanup_refs_for_transition(
-                    &current.ai_advisor_api_key,
-                    replacement,
-                    true
-                ),
-                vec![current.ai_advisor_api_key.clone()]
-            );
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn plaintext_migrates_to_keychain_reference_and_never_serializes() {
-        let db = Storage::open_in_memory().unwrap();
-        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
-        let url = "https://example.com/v1";
-        old["aiAdvisorBaseUrl"] = url.into();
-        old["aiAdvisorApiKey"] = "private-token-migrate".into();
-        db.conn
-            .execute(
-                "INSERT OR REPLACE INTO settings(key,value_json) VALUES('app_settings',?1)",
-                [old.to_string()],
-            )
-            .unwrap();
-        struct CleanupGuard(String);
-        impl Drop for CleanupGuard {
-            fn drop(&mut self) {
-                crate::secret::cleanup_reference(&self.0);
-            }
-        }
-        let s = db.load_settings();
-        let reference = s.ai_advisor_api_key.clone();
-        let _cleanup = CleanupGuard(reference.clone());
-        assert!(
-            reference.starts_with(crate::secret::KEYCHAIN_PREFIX),
-            "migrated value must be an opaque keychain reference"
-        );
-        let raw: String = db
-            .conn
-            .query_row(
-                "SELECT value_json FROM settings WHERE key='app_settings'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(raw.contains("keychain:v1:") && !raw.contains("private-token-migrate"));
-        assert_eq!(
-            crate::secret::bound(&db.load_settings(), url).unwrap(),
-            "private-token-migrate"
-        );
-        // Cleanup the isolated test item from the login Keychain.
-        crate::secret::cleanup_reference(&reference);
-        assert!(crate::secret::bound(&s, url).is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn plaintext_migrates_to_bound_dpapi_and_never_serializes() {
-        let db = Storage::open_in_memory().unwrap();
-        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
-        let url = "https://example.com/v1";
-        old["aiAdvisorBaseUrl"] = url.into();
-        old["aiAdvisorApiKey"] = "private-token".into();
-        db.conn
-            .execute(
-                "INSERT OR REPLACE INTO settings(key,value_json) VALUES('app_settings',?1)",
-                [old.to_string()],
-            )
-            .unwrap();
-        let s = db.load_settings();
-        let raw: String = db
-            .conn
-            .query_row(
-                "SELECT value_json FROM settings WHERE key='app_settings'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(raw.contains("dpapi:v1:") && !raw.contains("private-token"));
-        assert_eq!(
-            crate::secret::bound(&db.load_settings(), url).unwrap(),
-            "private-token"
-        );
-        assert_eq!(
-            crate::secret::bound(&s, "http://localhost:11434/v1").unwrap(),
-            ""
-        );
-        let dto = serde_json::to_value(&s).unwrap();
-        assert_eq!(dto["aiAdvisorHasApiKey"], true);
-        assert!(dto.get("aiAdvisorApiKey").is_none());
-    }
-
-    fn timeline_record(match_id: &str, created_at: i64) -> MatchTimelineRecord {
-        MatchTimelineRecord {
-            match_id: match_id.into(),
-            format: "STANDARD".into(),
-            player_class: "MAGE".into(),
-            opponent_class: "HUNTER".into(),
-            timeline_json: "{\"result\":\"WIN\"}".into(),
-            created_at,
-        }
-    }
-
-    #[test]
-    fn match_timelines_retain_only_latest_50_by_created_at() {
-        let storage = Storage::open_in_memory().unwrap();
-        for i in 0..55 {
-            storage
-                .save_match_timeline(&timeline_record(&format!("t-{i}"), 1000 + i))
-                .unwrap();
-        }
-        let count: i64 = storage
-            .conn
-            .query_row("SELECT COUNT(*) FROM match_timelines", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 50);
-        // Oldest 5 (t-0..t-4) evicted, t-5..t-54 remain.
-        for i in 0..5 {
-            assert!(storage
-                .get_match_timeline(&format!("t-{i}"))
-                .unwrap()
-                .is_none());
-        }
-        for i in 5..55 {
-            assert!(storage
-                .get_match_timeline(&format!("t-{i}"))
-                .unwrap()
-                .is_some());
-        }
-    }
-
-    #[test]
-    fn delete_match_cascades_timelines_and_ai_reviews() {
-        let storage = Storage::open_in_memory().unwrap();
-        for i in 0..2 {
-            let id = format!("m-{i}");
-            storage.insert_match(&match_record(&id, 100 + i)).unwrap();
-            storage
-                .save_match_timeline(&timeline_record(&id, 100 + i))
-                .unwrap();
-            storage
-                .save_match_review(&MatchAiReview {
-                    match_id: id.clone(),
-                    model: "deepseek-chat".into(),
-                    review_markdown: "## 本局总评".into(),
-                    prompt_tokens: Some(10),
-                    completion_tokens: Some(20),
-                    created_at: 100 + i,
-                    cached: true,
-                })
-                .unwrap();
-        }
-        let reviewable = storage.list_reviewable_matches(10).unwrap();
-        assert_eq!(reviewable.len(), 2);
-        assert!(reviewable[0].has_review);
-        assert!(reviewable[0].has_timeline);
-
-        storage.delete_match("m-0").unwrap();
-        assert_eq!(
-            storage
-                .conn
-                .query_row("SELECT COUNT(*) FROM match_timelines WHERE match_id='m-0'", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert!(storage.get_match_review("m-0").unwrap().is_none());
-        assert_eq!(storage.list_reviewable_matches(10).unwrap().len(), 1);
-
-        // delete_match_with_intent cascades too (delete files variant)
-        storage.delete_match_with_intent("m-1", true).unwrap();
-        assert!(storage.get_match_timeline("m-1").unwrap().is_none());
-        assert!(storage.get_match_review("m-1").unwrap().is_none());
-        assert!(storage.list_reviewable_matches(10).unwrap().is_empty());
-    }
-
-    #[test]
-    fn match_ai_reviews_roundtrip_and_force_flag_storage() {
-        let storage = Storage::open_in_memory().unwrap();
-        storage.insert_match(&match_record("m-r", 10)).unwrap();
-        storage.save_match_timeline(&timeline_record("m-r", 10)).unwrap();
-        storage
-            .save_match_review(&MatchAiReview {
-                match_id: "m-r".into(),
-                model: "deepseek-reasoner".into(),
-                review_markdown: "## 本局总评\n测试".into(),
-                prompt_tokens: Some(100),
-                completion_tokens: Some(200),
-                created_at: 10,
-                cached: false,
-            })
-            .unwrap();
-        let cached = storage.get_match_review("m-r").unwrap().unwrap();
-        assert!(cached.cached);
-        assert_eq!(cached.model, "deepseek-reasoner");
-        assert_eq!(cached.prompt_tokens, Some(100));
-        assert_eq!(cached.completion_tokens, Some(200));
-        assert_eq!(storage.get_match_timeline("m-r").unwrap().unwrap().format, "STANDARD");
-    }
-
-
-    #[test]
-    fn save_match_review_rejects_deleted_or_missing_parent_match() {
-        let storage = Storage::open_in_memory().unwrap();
-        storage.insert_match(&match_record("m-deleted", 10)).unwrap();
-        storage.delete_match("m-deleted").unwrap();
-        let review = MatchAiReview {
-            match_id: "m-deleted".into(),
-            model: "deepseek-chat".into(),
-            review_markdown: "## 本局总评\n晚到的复盘".into(),
-            prompt_tokens: Some(1),
-            completion_tokens: Some(2),
-            created_at: 10,
-            cached: false,
-        };
-        let err = storage.save_match_review(&review).unwrap_err();
-        assert!(err.contains("已被删除") || err.contains("不存在"));
-        assert!(storage.get_match_review("m-deleted").unwrap().is_none());
-
-        // Missing parent without any delete intent is also rejected.
-        let orphan = MatchAiReview {
-            match_id: "missing".into(),
-            ..review
-        };
-        assert!(storage.save_match_review(&orphan).is_err());
-        assert!(storage.get_match_review("missing").unwrap().is_none());
-
-        // Explicit delete intent with a lingering row (should never happen) is rejected too.
-        storage.insert_match(&match_record("m-intent", 11)).unwrap();
-        storage.record_deleted_match_intent("m-intent", false).unwrap();
-        let intent_review = MatchAiReview {
-            match_id: "m-intent".into(),
-            model: "m".into(),
-            review_markdown: "x".into(),
-            prompt_tokens: None,
-            completion_tokens: None,
-            created_at: 11,
-            cached: false,
-        };
-        assert!(storage.save_match_review(&intent_review).is_err());
-        assert!(storage.get_match_review("m-intent").unwrap().is_none());
-    }
-
-    #[test]
-    fn reviewable_list_keeps_matches_with_only_cached_reviews() {
-        let storage = Storage::open_in_memory().unwrap();
-        storage.insert_match(&match_record("m-cached", 20)).unwrap();
-        // No timeline row (e.g. rolled out of the 50-match cap), only a cached review.
-        storage
-            .save_match_review(&MatchAiReview {
-                match_id: "m-cached".into(),
-                model: "deepseek-chat".into(),
-                review_markdown: "## 本局总评".into(),
-                prompt_tokens: Some(1),
-                completion_tokens: Some(1),
-                created_at: 20,
-                cached: true,
-            })
-            .unwrap();
-        let list = storage.list_reviewable_matches(5).unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].match_id, "m-cached");
-        assert!(list[0].has_review);
-        assert!(!list[0].has_timeline);
-        assert!(storage.get_reviewable_match("m-cached").unwrap().is_some());
-        assert!(storage.get_match_review("m-cached").unwrap().is_some());
+        assert_eq!(remaining, 0);
+        db.delete_match_with_intent("old-2", false).unwrap();
+        assert!(!db.match_exists("old-2").unwrap());
+        assert!(db.list_matches(10).unwrap().is_empty());
     }
 
     #[test]

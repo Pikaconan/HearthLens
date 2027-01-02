@@ -1,8 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AiAdvisorConnectionResult,
-  AiAdvisorLiveResponse,
   AppSettings,
   BnetAccount,
   BnetPathDetectResult,
@@ -30,7 +28,6 @@ import type {
   HearthPilotEnvCheck,
   HearthPilotState,
   LogConfigStatus,
-  MatchAiReview,
   MatchPageResult,
   MatchQueryFilter,
   MatchRecord,
@@ -50,7 +47,6 @@ import type {
   RecordingStorageSummary,
   ResolvedDeckCard,
   ResolvedDeckDetail,
-  ReviewableMatchItem,
   StreamOverlayConfig,
   StreamOverlayState,
 } from "../types/tracker";
@@ -336,22 +332,6 @@ export const api = {
     }),
   openPluginUrl: (url: string) => invoke<void>("open_plugin_url_cmd", { url }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
-
-  testAiAdvisorConnection: (baseUrl: string, model?: string | null) =>
-    invoke<AiAdvisorConnectionResult>("test_ai_advisor_connection", {
-      baseUrl,
-      model: model || null,
-    }),
-  askAiAdvisorLive: () => invoke<AiAdvisorLiveResponse>("ask_ai_advisor_live"),
-  cancelAiAdvisorLive: () => invoke<void>("cancel_ai_advisor_live"),
-  cancelAiAdvisorReview: (matchId?: string | null) =>
-    invoke<void>("cancel_ai_advisor_review", { matchId: matchId ?? null }),
-  generateMatchAiReview: (matchId: string, force = false) =>
-    invoke<MatchAiReview>("generate_match_ai_review", { matchId, force }),
-  getMatchAiReview: (matchId: string) =>
-    invoke<MatchAiReview | null>("get_match_ai_review", { matchId }),
-  listReviewableMatches: (limit = 5) =>
-    invoke<ReviewableMatchItem[]>("list_reviewable_matches", { limit }),
 
   getStreamOverlayState: () =>
     invoke<StreamOverlayState>("get_stream_overlay_state"),

@@ -127,6 +127,12 @@ jobs:
             ""
             "### 下载说明（Windows x64 绿色单文件）"
             "- **文件**：``HearthLens-${tag}.exe``（${sizeMb} MiB，下载后双击即可运行，无需安装）"
+            ""
+            "### macOS（Apple Silicon / Intel 通用版）下载与首次打开"
+            "- **文件**：``HearthLens-${tag}-universal.dmg``（同时附在同一 Release）"
+            "- 首次打开若提示「Apple 无法验证」，可任选以下任一方式放行："
+            "  1. **终端命令（推荐）**：拖入「应用程序」后执行 ``xattr -cr /Applications/HearthLens.app``；"
+            "  2. **系统设置**：双击拦截弹窗点「完成」→ 打开 **系统设置 → 隐私与安全性** → 底部点 **「仍要打开」**。"
           ) -join "`n"
 
           ($notes + "`n" + $footer) | Set-Content -Encoding UTF8 -LiteralPath "release-notes.md"

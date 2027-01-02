@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 // Keep only the last hand play. An opponent's REWIND tag can first appear *after*
 // ZONE=PLAY, so waiting for that tag would checkpoint an already mutated history.
 pub(super) struct BeforePlay {
-    pub(super) timeline: crate::ai_advisor::TimelineCollector,
     actor: Entity,
     player_played: HashMap<i32, PlayedCard>,
     opponent_played: HashMap<i32, PlayedCard>,
@@ -83,7 +82,6 @@ impl GameState {
                     drawn: self.drawn_from_base_entities.clone(),
                     orders: self.deck_orders.clone(),
                     graveyards: self.graveyards.clone(),
-                    timeline: self.timeline.clone(),
                     mechanics: self.mechanic_states.clone(),
                     secrets: self.secret_engine.clone(),
                     fatigue: self.player_fatigue.clone(),
@@ -280,7 +278,6 @@ impl GameState {
         self.drawn_from_base_entities = before.drawn;
         self.deck_orders = before.orders;
         self.graveyards = before.graveyards;
-        self.timeline = before.timeline;
         self.mechanic_states = before.mechanics;
         self.secret_engine = before.secrets;
         self.player_fatigue = before.fatigue;

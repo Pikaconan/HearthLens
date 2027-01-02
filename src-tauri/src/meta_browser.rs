@@ -2365,20 +2365,7 @@ fn empty_slice_response(key: &str, now_secs: i64, error: Option<String>) -> Meta
     }
 }
 
-/// Include legacy decks only when declared by the active source’s validated manifest.
-pub(crate) fn prior_descriptors(root: &Path, base: &str) -> Vec<MetaCloudSlice> {
-    let mut slices = default_meta_slices();
-    let dir = meta_cloud_cache_subdir(root, base);
-    if let Some(manifest) = read_manifest_cache(&dir, base, now_unix_secs()).0 {
-        for slice in manifest.slices {
-            if !slices.iter().any(|s| s.key == slice.key) {
-                slices.push(slice);
-            }
-        }
-    }
-    slices
-}
-
+#[cfg(test)]
 pub(crate) fn prior_slice(
     root: &Path,
     base: &str,

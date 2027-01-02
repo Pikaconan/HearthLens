@@ -8,6 +8,7 @@ streams structured overlay state snapshots to HearthLens over stdout (UTF-8 JSON
 import argparse
 import json
 import os
+import shlex
 import sys
 import threading
 import time
@@ -56,11 +57,227 @@ def _format_candidate_score(candidate: dict, best: bool, legacy_unit: str = "分
     return "最优" if best else f"{delta:+.1f}{legacy_unit}"
 
 
+V71_CHECKPOINT_RELPATHS = (
+    "checkpoints/v7.1/v62_cardid_val/best_mw.pt",
+    "checkpoints/v7.1/autonet_v4_pol/best.pt",
+    "checkpoints/v7.1/autonet_v4_val/best.pt",
+)
+V71_BASELINE_PATH = "exp/v62/v71_baseline.json"
+V7_BASELINE_PATH = "exp/v62/v7_baseline.json"
+CHECKPOINT_MODE_FLAGS = ("--v71", "--v7.1", "--v7", "--v62")
+
+
+def _split_windows_command(text: str):
+    """Split a Windows command string while honoring quoted paths anywhere.
+
+    The default shlex non-POSIX parser treats `--ckpt="old path/model.pt"` as
+    two tokens (`--ckpt="old` and `path/model.pt"`). This parser keeps spaces
+    inside double quotes and strips the surrounding quotes from tokens.
+    """
+    args = []
+    buf = []
+    in_quotes = False
+    for ch in text:
+        if ch == '"':
+            in_quotes = not in_quotes
+            continue
+        if ch.isspace() and not in_quotes:
+            if buf:
+                args.append("".join(buf))
+                buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        args.append("".join(buf))
+    return args
+
+
+def _command_args(cmd):
+    if isinstance(cmd, list):
+        return [str(arg) for arg in cmd]
+    if isinstance(cmd, str):
+        text = cmd.strip()
+        if not text:
+            return []
+        if os.name == "nt":
+            return _split_windows_command(text)
+        try:
+            return shlex.split(text, posix=True)
+        except ValueError:
+            return text.split()
+    return []
+
+
+def _backend_command_valid(profile: dict) -> bool:
+    args = [str(arg).strip() for arg in _command_args(profile.get("backend_command")) if str(arg).strip()]
+    if not args:
+        return False
+    return not args[0].startswith("-")
+
+
+def _profile_uses_checkpoint_flags(profile: dict) -> bool:
+    return any(arg in CHECKPOINT_MODE_FLAGS for arg in _command_args(profile.get("backend_command")))
+
+
+def _profile_has_model(profile: dict) -> bool:
+    args = [str(arg).strip() for arg in _command_args(profile.get("backend_command")) if str(arg).strip()]
+    if args and not _backend_command_valid(profile):
+        return False
+    if str(profile.get("model") or "").strip():
+        return True
+    return _profile_uses_checkpoint_flags(profile) and _backend_command_valid(profile)
+
+
+def _rewrite_backend_command(raw_cmd, flag: str):
+    """Drop --ckpt/old mode flags and inject a checkpoint-mode flag (never both)."""
+    args = _command_args(raw_cmd)
+    cleaned = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--ckpt":
+            if idx + 1 < len(args) and not args[idx + 1].startswith("--"):
+                idx += 2
+            else:
+                idx += 1
+            continue
+        if arg.startswith("--ckpt="):
+            idx += 1
+            continue
+        if arg in CHECKPOINT_MODE_FLAGS:
+            idx += 1
+            continue
+        cleaned.append(arg)
+        idx += 1
+    if cleaned and not str(cleaned[0]).strip().startswith("-"):
+        cleaned.append(flag)
+    return cleaned
+
+
+def _config_value_empty(value) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, dict)):
+        return len(value) == 0
+    return False
+
+
+FLAT_CONFIG_FIELDS = (
+    "deck_name",
+    "deck_code",
+    "custom_deck_code",
+    "own_deck_cards",
+    "deck_id",
+    "model",
+    "backend_command",
+    "active_deck",
+)
+
+
+def _merge_config_defaults(example, user) -> dict:
+    merged = dict(example) if isinstance(example, dict) else {}
+    if not isinstance(user, dict):
+        return merged
+    user_profiles = user.get("profiles")
+    user_has_profiles = "profiles" in user and not _config_value_empty(user_profiles)
+    user_has_flat_fields = any(key in user for key in FLAT_CONFIG_FIELDS)
+    if not user_has_profiles and user_has_flat_fields:
+        # Legacy flat configs predate multi-profile templates. Never inject
+        # example profiles/active_profile, otherwise upstream profiles.py
+        # switches the user's flat deck (e.g. 蛋战) to the template deck
+        # (e.g. 克苏恩德). Only fill missing runtime defaults below.
+        merged.pop("profiles", None)
+        merged.pop("active_profile", None)
+    for key, value in user.items():
+        if key in ("backend_command", "backend_cwd", "decks", "model") and _config_value_empty(
+            value
+        ) and not _config_value_empty(merged.get(key)):
+            continue
+        merged[key] = value
+    return merged
+
+
+def _config_declares_model_or_backend(raw) -> bool:
+    def entry_has(entry) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        model = entry.get("model")
+        if isinstance(model, str) and model.strip():
+            return True
+        cmd = entry.get("backend_command")
+        if isinstance(cmd, list) and any(str(arg).strip() for arg in cmd):
+            return True
+        if isinstance(cmd, str) and cmd.strip():
+            return True
+        profiles = entry.get("profiles")
+        if isinstance(profiles, dict):
+            return any(entry_has(item) for item in profiles.values())
+        if isinstance(profiles, list):
+            return any(entry_has(item) for item in profiles)
+        return False
+
+    return entry_has(raw)
+
+
+def _baseline_checkpoint_paths(hp_root: Path, baseline_rel: str):
+    baseline = hp_root / baseline_rel
+    data = _read_json(baseline)
+    if not isinstance(data, dict):
+        return None
+    checkpoints = data.get("checkpoints")
+    rels = []
+
+    def collect(value):
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if trimmed.lower().endswith(".pt"):
+                rels.append(trimmed)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+
+    collect(checkpoints)
+    if not rels:
+        return []
+    resolved = []
+    for rel in rels:
+        path = Path(rel)
+        if path.is_absolute():
+            resolved.append(path)
+            continue
+        primary = hp_root / path
+        if primary.is_file():
+            resolved.append(primary)
+        else:
+            alt = baseline.parent / path
+            resolved.append(alt if alt.is_file() else primary)
+    return resolved
+
+
+def _v71_checkpoints_complete(hp_root: Path) -> bool:
+    return all((hp_root / rel).is_file() for rel in V71_CHECKPOINT_RELPATHS)
+
+
+def _v7_checkpoints_complete(hp_root: Path) -> bool:
+    baseline = hp_root / V7_BASELINE_PATH
+    if not baseline.is_file():
+        return False
+    expected = _baseline_checkpoint_paths(hp_root, V7_BASELINE_PATH)
+    if not expected:
+        return False
+    return all(path.is_file() for path in expected)
+
+
 def _apply_backend_overrides(profile: dict, device: str) -> dict:
     cfg = dict(profile)
-    raw_cmd = cfg.get("backend_command")
-    if isinstance(raw_cmd, list) and raw_cmd:
-        cmd = [str(arg) for arg in raw_cmd]
+    args = _command_args(cfg.get("backend_command"))
+    if args:
+        cmd = list(args)
         first_norm = cmd[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
         if first_norm in ("python", "python.exe", "python3", "python3.exe"):
             cmd[0] = sys.executable
@@ -82,10 +299,10 @@ def _apply_backend_overrides(profile: dict, device: str) -> dict:
 
 
 def _backend_signature(profile: dict):
-    cmd = profile.get("backend_command")
+    cmd = _command_args(profile.get("backend_command"))
     return (
         str(profile.get("backend_cwd") or ""),
-        tuple(str(x) for x in cmd) if isinstance(cmd, list) else (),
+        tuple(cmd),
         str(profile.get("model") or ""),
         str(profile.get("decks") or ""),
         str(profile.get("blend") or ""),
@@ -127,6 +344,10 @@ class HeadlessHearthPilotBridge:
         self.tracker_lock = threading.Lock()
         self.request_lock = threading.Lock()
 
+        self.raw_config = _read_json(self.client_dir / "config.json")
+        self._allow_auto_checkpoint_mode = not _config_declares_model_or_backend(
+            self.raw_config
+        )
         self.cfg = self._load_config()
         self.names = _read_json(self.client_dir / "card_names_zh.json") or {}
         self.base_profile_name, self.base_profile = self._resolve_profile_config(self.cfg)
@@ -183,11 +404,11 @@ class HeadlessHearthPilotBridge:
         }
 
     def _load_config(self) -> dict:
-        raw = _read_json(self.client_dir / "config.json")
-        if raw is None:
-            raw = _read_json(self.client_dir / "config.example.json") or {}
-        cfg = {**self._DEFAULT_GLOBAL_CONFIG, **raw}
-        if "active_profile" not in raw and not cfg.get("profiles"):
+        example = _read_json(self.client_dir / "config.example.json") or {}
+        user = _read_json(self.client_dir / "config.json")
+        merged_raw = _merge_config_defaults(example, user or {})
+        cfg = {**self._DEFAULT_GLOBAL_CONFIG, **merged_raw}
+        if "active_profile" not in (user or {}) and not cfg.get("profiles"):
             cfg["active_profile"] = cfg.get("deck_name")
         cfg["active_profile"], _ = self._resolve_profile_config(cfg)
         return cfg
@@ -220,9 +441,44 @@ class HeadlessHearthPilotBridge:
                 merged["custom_deck_code"] = self.synced_deck["deck_code"]
                 if self.synced_deck["own_deck_cards"]:
                     merged["own_deck_cards"] = list(self.synced_deck["own_deck_cards"])
-            return _apply_backend_overrides(merged, self.device)
+            return _apply_backend_overrides(
+                self._adapt_checkpoint_mode(merged), self.device
+            )
         _, pcfg = self._resolve_profile_config(self.cfg, profile_id)
-        return _apply_backend_overrides(pcfg, self.device)
+        return _apply_backend_overrides(self._adapt_checkpoint_mode(pcfg), self.device)
+
+    def _model_file_exists(self, model) -> bool:
+        raw = str(model or "").strip()
+        if not raw:
+            return False
+        path = Path(raw)
+        if path.is_absolute():
+            return path.is_file()
+        return (self.client_dir / path).is_file() or (self.hp_root / path).is_file()
+
+    def _adapt_checkpoint_mode(self, profile: dict) -> dict:
+        if not self._allow_auto_checkpoint_mode:
+            return profile
+        if not _backend_command_valid(profile):
+            return profile
+        flag = None
+        if (self.hp_root / V71_BASELINE_PATH).is_file() and _v71_checkpoints_complete(
+            self.hp_root
+        ):
+            flag = "--v71"
+        elif (
+            not self._model_file_exists(profile.get("model"))
+            and (self.hp_root / V7_BASELINE_PATH).is_file()
+            and _v7_checkpoints_complete(self.hp_root)
+        ):
+            flag = "--v7"
+        if flag is None:
+            return profile
+        adapted = dict(profile)
+        adapted["backend_command"] = _rewrite_backend_command(
+            adapted.get("backend_command"), flag
+        )
+        return adapted
 
     def _profile_label(self, profile_id: str) -> str:
         if profile_id == AUTO_PROFILE_ID:
@@ -235,23 +491,28 @@ class HeadlessHearthPilotBridge:
         auto_deck_name = (
             self.synced_deck["name"] if self.synced_deck else self.base_profile["deck_name"]
         )
+        auto_profile = (
+            self.effective_profile
+            if self.active_profile_id == AUTO_PROFILE_ID
+            else self._build_effective_profile(AUTO_PROFILE_ID)
+        )
         entries = [
             {
                 "id": AUTO_PROFILE_ID,
                 "label": self._profile_label(AUTO_PROFILE_ID),
                 "deckName": auto_deck_name,
-                "hasModel": bool((self.base_profile.get("model") or "").strip()),
+                "hasModel": _profile_has_model(auto_profile),
                 "isAuto": True,
             }
         ]
         for name in self._list_profiles(self.cfg):
-            _, pcfg = self._resolve_profile_config(self.cfg, name)
+            pcfg = self._build_effective_profile(name)
             entries.append(
                 {
                     "id": name,
                     "label": name,
                     "deckName": str(pcfg.get("deck_name") or name),
-                    "hasModel": bool((pcfg.get("model") or "").strip()),
+                    "hasModel": _profile_has_model(pcfg),
                     "isAuto": False,
                 }
             )
@@ -388,7 +649,7 @@ class HeadlessHearthPilotBridge:
         dot = "emerald"
         phase = "ready"
         message = f"模型已就绪：{profile['deck_name']}"
-        if not (profile.get("model") or "").strip():
+        if not _profile_has_model(profile):
             dot, phase, error = "amber", "error", "当前配置尚未指定模型"
         else:
             try:
@@ -542,6 +803,15 @@ class HeadlessHearthPilotBridge:
                     "opponentClass": request.get("opponentClass", ""),
                     "hasCoin": bool(request.get("hasCoin")),
                 }
+            if request.get("choiceLayout") == "assemble":
+                response["_assemble_meta"] = {
+                    "body": request.get("assembleBodyCardId", ""),
+                    "options": {
+                        opt.get("entityId"): opt
+                        for opt in (request.get("choiceOptions") or [])
+                        if isinstance(opt, dict)
+                    },
+                }
             with self.tracker_lock:
                 if seq == self.req_seq and self.running:
                     self._apply_response(response)
@@ -553,6 +823,47 @@ class HeadlessHearthPilotBridge:
                     self.state["dotColor"] = "rose"
                     self.state["footer"] = "局面评估失败"
                     self._emit_state()
+
+    @staticmethod
+    def _assemble_request_option(opt: dict, meta_options):
+        if not isinstance(opt, dict) or not isinstance(meta_options, dict):
+            return None
+        for key in ("entityId", "EntityId", "entity_id", "EntityID"):
+            if key in opt:
+                value = opt.get(key)
+                if value in meta_options:
+                    return meta_options[value]
+                text = str(value)
+                for meta_key, meta_opt in meta_options.items():
+                    if str(meta_key) == text:
+                        return meta_opt
+        cid = opt.get("cardId") or opt.get("card_id") or opt.get("CardId")
+        if cid:
+            for meta_opt in meta_options.values():
+                if isinstance(meta_opt, dict) and str(
+                    meta_opt.get("cardId") or meta_opt.get("card_id") or ""
+                ) == str(cid):
+                    return meta_opt
+        return None
+
+    @classmethod
+    def _assemble_option_name(cls, name: str, opt: dict, meta_options) -> str:
+        req_opt = cls._assemble_request_option(opt, meta_options)
+        side = ""
+        slot = ""
+        for source in (opt, req_opt if isinstance(req_opt, dict) else {}):
+            if not isinstance(source, dict):
+                continue
+            if not side:
+                raw_side = str(source.get("assembleSide") or "").strip().lower()
+                side = {"left": "左", "right": "右"}.get(raw_side, "")
+            if not slot:
+                raw_slot = str(source.get("assembleSlot") or "").strip().lower()
+                slot = {"first": "前半", "second": "后半"}.get(raw_slot, "")
+        labels = [label for label in (side, slot) if label]
+        if not labels:
+            return name
+        return f"{name}（{' · '.join(labels)}）"
 
     def _apply_response(self, resp: dict, offline_replay: bool = False):
         if not resp.get("ok"):
@@ -616,10 +927,27 @@ class HeadlessHearthPilotBridge:
         if rtype == "choose":
             self._set_winrate(resp)
             self.state["lethalBanner"] = None
-            src_name = self._cname(resp.get("source", ""))
-            self.state["posteriorText"] = (
-                f"发现 / 抉择建议（来源：{src_name}）" if src_name else "发现 / 抉择建议"
+            assemble_meta = resp.get("_assemble_meta")
+            is_assemble = isinstance(assemble_meta, dict)
+            assemble_options = (
+                assemble_meta.get("options") if is_assemble else None
             )
+            body_id = (
+                str(assemble_meta.get("body") or "").strip()
+                if is_assemble
+                else ""
+            )
+            body_name = self._cname(body_id) if body_id else ""
+            if is_assemble:
+                src_name = body_name or self._cname(resp.get("source", ""))
+                self.state["posteriorText"] = (
+                    f"组装建议（本体：{body_name}）" if body_name else "组装建议"
+                )
+            else:
+                src_name = self._cname(resp.get("source", ""))
+                self.state["posteriorText"] = (
+                    f"发现 / 抉择建议（来源：{src_name}）" if src_name else "发现 / 抉择建议"
+                )
             options = []
             for i, opt in enumerate(resp.get("options", []), start=1):
                 cid = opt.get("cardId", "")
@@ -627,11 +955,14 @@ class HeadlessHearthPilotBridge:
                 has_wr = any(
                     isinstance(opt.get(k), (int, float)) for k in ("winProb", "winrateDelta")
                 )
+                name = self._cname(cid)
+                if is_assemble:
+                    name = self._assemble_option_name(name, opt, assemble_options)
                 options.append(
                     {
                         "index": i,
                         "cardId": cid,
-                        "name": self._cname(cid),
+                        "name": name,
                         "cost": int(opt.get("cost", 0) or 0),
                         "scoreText": score if (not opt.get("lethal") or has_wr) else "",
                         "lethal": bool(opt.get("lethal")),
@@ -643,7 +974,10 @@ class HeadlessHearthPilotBridge:
             self.state["mulligan"] = None
             self.state["advise"] = None
             ms = resp.get("elapsedMs", 0) or 0
-            self.state["footer"] = f"发现推荐完成 · {ms / 1000:.2f} 秒"
+            if is_assemble:
+                self.state["footer"] = f"组装推荐完成 · {ms / 1000:.2f} 秒"
+            else:
+                self.state["footer"] = f"发现推荐完成 · {ms / 1000:.2f} 秒"
             return
 
         # Advise response
@@ -887,6 +1221,15 @@ class HeadlessHearthPilotBridge:
                     response["_mulligan_meta"] = {
                         "opponentClass": request.get("opponentClass", ""),
                         "hasCoin": bool(request.get("hasCoin")),
+                    }
+                if request.get("choiceLayout") == "assemble":
+                    response["_assemble_meta"] = {
+                        "body": request.get("assembleBodyCardId", ""),
+                        "options": {
+                            opt.get("entityId"): opt
+                            for opt in (request.get("choiceOptions") or [])
+                            if isinstance(opt, dict)
+                        },
                     }
                 with self.tracker_lock:
                     if (

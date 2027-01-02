@@ -6,7 +6,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  BrainCircuit,
   Clock,
   Copy,
   Film,
@@ -36,10 +35,8 @@ import {
   type RecorderStatus,
   type RecordingListItem,
   type RecordingStorageSummary,
-  type ReviewableMatchItem,
 } from "../types/tracker";
 import { ReplayVideoModal, formatBytes, formatTime } from "./ReplayVideoModal";
-import { AiReviewModal } from "./AiReviewModal";
 
 type FormatFilter = "ALL" | "STANDARD" | "WILD" | "CASUAL" | "OTHER";
 type DateRangeFilter = "ALL" | "TODAY" | "7D" | "30D";
@@ -115,9 +112,6 @@ export const MatchStats: React.FC<Props> = ({
   const [deletingBusy, setDeletingBusy] = useState(false);
 
   const [activeReplayMatch, setActiveReplayMatch] = useState<MatchRecord | null>(null);
-  const [reviewableMatches, setReviewableMatches] = useState<Record<string, ReviewableMatchItem>>({});
-  const [aiAdvisorEnabled, setAiAdvisorEnabled] = useState(false);
-  const [activeAiReview, setActiveAiReview] = useState<ReviewableMatchItem | null>(null);
   const [rowMessage, setRowMessage] = useState<string | null>(null);
   const matchPageSeqRef = React.useRef(0);
   const recordingsSeqRef = React.useRef(0);
@@ -157,24 +151,6 @@ export const MatchStats: React.FC<Props> = ({
       }
     }
   }, [formatFilter, dateRangeFilter, deckFilter, resultFilter, initiative, opponent, page]);
-
-  const loadReviewables = useCallback(async () => {
-    try {
-      const map: Record<string, ReviewableMatchItem> = {};
-      for (const m of matchPage?.items ?? []) {
-        if (m.hasTimeline || m.hasReview) map[m.id] = { ...m, matchId: m.id };
-      }
-      setReviewableMatches(map);
-      const settings = await api.getSettings().catch(() => null);
-      setAiAdvisorEnabled(Boolean(settings?.aiAdvisorEnabled));
-    } catch {
-      // Older databases / disabled plugin: simply no AI review buttons.
-    }
-  }, [matchPage]);
-
-  useEffect(() => {
-    void loadReviewables();
-  }, [loadReviewables]);
 
   const fetchAllRecordings = useCallback(async () => {
     const seq = ++recordingsSeqRef.current;
@@ -1517,28 +1493,6 @@ export const MatchStats: React.FC<Props> = ({
                             )}
                             <td className="py-2.5 text-right">
                               <div className="inline-flex items-center justify-end gap-1">
-                                {reviewableMatches[m.id] && (
-                                  <button
-                                    type="button"
-                                    disabled={!aiAdvisorEnabled && !reviewableMatches[m.id].hasReview}
-                                    onClick={() => setActiveAiReview(reviewableMatches[m.id])}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--accent-text)] hover:brightness-105 transition disabled:opacity-45 disabled:cursor-not-allowed"
-                                    title={
-                                      !aiAdvisorEnabled && !reviewableMatches[m.id].hasReview
-                                        ? "请先开启「AI 军师与战后复盘」插件后再生成复盘"
-                                        : reviewableMatches[m.id].hasReview
-                                          ? "只读查看已缓存的 AI 深度复盘"
-                                          : "生成并查看该局的 AI 深度复盘"
-                                    }
-                                  >
-                                    <BrainCircuit className="h-3 w-3" />
-                                    {reviewableMatches[m.id].hasReview
-                                      ? "查看复盘"
-                                      : aiAdvisorEnabled
-                                        ? "AI 复盘"
-                                        : "需先启用"}
-                                  </button>
-                                )}
                                 <button
                                   onClick={() => handleRequestDeleteMatch(m)}
                                   className="rounded-lg p-1 text-[var(--text-tertiary)] hover:bg-rose-500/12 hover:text-rose-500 transition"
@@ -1897,20 +1851,6 @@ export const MatchStats: React.FC<Props> = ({
         />
       )}
 
-      {activeAiReview && (
-        <AiReviewModal
-          match={activeAiReview}
-          onClose={() => setActiveAiReview(null)}
-          onReviewUpdated={(matchId, hasReview) => {
-            setReviewableMatches((prev) =>
-              prev[matchId] ? { ...prev, [matchId]: { ...prev[matchId], hasReview } } : prev
-            );
-            setActiveAiReview((prev) =>
-              prev && prev.matchId === matchId ? { ...prev, hasReview } : prev
-            );
-          }}
-        />
-      )}
     </div>
   );
 };

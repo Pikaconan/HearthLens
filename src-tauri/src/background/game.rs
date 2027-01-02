@@ -158,7 +158,6 @@ fn process_log_line(
     };
 
     let log_ts_secs = parse_log_timestamp_secs(line);
-    let ai_enabled = state.settings.lock().unwrap().ai_advisor_enabled;
     let (in_game, turn, is_player_turn, finished_match) = {
         let mut gs = state.game_state.lock().unwrap();
         if let Some(tod) = log_ts_secs {
@@ -179,9 +178,6 @@ fn process_log_line(
             cached.as_slice()
         };
         let rec = gs.apply_event(event, card_db, decks_slice);
-        if ai_enabled {
-            gs.collect_ai_plays(card_db);
-        }
         (
             gs.in_game,
             (gs.turn + 1) / 2,
@@ -223,29 +219,7 @@ fn process_log_line(
             let deadline = Instant::now() + Duration::from_secs(4);
             *state.pending_stop_match.lock().unwrap() = Some((Some(rec.id.clone()), deadline));
         }
-        let timeline = ai_enabled.then(|| {
-            let mut gs = state.game_state.lock().unwrap();
-            let snap = gs.ai_compact_snapshot(card_db);
-            crate::ai_advisor::timeline_record(&rec, gs.timeline.finish(snap, &rec))
-        });
-        submit_match(state, app, rec, timeline);
-    }
-
-    if ai_enabled {
-        if matches!(step_milestone, Some("BEGIN_MULLIGAN") | Some("MAIN_READY")) {
-            let snap = {
-                let gs = state.game_state.lock().unwrap();
-                gs.ai_compact_snapshot(card_db)
-            };
-            state
-                .game_state
-                .lock()
-                .unwrap()
-                .timeline
-                .observe_step(step_milestone.unwrap(), snap);
-        }
-    } else if is_create_game {
-        state.game_state.lock().unwrap().clear_timeline();
+        submit_match(state, app, rec);
     }
 
     true

@@ -15,8 +15,6 @@ struct PersistedPendingQueue {
     #[serde(default)]
     matches: Vec<MatchRecord>,
     #[serde(default)]
-    timelines: std::collections::HashMap<String, crate::models::MatchTimelineRecord>,
-    #[serde(default)]
     recordings: Vec<RecordingInfo>,
 }
 
@@ -142,14 +140,7 @@ impl PendingQueue {
 
     fn retry(&mut self, storage: &Storage) -> (bool, bool) {
         let before = (self.data.matches.len(), self.data.recordings.len());
-        self.data.matches.retain(|rec| {
-            storage
-                .insert_with_timeline(rec, self.data.timelines.get(&rec.id))
-                .is_err()
-        });
-        self.data
-            .timelines
-            .retain(|id, _| self.data.matches.iter().any(|r| &r.id == id));
+        self.data.matches.retain(|rec| storage.insert_match(rec).is_err());
         let mut recorded = false;
         self.data.recordings.retain(|info| {
             // A checkpoint may lag behind SQLite after a crash. Do not overwrite
@@ -219,7 +210,6 @@ impl PendingQueue {
             return Err(err);
         }
         self.data.matches.retain(|m| m.id != id);
-        self.data.timelines.remove(id);
         self.data.recordings.retain_mut(|r| {
             if r.match_id.as_deref() != Some(id) {
                 return true;
@@ -264,24 +254,11 @@ pub(crate) fn delete_match(
     result
 }
 
-pub(crate) fn submit_match(
-    state: &AppState,
-    app: &AppHandle,
-    rec: MatchRecord,
-    timeline: Option<crate::models::MatchTimelineRecord>,
-) {
+pub(crate) fn submit_match(state: &AppState, app: &AppHandle, rec: MatchRecord) {
     let mut queue = state.pending.lock().unwrap();
     let before = queue.warning();
-    if let Some(t) = timeline {
-        queue.data.timelines.insert(rec.id.clone(), t);
-    }
-    let result = state
-        .storage
-        .lock()
-        .unwrap()
-        .insert_with_timeline(&rec, queue.data.timelines.get(&rec.id));
+    let result = state.storage.lock().unwrap().insert_match(&rec);
     if result.is_ok() {
-        queue.data.timelines.remove(&rec.id);
         let _ = app.emit("matches-updated", &rec);
         drop(queue);
         if state.stream_overlay.is_enabled() {
@@ -443,7 +420,6 @@ mod tests {
             &PersistedPendingQueue {
                 matches: vec![match_rec],
                 recordings: vec![rec_info],
-                timelines: Default::default(),
             },
         )
         .unwrap();
@@ -625,10 +601,6 @@ mod tests {
         let mut queue = PendingQueue::open(path.clone()).unwrap();
         let (m, rec) = fixture();
         queue.data.matches.push(m.clone());
-        queue.data.timelines.insert(
-            m.id.clone(),
-            crate::ai_advisor::timeline_record(&m, Default::default()),
-        );
         queue.data.recordings.push(rec.clone());
         queue.checkpoint().unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -638,8 +610,6 @@ mod tests {
         other.execute_batch("ROLLBACK").unwrap();
         let mut recovered = PendingQueue::open(path.clone()).unwrap();
         recovered.retry(&storage);
-        assert!(storage.get_match_timeline(&m.id).unwrap().is_some());
-        assert!(recovered.data.timelines.is_empty());
         assert_eq!(
             storage.get_recording(&rec.id).unwrap().unwrap().match_id,
             Some(m.id)

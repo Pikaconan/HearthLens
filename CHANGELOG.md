@@ -2,6 +2,21 @@
 
 本文件记录 HearthLens（炉镜，原 HSBuddy）各版本的更新内容。推送 `v*` 标签时，GitHub Actions 会自动截取对应版本段落作为 Release 说明。
 
+## v0.9.1 (2027-01-02)
+
+### 新增功能
+- **扩展插件精简为双卡中心**：彻底移除「AI 军师与战后复盘」（BYOK LLM / aiAdvisor）功能及前后端源码、浮窗面板、战绩复盘入口、AI 专用密钥存储与单测；扩展插件页仅保留 **HearthPilot** 与 **直播浮窗** 两个同级插件，老的 `settings.json`、浮窗布局 JSON 与 SQLite schema v2 数据均保持平滑向后兼容。
+- **HearthPilot 适配 v7.1**：环境体检与桥接支持 `v7.1` 三网集成权重（`checkpoints/v7.1/` 三文件，兼容 `v7` 权重与旧版单文件 `.pt` 回落与缺失项提示；自动改写 `backend_command`，严格移除 `--ckpt` 等互斥旧参数并注入 `--v71` / `--v7`，兼容旧扁平配置模板补全；新增 37.2.2「组装（Assemble）」四选一建议展示；新增 Apple Silicon `MPS` 探测与设备选项、macOS `.NET 10` 路径兜底及 `brew install --cask dotnet-sdk` 提示。
+- **全站卡图改走 `hsart://` 本地缓存**：Rust 注册异步自定义协议 `hsart`（兼容 macOS `hsart://localhost` 与 Windows `http://hsart.localhost`），统一共享 `reqwest::Client`、并发限流、singleflight 去重、JPEG/PNG 魔数校验、旧损坏缓存回源替换与 `atomic_file` 原子落盘；修复 Mac 打包版 WKWebView 直连卡图全站加载失败并提升双端加载速度；前端 `cardTileUrl` / `cardRenderUrl` 自动按运行环境切换，并清理 `OverlayApp` 的 `asset://` 覆盖竞态与 `HoverPreview` 图片失败永久隐藏问题。
+
+### 体验优化
+- **钉住发现池性能优化**：安全恢复候选卡详情预览隔离、发现池组件 `React.memo` + 行级 `useSyncExternalStore` 选中订阅（切换候选时列表主体不重渲染）、仅限 macOS 的滚动期悬停节流与异步解码；完整保留 macOS WKWebView 防横向抖动（scrollbar gutter）修复，Windows 交互与布局零变化。
+- **官网落地页文案精简**：面向玩家进一步简化首页文案表达，保持极简风格与多通道下载入口。
+
+### 文档与发版
+- **macOS `.dmg` 首次打开指引**：在 GitHub Release 说明与 `README.md` 补齐 Gatekeeper 拦截「Apple 无法验证」的两种放行方式（终端 `xattr -cr /Applications/HearthLens.app` 与「系统设置 → 隐私与安全性 → 仍要打开」）。
+- 5 处版本号同步 `0.9.1`；`README.md` 目录结构补齐 `card_art.rs`，联系邮箱保持纯文本 `pikaconan@qq.com`。
+
 ## v0.9.0 (2027-01-02)
 
 ### 新增功能 — 首次支持 macOS（Apple Silicon & Intel Universal `.dmg`）

@@ -6,10 +6,10 @@
 
 ## 下载与安装
 
-当前版本 **v0.9.0** 同时提供 Windows 与 macOS 双平台发布资产：
+当前版本 **v0.9.1** 同时提供 Windows 与 macOS 双平台发布资产：
 
-- **Windows x64 绿色单文件**：`HearthLens-v0.9.0.exe`（免安装，下载后双击即可运行，不写 Windows 注册表）
-- **macOS Universal（Apple Silicon M 系列 + Intel Mac）**：`HearthLens-v0.9.0-universal.dmg`（推荐从 GitHub Releases 下载）
+- **Windows x64 绿色单文件**：`HearthLens-v0.9.1.exe`（免安装，下载后双击即可运行，不写 Windows 注册表）
+- **macOS Universal（Apple Silicon M 系列 + Intel Mac）**：`HearthLens-v0.9.1-universal.dmg`（推荐从 GitHub Releases 下载）
 
 下载通道：
 
@@ -288,14 +288,14 @@ Windows 绿色免安装单文件（默认 `bundle.active=false`、`targets=[]` �
 npm.cmd run tauri build -- --no-bundle
 ```
 - 本地构建输出：`src-tauri/target/release/hearthlens.exe`（下载/复制后双击即可运行）
-- GitHub Release 发布资产：`HearthLens-vX.Y.Z.exe`（自动附带版本号的绿色单文件，如 `HearthLens-v0.9.0.exe`）
+- GitHub Release 发布资产：`HearthLens-vX.Y.Z.exe`（自动附带版本号的绿色单文件，如 `HearthLens-v0.9.1.exe`）
 
 macOS Universal 安装镜像（在 macOS 上执行，使用独立叠加配置生成 `.app` 与 `.dmg`）：
 ```bash
 npm run tauri build -- --config src-tauri/tauri.macos.conf.json --target universal-apple-darwin --bundles dmg
 ```
 - 本地构建输出：`src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg`
-- GitHub Release 发布资产：`HearthLens-vX.Y.Z-universal.dmg`（兼容 Apple Silicon 与 Intel Mac，如 `HearthLens-v0.9.0-universal.dmg`）
+- GitHub Release 发布资产：`HearthLens-vX.Y.Z-universal.dmg`（兼容 Apple Silicon 与 Intel Mac，如 `HearthLens-v0.9.1-universal.dmg`）
 
 ---
 

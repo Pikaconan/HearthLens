@@ -414,6 +414,11 @@ test("UpdateModal renders plain-text notes, browser actions, ignore state and ma
 test("Settings exposes automatic update check switch and Tauri registers check_app_update", () => {
   const settings = readFileSync("src/components/SettingsPage.tsx", "utf8");
   assert.match(settings, /启动时自动检查更新/);
+  assert.match(settings, /启动后静默检查一次新版本；发现新版本时仅提醒，点击「立即更新」后才会在验签通过时下载并替换重启/);
+  assert.equal(
+    settings.includes("仅提醒并通过系统浏览器打开下载链接，不会自动下载或替换程序"),
+    false
+  );
   assert.match(settings, /autoCheckUpdates/);
   const tauri = readFileSync("src/lib/tauri.ts", "utf8");
   assert.match(tauri, /checkAppUpdate: \(\) => invoke<UpdateCheckResult>\("check_app_update"\)/);

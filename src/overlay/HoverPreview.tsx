@@ -1,16 +1,36 @@
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Compass, Pin, X } from "lucide-react";
+import { Compass, Layers, Pin, X } from "lucide-react";
 import {
   DISCOVER_POOL_WIDTH_PX,
   PINNED_POOL_MAX_HEIGHT_CSS,
   PREVIEW_CARD_WIDTH_PX,
   PREVIEW_GAP_PX,
+  VIEWPORT_MARGIN_PX,
   computePreviewPosition,
+  getClassShortZh,
+  getCounterPoolFooterHint,
   getDiscoverPoolFooterHint,
+  getVisibleCounterPoolCards,
   getVisibleDiscoverCandidates,
+  isPoolCounter,
 } from "../lib/pinnedDiscoverPreview";
-import { cardRenderUrl, cardTileUrl, type CardInfo, type DiscoverPoolPreview } from "../types/tracker";
+import {
+  CLASS_META,
+  cardRenderUrl,
+  cardTileUrl,
+  type CardInfo,
+  type CounterCardEntry,
+  type DiscoverPoolPreview,
+  type MechanicCounter,
+} from "../types/tracker";
 import { type HoverItem, type OverlayTargets, ORIGIN_META } from "./targets";
+
+export type PreviewDetailCard = {
+  cardId: string;
+  name: string;
+  cost: number;
+  text: string;
+};
 
 interface HoverPreviewProps {
   hovered: HoverItem;
@@ -20,8 +40,8 @@ interface HoverPreviewProps {
   hoveredDiscoverInfo: DiscoverPoolPreview | null;
   showRelatedCards: boolean;
   pinned?: boolean;
-  hoveredCandidate?: CardInfo | null;
-  onCandidateHover?: (card: CardInfo | null) => void;
+  hoveredCandidate?: PreviewDetailCard | null;
+  onCandidateHover?: (card: PreviewDetailCard | null) => void;
   throttleHoverOnScroll?: boolean;
   onUnpin?: () => void;
   registerInteractiveTarget?: OverlayTargets["registerInteractiveTarget"];
@@ -437,6 +457,347 @@ const DiscoverPoolCard = memo(function DiscoverPoolCard({
   );
 });
 
+const CounterPoolRow = memo(function CounterPoolRow({
+  card,
+  selectionStore,
+  pinned,
+  onEnter,
+  onLeave,
+}: {
+  card: CounterCardEntry;
+  selectionStore: DiscoverSelectionStore;
+  pinned: boolean;
+  onEnter: (card: CounterCardEntry) => void;
+  onLeave: (card: CounterCardEntry) => void;
+}) {
+  const isSelected = useDiscoverSelection(selectionStore, card.cardId);
+  const classList =
+    card.classes && card.classes.length > 0
+      ? card.classes
+      : card.cardClass
+        ? [card.cardClass]
+        : [];
+  const primaryClass = (classList[0] || card.cardClass || "NEUTRAL").toUpperCase();
+  const classMeta = CLASS_META[primaryClass] ?? CLASS_META.NEUTRAL;
+  const classTitle = classList
+    .map((cls) => CLASS_META[cls.toUpperCase()]?.zh ?? cls)
+    .join(" / ");
+  const classShort = getClassShortZh(primaryClass);
+
+  return (
+    <div
+      onMouseEnter={pinned ? () => onEnter(card) : undefined}
+      onMouseLeave={pinned ? () => onLeave(card) : undefined}
+      title={classTitle ? `${card.name}（${classTitle}）` : card.name}
+      className={`relative flex items-center gap-1 overflow-hidden rounded-lg border px-1.5 py-1 text-[10px] transition ${
+        pinned ? "cursor-pointer " : ""
+      }${
+        isSelected
+          ? "border-amber-300/75 bg-slate-800/95 ring-1 ring-amber-400/35 brightness-110"
+          : pinned
+            ? "border-white/10 bg-slate-900/75 hover:border-sky-300/60 hover:brightness-110"
+            : "border-white/10 bg-slate-900/75"
+      }`}
+    >
+      <div
+        className="pointer-events-none absolute inset-y-0 right-0 w-2/3 opacity-35 bg-cover bg-center"
+        style={{
+          backgroundImage: `linear-gradient(to right, var(--ov-card-fade-from, rgba(20,20,24,0.96)) 5%, var(--ov-card-fade-to, rgba(20,20,24,0.16)) 100%), url(${cardTileUrl(card.cardId)})`,
+        }}
+      />
+      <span className="relative flex h-4 w-4 shrink-0 items-center justify-center rounded bg-sky-500/30 text-[9px] font-bold text-sky-200 tabular-nums">
+        {card.cost}
+      </span>
+      <span
+        className="relative inline-flex shrink-0 items-center gap-0.5 rounded px-0.5 py-px text-[8px] font-bold leading-none text-slate-100"
+        style={{ backgroundColor: `${classMeta.color}33`, border: `1px solid ${classMeta.color}66` }}
+      >
+        <span
+          className="h-1.5 w-1.5 rounded-full shrink-0"
+          style={{ backgroundColor: classMeta.color }}
+        />
+        <span>{classShort}</span>
+      </span>
+      <span className="relative min-w-0 flex-1 truncate font-medium text-slate-100">
+        {card.name}
+      </span>
+      {card.count > 1 && (
+        <span className="relative shrink-0 rounded bg-amber-500/25 px-1 text-[9px] font-bold text-amber-200 tabular-nums">
+          ×{card.count}
+        </span>
+      )}
+    </div>
+  );
+});
+
+const CounterPoolCard = memo(function CounterPoolCard({
+  counter,
+  side,
+  pinned,
+  selectionStore,
+  onCandidateHover,
+  onUnpin,
+  registerScrollContainer,
+  throttleHoverOnScroll,
+}: {
+  counter: MechanicCounter;
+  side?: "player" | "opponent";
+  pinned: boolean;
+  selectionStore: DiscoverSelectionStore;
+  onCandidateHover?: (card: PreviewDetailCard | null) => void;
+  onUnpin?: () => void;
+  registerScrollContainer?: OverlayTargets["registerScrollContainer"];
+  throttleHoverOnScroll: boolean;
+}) {
+  const cards = counter.cards ?? [];
+  const { shown } = getVisibleCounterPoolCards(cards, pinned);
+  const footerHint = getCounterPoolFooterHint(cards, pinned);
+  const isOpponent = side === "opponent" || counter.label.startsWith("敌方");
+  const titleText = counter.poolTitle
+    ? `${isOpponent ? "敌方" : "我方"} · ${counter.poolTitle}`
+    : counter.label;
+
+  const onCandidateHoverRef = useRef(onCandidateHover);
+  onCandidateHoverRef.current = onCandidateHover;
+  const pointerInsideListRef = useRef(false);
+  const pendingCardRef = useRef<CounterCardEntry | null>(null);
+  const scrollCooldownRef = useRef(false);
+  const scrollCooldownTimerRef = useRef<number | null>(null);
+  const hoverIntentTimerRef = useRef<number | null>(null);
+  const leaveClearTimerRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTopRef = useRef(0);
+
+  const clearTimer = (timerRef: { current: number | null }) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
+    return () => {
+      clearTimer(scrollCooldownTimerRef);
+      clearTimer(hoverIntentTimerRef);
+      clearTimer(leaveClearTimerRef);
+      scrollCooldownRef.current = false;
+      pointerInsideListRef.current = false;
+      pendingCardRef.current = null;
+      lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
+    };
+  }, [pinned, counter.id, throttleHoverOnScroll]);
+
+  const setScrollContainerNode = useCallback(
+    (el: HTMLDivElement | null) => {
+      scrollContainerRef.current = el;
+      lastScrollTopRef.current = el?.scrollTop ?? 0;
+      registerScrollContainer?.("discover-pool-pinned")?.(el);
+    },
+    [registerScrollContainer]
+  );
+
+  const startScrollCooldown = () => {
+    if (!throttleHoverOnScroll) return;
+    clearTimer(hoverIntentTimerRef);
+    clearTimer(leaveClearTimerRef);
+    scrollCooldownRef.current = true;
+    clearTimer(scrollCooldownTimerRef);
+    scrollCooldownTimerRef.current = window.setTimeout(() => {
+      scrollCooldownTimerRef.current = null;
+      scrollCooldownRef.current = false;
+      const pending = pendingCardRef.current;
+      pendingCardRef.current = null;
+      if (pointerInsideListRef.current && pending) {
+        onCandidateHoverRef.current?.(pending);
+      }
+    }, SCROLL_HOVER_COOLDOWN_MS);
+  };
+
+  const detectScrollShift = () => {
+    if (!throttleHoverOnScroll) return;
+    const top = scrollContainerRef.current?.scrollTop;
+    if (top === undefined || top === lastScrollTopRef.current) return;
+    lastScrollTopRef.current = top;
+    startScrollCooldown();
+  };
+
+  const handlePinnedListScroll = () => {
+    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? lastScrollTopRef.current;
+    startScrollCooldown();
+  };
+
+  const handlePinnedListMouseLeave = () => {
+    if (!throttleHoverOnScroll) {
+      pointerInsideListRef.current = false;
+      return;
+    }
+    clearTimer(scrollCooldownTimerRef);
+    clearTimer(hoverIntentTimerRef);
+    clearTimer(leaveClearTimerRef);
+    pointerInsideListRef.current = false;
+    pendingCardRef.current = null;
+    scrollCooldownRef.current = false;
+    lastScrollTopRef.current = scrollContainerRef.current?.scrollTop ?? 0;
+    onCandidateHoverRef.current?.(null);
+  };
+
+  const handleCardMouseEnter = useCallback(
+    (c: CounterCardEntry) => {
+      pointerInsideListRef.current = true;
+      if (!throttleHoverOnScroll) {
+        onCandidateHoverRef.current?.(c);
+        return;
+      }
+      detectScrollShift();
+      if (scrollCooldownRef.current) {
+        clearTimer(hoverIntentTimerRef);
+        clearTimer(leaveClearTimerRef);
+        pendingCardRef.current = c;
+        return;
+      }
+      clearTimer(leaveClearTimerRef);
+      pendingCardRef.current = c;
+      clearTimer(hoverIntentTimerRef);
+      hoverIntentTimerRef.current = window.setTimeout(() => {
+        hoverIntentTimerRef.current = null;
+        if (scrollCooldownRef.current || !pointerInsideListRef.current) return;
+        const pending = pendingCardRef.current;
+        pendingCardRef.current = null;
+        if (pending) onCandidateHoverRef.current?.(pending);
+      }, HOVER_INTENT_DELAY_MS);
+    },
+    [throttleHoverOnScroll]
+  );
+
+  const handleCardMouseLeave = useCallback(
+    (c: CounterCardEntry) => {
+      if (!throttleHoverOnScroll) {
+        onCandidateHoverRef.current?.(null);
+        return;
+      }
+      detectScrollShift();
+      clearTimer(hoverIntentTimerRef);
+      if (pendingCardRef.current?.cardId === c.cardId) {
+        pendingCardRef.current = null;
+      }
+      if (scrollCooldownRef.current) return;
+      clearTimer(leaveClearTimerRef);
+      leaveClearTimerRef.current = window.setTimeout(() => {
+        leaveClearTimerRef.current = null;
+        if (scrollCooldownRef.current || !pointerInsideListRef.current) return;
+        pendingCardRef.current = null;
+        onCandidateHoverRef.current?.(null);
+      }, HOVER_INTENT_DELAY_MS);
+    },
+    [throttleHoverOnScroll]
+  );
+
+  return (
+    <div
+      style={pinned ? { maxHeight: PINNED_POOL_MAX_HEIGHT_CSS } : undefined}
+      className={`w-[272px] rounded-2xl glass-panel p-2.5 shadow-2xl ${
+        pinned ? "flex flex-col overflow-hidden" : "space-y-1.5"
+      }`}
+    >
+      <div className="border-b border-white/10 pb-1.5 shrink-0">
+        <div className="flex items-center justify-between gap-1.5">
+          <div
+            className={`flex min-w-0 items-center gap-1.5 text-[11px] font-bold ${
+              counter.tone === "purple"
+                ? "text-purple-300"
+                : isOpponent
+                  ? "text-rose-300"
+                  : "text-sky-300"
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{titleText}</span>
+          </div>
+          {pinned && (
+            <div className="flex shrink-0 items-center gap-1">
+              <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-400/35 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                <Pin className="h-2.5 w-2.5" />
+                已锁定
+              </span>
+              <button
+                type="button"
+                onClick={onUnpin}
+                title="关闭并解锁牌池 (Esc)"
+                aria-label="关闭并解锁牌池"
+                className="rounded-md p-0.5 text-slate-300 hover:bg-white/15 hover:text-white transition cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+        {counter.poolSubtitle && (
+          <div className="mt-0.5 text-[10px] text-slate-300 leading-snug">
+            {counter.poolSubtitle}
+          </div>
+        )}
+      </div>
+
+      {shown.length === 0 ? (
+        <div className="mt-1.5 rounded-xl border border-dashed border-white/15 bg-slate-900/50 px-2.5 py-3 text-center space-y-1">
+          <div className="text-[11px] font-semibold text-slate-200">
+            当前复读池为空（0 张）
+          </div>
+          {counter.details.slice(0, 2).map((line, i) => (
+            <div key={i} className="text-[10px] text-slate-400 leading-snug">
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : pinned ? (
+        <div
+          ref={setScrollContainerNode}
+          data-discover-pool-scroll="pinned"
+          onScroll={handlePinnedListScroll}
+          onMouseEnter={() => {
+            pointerInsideListRef.current = true;
+          }}
+          onMouseLeave={handlePinnedListMouseLeave}
+          className="mt-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5"
+        >
+          <div className="grid grid-cols-2 gap-1">
+            {shown.map((c) => (
+              <CounterPoolRow
+                key={`cp-${c.cardId}`}
+                card={c}
+                selectionStore={selectionStore}
+                pinned
+                onEnter={handleCardMouseEnter}
+                onLeave={handleCardMouseLeave}
+              />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-1">
+          {shown.map((c) => (
+            <CounterPoolRow
+              key={`cp-${c.cardId}`}
+              card={c}
+              selectionStore={selectionStore}
+              pinned={false}
+              onEnter={handleCardMouseEnter}
+              onLeave={handleCardMouseLeave}
+            />
+          ))}
+        </div>
+      )}
+
+      {footerHint && (
+        <div className="text-center text-[9px] text-slate-400 shrink-0">
+          {footerHint}
+        </div>
+      )}
+    </div>
+  );
+});
+
 export function HoverPreview({
   hovered,
   locale,
@@ -452,7 +813,8 @@ export function HoverPreview({
   registerInteractiveTarget,
   registerScrollContainer,
 }: HoverPreviewProps) {
-  const [internalHoveredCandidate, setInternalHoveredCandidate] = useState<CardInfo | null>(null);
+  const [internalHoveredCandidate, setInternalHoveredCandidate] =
+    useState<PreviewDetailCard | null>(null);
   const selectionStoreRef = useRef<DiscoverSelectionStore | null>(null);
   if (!selectionStoreRef.current) {
     selectionStoreRef.current = createDiscoverSelectionStore();
@@ -463,6 +825,21 @@ export function HoverPreview({
   useEffect(() => {
     setInternalHoveredCandidate(null);
   }, [pinned, hovered.targetKey, hoveredDiscoverInfo]);
+
+  // If a live-updating pinned counter pool removes the currently hovered card
+  // (including when the pool becomes empty and Rust omits `cards` from JSON),
+  // clear the stale detail preview so it never sticks permanently.
+  const isHoveredPoolCounter =
+    hovered.kind === "counter" && isPoolCounter(hovered.counter);
+  const hoveredCounterCards = isHoveredPoolCounter ? hovered.counter.cards : undefined;
+  useEffect(() => {
+    if (!isHoveredPoolCounter) return;
+    const currentCards = hoveredCounterCards ?? [];
+    setInternalHoveredCandidate((prev) => {
+      if (!prev) return null;
+      return currentCards.some((c) => c.cardId === prev.cardId) ? prev : null;
+    });
+  }, [isHoveredPoolCounter, hoveredCounterCards]);
 
   const activeHoveredCandidate = pinned
     ? hoveredCandidate !== undefined
@@ -477,7 +854,7 @@ export function HoverPreview({
   }, [selectionStore, activeCandidateId]);
 
   const handleCandidateHoverChange = useCallback(
-    (card: CardInfo | null) => {
+    (card: PreviewDetailCard | null) => {
       selectionStore.setActiveCardId(card?.cardId ?? null);
       setInternalHoveredCandidate(card);
       onCandidateHover?.(card);
@@ -490,6 +867,64 @@ export function HoverPreview({
   const openLeftDefault = hovered.rect.left > window.innerWidth / 2;
 
   if (hovered.kind === "counter") {
+    if (isPoolCounter(hovered.counter)) {
+      const cards = hovered.counter.cards ?? [];
+      const estHeight = cards.length > 0 ? 360 : 180;
+      const { openLeft, leftPx, topPx } = computePreviewPosition({
+        anchorRect: hovered.rect,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        totalWidth: DISCOVER_POOL_WIDTH_PX,
+        estHeight,
+        pinned,
+      });
+      const canPlaceRight =
+        leftPx + DISCOVER_POOL_WIDTH_PX + PREVIEW_GAP_PX + PREVIEW_CARD_WIDTH_PX <=
+        window.innerWidth - VIEWPORT_MARGIN_PX;
+      const canPlaceLeft =
+        leftPx - PREVIEW_GAP_PX - PREVIEW_CARD_WIDTH_PX >= VIEWPORT_MARGIN_PX;
+      const detailOnLeft = openLeft ? canPlaceLeft : !canPlaceRight && canPlaceLeft;
+
+      return (
+        <div
+          ref={pinned ? registerInteractiveTarget?.("pinned-discover-preview") : undefined}
+          data-pinned-discover={pinned ? "true" : undefined}
+          data-counter-pool-preview="true"
+          style={{ left: `${leftPx}px`, top: `${topPx}px` }}
+          className={`${
+            pinned ? "pointer-events-auto" : "pointer-events-none"
+          } fixed z-50`}
+        >
+          <CounterPoolCard
+            counter={hovered.counter}
+            side={hovered.side}
+            pinned={pinned}
+            selectionStore={selectionStore}
+            onCandidateHover={handleCandidateHoverChange}
+            onUnpin={onUnpin}
+            registerScrollContainer={registerScrollContainer}
+            throttleHoverOnScroll={throttleHoverOnScroll}
+          />
+          {pinned && activeHoveredCandidate && (
+            <div
+              className="pointer-events-none absolute top-0"
+              style={
+                detailOnLeft
+                  ? { right: `${DISCOVER_POOL_WIDTH_PX + PREVIEW_GAP_PX}px` }
+                  : { left: `${DISCOVER_POOL_WIDTH_PX + PREVIEW_GAP_PX}px` }
+              }
+            >
+              <CandidateDetailPanel
+                card={activeHoveredCandidate}
+                locale={locale}
+                cachedRenderSrc={mergedRenderSrc}
+              />
+            </div>
+          )}
+        </div>
+      );
+    }
+
     const leftPx = openLeftDefault
       ? Math.max(12, hovered.rect.left - 268)
       : Math.min(window.innerWidth - 268, hovered.rect.right + 10);

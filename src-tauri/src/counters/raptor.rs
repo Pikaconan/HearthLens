@@ -190,6 +190,7 @@ pub(super) fn build_raptor_counters(
                 "每从手牌施放一张法术消耗 1 层".to_string(),
                 "旧奥秘触发 / 延迟弃牌不消耗层数；归 0 自动隐藏".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -209,6 +210,7 @@ pub(super) fn build_raptor_counters(
                     "满月已升起：本局你的卡牌法力值消耗为（1）点".to_string(),
                     "月相演变已完成".to_string(),
                 ],
+                ..Default::default()
             });
         } else if state.aviana_turns_remaining > 0 {
             out.push(MechanicCounter {
@@ -225,6 +227,7 @@ pub(super) fn build_raptor_counters(
                     "每个己方回合开始时推进 1 回合".to_string(),
                     "满月后本局所有卡牌法力值消耗为（1）点".to_string(),
                 ],
+                ..Default::default()
             });
         } else {
             out.push(MechanicCounter {
@@ -237,6 +240,7 @@ pub(super) fn build_raptor_counters(
                     "尚未触发月相演变".to_string(),
                     "打出艾维娜后开启为期三回合的月相演变".to_string(),
                 ],
+                ..Default::default()
             });
         }
     }
@@ -265,6 +269,7 @@ pub(super) fn build_raptor_counters(
                 ),
                 "被沉默后死亡仍计；被变形后再死亡不计".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -292,6 +297,7 @@ pub(super) fn build_raptor_counters(
                 ),
                 "每使用过一次本随从，困住张数 +1".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -325,6 +331,7 @@ pub(super) fn build_raptor_counters(
                     )
                 },
             ],
+            ..Default::default()
         });
     }
 }

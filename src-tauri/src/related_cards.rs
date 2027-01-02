@@ -148,4 +148,52 @@ mod tests {
         assert!(etc_rel.iter().any(|c| c.card_id == "CORE_CS2_029"));
         assert!(etc_rel.iter().any(|c| c.card_id == "CORE_CS2_024"));
     }
+
+    #[test]
+    fn test_related_cards_beatrix_returns_embedded_minion() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_rel_beatrix"), "zhCN");
+        db.insert_card_for_test(CardInfo {
+            dbf_id: 126621,
+            card_id: "JAIL_397".to_string(),
+            name: "指挥官碧阿崔克丝".to_string(),
+            cost: 4,
+            card_class: "PALADIN".to_string(),
+            rarity: "LEGENDARY".to_string(),
+            card_type: "MINION".to_string(),
+            set: "ESCAPEFROM_VIOLET_HOLD".to_string(),
+            collectible: true,
+            ..Default::default()
+        });
+        db.insert_card_for_test(CardInfo {
+            dbf_id: 126618,
+            card_id: "JAIL_394".to_string(),
+            name: "血色斗士".to_string(),
+            cost: 2,
+            card_class: "PALADIN".to_string(),
+            rarity: "RARE".to_string(),
+            card_type: "MINION".to_string(),
+            set: "ESCAPEFROM_VIOLET_HOLD".to_string(),
+            collectible: true,
+            ..Default::default()
+        });
+        let deck = Deck {
+            id: "d-beatrix".to_string(),
+            name: "碧阿崔克丝测试".to_string(),
+            hero_class: "PALADIN".to_string(),
+            format: 2,
+            deck_code: "AAEC".to_string(),
+            cards: vec![
+                DeckCardEntry { dbf_id: 126621, count: 1, sideboard_owner: None },
+                DeckCardEntry { dbf_id: 126618, count: 1, sideboard_owner: Some(126621) },
+            ],
+            created_at: 0,
+            updated_at: 0,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+        let rel = resolve_related_cards("JAIL_397", &db, Some(&deck));
+        assert_eq!(rel.len(), 1);
+        assert_eq!(rel[0].card_id, "JAIL_394");
+        assert_eq!(rel[0].name, "血色斗士");
+    }
 }

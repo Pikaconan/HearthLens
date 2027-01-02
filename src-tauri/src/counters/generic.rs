@@ -475,6 +475,7 @@ pub(super) fn build_generic_counters(
             sub_text,
             tone: tone.to_string(),
             details,
+            ..Default::default()
         });
     }
 
@@ -530,6 +531,7 @@ pub(super) fn build_generic_counters(
             sub_text,
             tone: tone.to_string(),
             details,
+            ..Default::default()
         });
     }
 
@@ -554,6 +556,7 @@ pub(super) fn build_generic_counters(
                 format!("愤怒残魂 原 7 费 → 预计当前 {} 费", est_cost),
                 "每次回合切换自动清零".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -591,6 +594,7 @@ pub(super) fn build_generic_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 
@@ -671,6 +675,7 @@ pub(super) fn build_generic_counters(
             sub_text,
             tone: tone.to_string(),
             details,
+            ..Default::default()
         });
     }
 
@@ -695,6 +700,7 @@ pub(super) fn build_generic_counters(
                 format!("失控龙蛙 原 6 费 → 预计当前 {} 费", est_cost),
                 "优先依据 PlayerEntity OVERLOAD_THIS_GAME / OVERLOAD_OWED 标签累计".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -717,6 +723,7 @@ pub(super) fn build_generic_counters(
                 format!("地狱公爵预计获得 +{0}/+{0}（当前 {1}/{1}）", buff, 2 + buff),
                 "按真实弃牌事件去重统计".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -742,6 +749,7 @@ pub(super) fn build_generic_counters(
                 format!("穆拉丁的奋战 原 9 费 → 预计当前 {} 费", est_cost),
                 "仅统计真实攻击结算，取消的拟攻击不计".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -764,6 +772,7 @@ pub(super) fn build_generic_counters(
                 format!("友方角色总攻击：{} 次", state.friendly_attacks),
                 "仅统计真实攻击结算，取消的拟攻击不计".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -788,6 +797,7 @@ pub(super) fn build_generic_counters(
                 format!("科技恐龙 原 7 费 → 预计当前 {} 费", est_cost),
                 "含幸运币与衍生/发现/创建/变形来源，不含初始套牌普通牌".to_string(),
             ],
+            ..Default::default()
         });
     }
     // 11. Friendly Treants died this game (Splintered Reality)
@@ -816,6 +826,7 @@ pub(super) fn build_generic_counters(
                 ),
                 "仅统计树人随从死亡（不含古树等非树人）".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -840,6 +851,7 @@ pub(super) fn build_generic_counters(
                 format!("贪婪的邪能钓鱼者 原 6 费 → 预计当前 {} 费", est_cost),
                 "仅统计从手牌真实施放的邪能法术（排除延迟弃牌与奥秘入墓）".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -864,6 +876,7 @@ pub(super) fn build_generic_counters(
                 format!("明根捕食花 原 6 费 → 预计当前 {} 费", est_cost),
                 "优先依据 NUM_TIMES_HERO_POWER_USED_THIS_GAME 标签，缺标签时按 HERO_POWER PLAY 块兜底".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -897,6 +910,7 @@ pub(super) fn build_generic_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 

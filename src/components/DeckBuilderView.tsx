@@ -26,10 +26,13 @@ import {
 } from "../types/tracker";
 import {
   CONSTRUCTED_CLASSES,
+  BEATRIX_DBF_ID,
+  BEATRIX_SIDEBOARD_SIZE,
   ETC_DBF_ID,
   ETC_SIDEBOARD_SIZE,
   ZILLIAX_DBF_ID,
   ZILLIAX_MODULE_COUNT,
+  addBeatrixSideboardCard,
   addCardToMain,
   addEtcSideboardCard,
   addFabledPackageCards,
@@ -38,8 +41,10 @@ import {
   canonicalKeyForDbf,
   findFabledCompanionOwner,
   findFabledPackageByCard,
+  getBeatrixAddBlockReason,
   getEtcAddBlockReason,
   getMainAddBlockReason,
+  isBeatrixCard,
   isEtcCard,
   isSideboardOwnerCard,
   isZilliaxCard,
@@ -125,13 +130,14 @@ function previewFromInfo(dbfId: number, info?: BuilderCardInfo): CardPreviewData
 interface PickerCardPoolProps {
   layout: "images" | "list";
   items: CardBrowserItem[];
-  pickerTarget: "main" | "etc";
+  pickerTarget: "main" | "etc" | "beatrix";
   deckState: Pick<BuilderDeckState, "heroClass" | "format" | "cards">;
   lookup: ReadonlyMap<number, BuilderCardInfo>;
   fabledPackages: BuilderFabledPackage[];
   mainCountMap: ReadonlyMap<number, number>;
   combinedCopyMap: ReadonlyMap<string, { total: number; maxEntry: number; legendary: boolean; dbfId: number; name: string }>;
   etcSelectedDbfIds: ReadonlySet<number>;
+  beatrixSelectedDbfIds: ReadonlySet<number>;
   failedCardImages: Record<string, boolean>;
   onActivate: (item: BuilderCardInfo) => void;
   onRemove: (item: BuilderCardInfo) => void;
@@ -148,6 +154,7 @@ const PickerCardPool = React.memo(function PickerCardPool({
   mainCountMap,
   combinedCopyMap,
   etcSelectedDbfIds,
+  beatrixSelectedDbfIds,
   failedCardImages,
   onActivate,
   onRemove,
@@ -157,12 +164,18 @@ const PickerCardPool = React.memo(function PickerCardPool({
   for (const dbfId of etcSelectedDbfIds) {
     etcSelectedCanonicalKeys.add(canonicalKeyForDbf(dbfId, lookup));
   }
+  const beatrixSelectedCanonicalKeys = new Set<string>();
+  for (const dbfId of beatrixSelectedDbfIds) {
+    beatrixSelectedCanonicalKeys.add(canonicalKeyForDbf(dbfId, lookup));
+  }
   const getTileState = (item: CardBrowserItem) => {
     const info = item as BuilderCardInfo;
     const reason =
       pickerTarget === "etc"
         ? getEtcAddBlockReason(deckState, info, lookup, fabledPackages)
-        : getMainAddBlockReason(deckState, info, lookup, fabledPackages);
+        : pickerTarget === "beatrix"
+          ? getBeatrixAddBlockReason(deckState, info, lookup, fabledPackages)
+          : getMainAddBlockReason(deckState, info, lookup, fabledPackages);
     const ownCount = mainCountMap.get(info.dbfId) ?? 0;
     const canonical = canonicalCardKey(info.cardId, info.name);
     const quota = combinedCopyMap.get(canonical);
@@ -171,9 +184,17 @@ const PickerCardPool = React.memo(function PickerCardPool({
       quota?.legendary || info.rarity?.toUpperCase() === "LEGENDARY" ? 1 : 2;
     const inEtc =
       etcSelectedDbfIds.has(info.dbfId) || etcSelectedCanonicalKeys.has(canonical);
+    const inBeatrix =
+      beatrixSelectedDbfIds.has(info.dbfId) || beatrixSelectedCanonicalKeys.has(canonical);
+    const inSideboard = pickerTarget === "etc" ? inEtc : pickerTarget === "beatrix" ? inBeatrix : false;
     const badge =
-      pickerTarget === "etc" ? (inEtc ? "1/1" : "0/1") : `${current}/${limit}`;
-    const canRemove = pickerTarget === "etc" ? inEtc : ownCount > 0;
+      pickerTarget === "etc" || pickerTarget === "beatrix"
+        ? inSideboard
+          ? "1/1"
+          : "0/1"
+        : `${current}/${limit}`;
+    const canRemove =
+      pickerTarget === "etc" || pickerTarget === "beatrix" ? inSideboard : ownCount > 0;
     const fabledPkg = findFabledPackageByCard(info, fabledPackages);
     return {
       info,
@@ -181,7 +202,7 @@ const PickerCardPool = React.memo(function PickerCardPool({
       disabled: Boolean(reason),
       current,
       limit,
-      inEtc,
+      inSideboard,
       badge,
       canRemove,
       isFabledMain: Boolean(fabledPkg),
@@ -192,10 +213,11 @@ const PickerCardPool = React.memo(function PickerCardPool({
     return (
       <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-2">
         {items.map((item) => {
-          const { info, reason, disabled, current, limit, inEtc, badge, canRemove, isFabledMain } =
+          const { info, reason, disabled, current, inSideboard, badge, canRemove, isFabledMain } =
             getTileState(item);
           const imageFailed = Boolean(failedCardImages[info.cardId]);
-          const highlighted = pickerTarget === "etc" ? inEtc : current > 0;
+          const highlighted =
+            pickerTarget === "etc" || pickerTarget === "beatrix" ? inSideboard : current > 0;
           return (
             <div
               key={`${info.dbfId}-${info.cardId}`}
@@ -259,7 +281,7 @@ const PickerCardPool = React.memo(function PickerCardPool({
                 )}
                 {highlighted && (
                   <span className="absolute right-1.5 top-1.5 rounded-md bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow">
-                    ×{pickerTarget === "etc" ? 1 : current}
+                    ×{pickerTarget === "etc" || pickerTarget === "beatrix" ? 1 : current}
                   </span>
                 )}
                 {disabled && reason && (
@@ -437,7 +459,7 @@ export const DeckBuilderView: React.FC<Props> = ({
   const [cards, setCards] = useState<BuilderCardEntry[]>([]);
   const [lookup, setLookup] = useState<Map<number, BuilderCardInfo>>(new Map());
   const [builderMeta, setBuilderMeta] = useState<DeckBuilderMeta | null>(null);
-  const [pickerTarget, setPickerTarget] = useState<"main" | "etc">("main");
+  const [pickerTarget, setPickerTarget] = useState<"main" | "etc" | "beatrix">("main");
   const [pickerLayout, setPickerLayout] = useState<"images" | "list">("list");
   const [failedCardImages, setFailedCardImages] = useState<Record<string, boolean>>({});
   const [issuesExpanded, setIssuesExpanded] = useState(true);
@@ -552,9 +574,17 @@ export const DeckBuilderView: React.FC<Props> = ({
       sortBy: "cost",
       sortDir: "asc",
       ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
-      ...(costFilter !== "ALL" ? { costs: [Number(costFilter)] } : {}),
+      ...(pickerTarget === "beatrix"
+        ? { costs: [2] }
+        : costFilter !== "ALL"
+          ? { costs: [Number(costFilter)] }
+          : {}),
       ...(rarityFilter !== "ALL" ? { rarities: [rarityFilter] } : {}),
-      ...(typeFilter !== "ALL" ? { cardTypes: [typeFilter] } : {}),
+      ...(pickerTarget === "beatrix"
+        ? { cardTypes: ["MINION"] }
+        : typeFilter !== "ALL"
+          ? { cardTypes: [typeFilter] }
+          : {}),
       ...(heroClass === "DEATHKNIGHT" && runeFilter !== "ALL"
         ? { runes: [runeFilter] }
         : {}),
@@ -586,6 +616,7 @@ export const DeckBuilderView: React.FC<Props> = ({
     heroClass,
     format,
     page,
+    pickerTarget,
     dbTick,
     step,
   ]);
@@ -622,9 +653,19 @@ export const DeckBuilderView: React.FC<Props> = ({
     return null;
   }, [mainCountMap, lookup]);
 
+  const beatrixOwnerDbfId = useMemo(() => {
+    for (const dbfId of mainCountMap.keys()) {
+      if (dbfId === BEATRIX_DBF_ID) return dbfId;
+      const info = lookup.get(dbfId);
+      if (info && isBeatrixCard(info)) return dbfId;
+    }
+    return null;
+  }, [mainCountMap, lookup]);
+
   useEffect(() => {
     if (pickerTarget === "etc" && etcOwnerDbfId == null) setPickerTarget("main");
-  }, [pickerTarget, etcOwnerDbfId]);
+    if (pickerTarget === "beatrix" && beatrixOwnerDbfId == null) setPickerTarget("main");
+  }, [pickerTarget, etcOwnerDbfId, beatrixOwnerDbfId]);
 
   const etcRows = useMemo(
     () =>
@@ -650,6 +691,32 @@ export const DeckBuilderView: React.FC<Props> = ({
     [cards, lookup]
   );
   const etcCount = etcRows.reduce((sum, entry) => sum + entry.count, 0);
+
+  const beatrixRows = useMemo(
+    () =>
+      beatrixOwnerDbfId == null
+        ? []
+        : cards.filter(
+            (entry) =>
+              entry.sideboardOwner === beatrixOwnerDbfId && entry.count > 0
+          ),
+    [cards, beatrixOwnerDbfId]
+  );
+  const beatrixSelectedDbfIds = useMemo(
+    () => new Set(beatrixRows.map((entry) => entry.dbfId)),
+    [beatrixRows]
+  );
+  const beatrixSelectedCanonicalKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of beatrixRows) set.add(canonicalKeyForDbf(entry.dbfId, lookup));
+    return set;
+  }, [beatrixRows, lookup]);
+  const mainCanonicalKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const dbfId of mainCountMap.keys()) set.add(canonicalKeyForDbf(dbfId, lookup));
+    return set;
+  }, [mainCountMap, lookup]);
+  const beatrixCount = beatrixRows.reduce((sum, entry) => sum + entry.count, 0);
 
   const zilliaxRows = useMemo(
     () =>
@@ -701,6 +768,18 @@ export const DeckBuilderView: React.FC<Props> = ({
     }
     return map;
   }, [validation, etcOwnerDbfId]);
+
+  const beatrixRowIssues = useMemo(() => {
+    const map = new Map<number, string[]>();
+    for (const issue of validation.errors) {
+      if (issue.ownerDbfId == null || issue.dbfId == null) continue;
+      if (beatrixOwnerDbfId != null && issue.ownerDbfId !== beatrixOwnerDbfId) continue;
+      const list = map.get(issue.dbfId) ?? [];
+      list.push(issue.message);
+      map.set(issue.dbfId, list);
+    }
+    return map;
+  }, [validation, beatrixOwnerDbfId]);
 
   const zilliaxRowIssues = useMemo(() => {
     const map = new Map<number, string[]>();
@@ -780,12 +859,20 @@ export const DeckBuilderView: React.FC<Props> = ({
       const reason =
         pickerTarget === "etc"
           ? getEtcAddBlockReason(deckState, item, lookup, fabledPackages)
-          : getMainAddBlockReason(deckState, item, lookup, fabledPackages);
+          : pickerTarget === "beatrix"
+            ? getBeatrixAddBlockReason(deckState, item, lookup, fabledPackages)
+            : getMainAddBlockReason(deckState, item, lookup, fabledPackages);
       if (reason) return;
       if (pickerTarget === "etc") {
         rememberCard(item);
         if (etcOwnerDbfId == null) return;
         setCards((prev) => addEtcSideboardCard(prev, item.dbfId, etcOwnerDbfId));
+        return;
+      }
+      if (pickerTarget === "beatrix") {
+        rememberCard(item);
+        if (beatrixOwnerDbfId == null) return;
+        setCards((prev) => addBeatrixSideboardCard(prev, item.dbfId, beatrixOwnerDbfId));
         return;
       }
       const fabledPkg = findFabledPackageByCard(item, fabledPackages);
@@ -797,7 +884,16 @@ export const DeckBuilderView: React.FC<Props> = ({
         setCards((prev) => addCardToMain(prev, item));
       }
     },
-    [pickerTarget, deckState, lookup, fabledPackages, rememberCard, rememberCards, etcOwnerDbfId]
+    [
+      pickerTarget,
+      deckState,
+      lookup,
+      fabledPackages,
+      rememberCard,
+      rememberCards,
+      etcOwnerDbfId,
+      beatrixOwnerDbfId,
+    ]
   );
 
   const handleTileRemove = useCallback(
@@ -806,11 +902,14 @@ export const DeckBuilderView: React.FC<Props> = ({
       if (pickerTarget === "etc") {
         if (etcOwnerDbfId == null) return;
         setCards((prev) => removeSideboardCard(prev, item.dbfId, etcOwnerDbfId));
+      } else if (pickerTarget === "beatrix") {
+        if (beatrixOwnerDbfId == null) return;
+        setCards((prev) => removeSideboardCard(prev, item.dbfId, beatrixOwnerDbfId));
       } else {
         setCards((prev) => removeCardFromMain(prev, item.dbfId, fabledPackages));
       }
     },
-    [pickerTarget, etcOwnerDbfId, fabledPackages]
+    [pickerTarget, etcOwnerDbfId, beatrixOwnerDbfId, fabledPackages]
   );
 
   const handleCardImageError = useCallback((cardId: string) => {
@@ -836,6 +935,12 @@ export const DeckBuilderView: React.FC<Props> = ({
     if (etcOwnerDbfId == null) return;
     setHovered(null);
     setCards((prev) => removeSideboardCard(prev, dbfId, etcOwnerDbfId));
+  };
+
+  const handleBeatrixRemove = (dbfId: number) => {
+    if (beatrixOwnerDbfId == null) return;
+    setHovered(null);
+    setCards((prev) => removeSideboardCard(prev, dbfId, beatrixOwnerDbfId));
   };
 
   const handleToggleModule = (moduleDbfId: number) => {
@@ -972,6 +1077,9 @@ export const DeckBuilderView: React.FC<Props> = ({
       "zilliax_invalid_module",
       "unsupported_sideboard_owner",
       "sideboard_card_count",
+      "beatrix_not_minion",
+      "beatrix_invalid_cost",
+      "beatrix_main_conflict",
       "fabled_orphan_companion",
       "fabled_companion_count",
       "fabled_in_sideboard",
@@ -980,17 +1088,44 @@ export const DeckBuilderView: React.FC<Props> = ({
 
   const rawItems = pageData?.items ?? [];
   const visibleItems = useMemo(() => {
-    if (pickerTarget !== "etc") return rawItems;
-    return rawItems.filter(
-      (item) =>
-        !isSideboardOwnerCard(item) &&
-        !isZilliaxModuleCard(item) &&
-        !findFabledPackageByCard(item, fabledPackages) &&
-        !findFabledCompanionOwner(item.dbfId, fabledPackages) &&
-        !etcSelectedDbfIds.has(item.dbfId) &&
-        !etcSelectedCanonicalKeys.has(canonicalCardKey(item.cardId, item.name))
-    );
-  }, [rawItems, pickerTarget, etcSelectedDbfIds, etcSelectedCanonicalKeys, fabledPackages]);
+    if (pickerTarget === "etc") {
+      return rawItems.filter(
+        (item) =>
+          !isSideboardOwnerCard(item) &&
+          !isZilliaxModuleCard(item) &&
+          !findFabledPackageByCard(item, fabledPackages) &&
+          !findFabledCompanionOwner(item.dbfId, fabledPackages) &&
+          !etcSelectedDbfIds.has(item.dbfId) &&
+          !etcSelectedCanonicalKeys.has(canonicalCardKey(item.cardId, item.name))
+      );
+    }
+    if (pickerTarget === "beatrix") {
+      return rawItems.filter((item) => {
+        const canonical = canonicalCardKey(item.cardId, item.name);
+        return (
+          (item.cardType ?? "").trim().toUpperCase() === "MINION" &&
+          item.cost === 2 &&
+          !isSideboardOwnerCard(item) &&
+          !isZilliaxModuleCard(item) &&
+          !findFabledPackageByCard(item, fabledPackages) &&
+          !findFabledCompanionOwner(item.dbfId, fabledPackages) &&
+          !beatrixSelectedDbfIds.has(item.dbfId) &&
+          !beatrixSelectedCanonicalKeys.has(canonical) &&
+          !mainCanonicalKeys.has(canonical)
+        );
+      });
+    }
+    return rawItems;
+  }, [
+    rawItems,
+    pickerTarget,
+    etcSelectedDbfIds,
+    etcSelectedCanonicalKeys,
+    beatrixSelectedDbfIds,
+    beatrixSelectedCanonicalKeys,
+    mainCanonicalKeys,
+    fabledPackages,
+  ]);
 
   const maxCurve = Math.max(1, ...validation.manaCurve);
   const targetSize = validation.targetSize;
@@ -1224,7 +1359,11 @@ export const DeckBuilderView: React.FC<Props> = ({
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
               <Search className="h-4 w-4 text-[var(--accent)]" />
-              {pickerTarget === "etc" ? "选择乐队备牌" : "选择卡牌"}
+              {pickerTarget === "etc"
+                ? "选择乐队备牌"
+                : pickerTarget === "beatrix"
+                  ? "选择指挥官碧阿崔克丝内置随从"
+                  : "选择卡牌"}
               <span className="text-[11px] font-normal text-[var(--text-tertiary)]">
                 {CLASS_META[heroClass]?.zh ?? heroClass} · {format === 2 ? "标准模式" : "狂野模式"}
               </span>
@@ -1279,6 +1418,29 @@ export const DeckBuilderView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setPickerTarget("main")}
+                className="apple-btn-secondary shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+              >
+                返回主牌库选卡
+              </button>
+            </div>
+          )}
+
+          {pickerTarget === "beatrix" && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/12 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+              <div className="min-w-0">
+                <div className="font-semibold">
+                  正在为指挥官碧阿崔克丝挑选随从（{beatrixCount}/{builderMeta?.maxBeatrixSideboard ?? BEATRIX_SIDEBOARD_SIZE}）
+                </div>
+                <div className="text-[11px] opacity-85">
+                  选择 1 张 2 费随从，对局开始洗入 10 张复制，主牌库不可重复携带
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerTarget("main");
+                  setPage(1);
+                }}
                 className="apple-btn-secondary shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium"
               >
                 返回主牌库选卡
@@ -1374,7 +1536,11 @@ export const DeckBuilderView: React.FC<Props> = ({
             )}
             {!queryLoading && !queryError && visibleItems.length === 0 && (
               <div className="rounded-xl border border-dashed border-[var(--border)] py-8 text-center text-xs text-[var(--text-tertiary)]">
-                {pickerTarget === "etc" ? "没有可加入乐队备牌的候选卡" : "没有符合条件的卡牌"}
+                {pickerTarget === "etc"
+                  ? "没有可加入乐队备牌的候选卡"
+                  : pickerTarget === "beatrix"
+                    ? "没有可放入指挥官碧阿崔克丝的 2 费随从（需与主牌库互斥）"
+                    : "没有符合条件的卡牌"}
               </div>
             )}
 
@@ -1388,6 +1554,7 @@ export const DeckBuilderView: React.FC<Props> = ({
               mainCountMap={mainCountMap}
               combinedCopyMap={combinedCopyMap}
               etcSelectedDbfIds={etcSelectedDbfIds}
+              beatrixSelectedDbfIds={beatrixSelectedDbfIds}
               failedCardImages={failedCardImages}
               onActivate={handleTileActivate}
               onRemove={handleTileRemove}
@@ -1775,6 +1942,78 @@ export const DeckBuilderView: React.FC<Props> = ({
                             type="button"
                             onClick={() => handleEtcRemove(entry.dbfId)}
                             title="移除该备牌"
+                            className="rounded-md p-1 text-[var(--text-tertiary)] hover:text-rose-500"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Commander Beatrix sideboard */}
+            {beatrixOwnerDbfId != null && (
+              <div className="space-y-1.5 rounded-xl border border-amber-500/30 bg-amber-500/8 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      指挥官碧阿崔克丝 ({beatrixCount}/{builderMeta?.maxBeatrixSideboard ?? BEATRIX_SIDEBOARD_SIZE})
+                    </div>
+                    <div className="text-[10px] text-amber-700/80 dark:text-amber-200/75">
+                      选择 1 张 2 费随从，对局开始洗入 10 张复制，主牌库不可重复携带
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerTarget(pickerTarget === "beatrix" ? "main" : "beatrix");
+                      setPage(1);
+                    }}
+                    className={
+                      pickerTarget === "beatrix"
+                        ? "apple-btn-primary shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                        : "apple-btn-secondary shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    }
+                  >
+                    {pickerTarget === "beatrix" ? "返回主牌库选卡" : "挑选随从"}
+                  </button>
+                </div>
+                {beatrixRows.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-amber-500/30 py-3 text-center text-[11px] text-[var(--text-tertiary)]">
+                    尚未选择 2 费随从（点击“挑选随从”并从左侧选卡）
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {beatrixRows.map((entry) => {
+                      const info = lookup.get(entry.dbfId);
+                      const issues = beatrixRowIssues.get(entry.dbfId) ?? [];
+                      return (
+                        <div
+                          key={`beatrix-${entry.dbfId}`}
+                          onMouseEnter={(e) => showHover(previewFromInfo(entry.dbfId, info), e.currentTarget)}
+                          onMouseLeave={() => setHovered(null)}
+                          title={issues.join("；")}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-[11px] ${
+                            issues.length > 0
+                              ? "border-rose-500/35 bg-rose-500/10"
+                              : "border-amber-500/25 bg-[var(--bg-elevated)]"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500/20 text-[10px] font-bold text-amber-800 dark:text-amber-200">
+                              {info?.cost ?? 0}
+                            </span>
+                            <span className="truncate text-[var(--text-primary)]">
+                              {info?.name ?? `卡牌 #${entry.dbfId}`}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleBeatrixRemove(entry.dbfId)}
+                            title="移除该内置随从"
                             className="rounded-md p-1 text-[var(--text-tertiary)] hover:text-rose-500"
                           >
                             <X className="h-3 w-3" />

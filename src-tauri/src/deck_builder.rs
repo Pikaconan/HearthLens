@@ -18,10 +18,13 @@ pub const ETC_CARD_ID: &str = "ETC_080";
 pub const ETC_DBF_ID: u32 = 90749;
 pub const ZILLIAX_CARD_ID: &str = "TOY_330";
 pub const ZILLIAX_DBF_ID: u32 = 102983;
+pub const BEATRIX_CARD_ID: &str = "JAIL_397";
+pub const BEATRIX_DBF_ID: u32 = 126621;
 pub const RENATHAL_CARD_IDS: &[&str] = &["REV_018", "CORE_REV_018"];
 pub const RENATHAL_DBF_IDS: &[u32] = &[79767, 111689];
 pub const ETC_SIDEBOARD_SIZE: u32 = 3;
 pub const ZILLIAX_MODULE_COUNT: u32 = 2;
+pub const BEATRIX_SIDEBOARD_SIZE: u32 = 1;
 
 /// Authoritative Fabled (奇闻) package definitions (verified against HearthstoneJSON zhCN
 /// and real meta deck codes: main + companions are all written into the mainboard, count=1).
@@ -146,6 +149,17 @@ pub fn is_zilliax_card_id(card_id: &str) -> bool {
     up == ZILLIAX_CARD_ID || up.ends_with("_TOY_330")
 }
 
+pub fn is_beatrix_card_id(card_id: &str) -> bool {
+    card_id.trim().eq_ignore_ascii_case(BEATRIX_CARD_ID)
+}
+
+pub fn is_beatrix_info(info: &CardInfo) -> bool {
+    info.dbf_id == BEATRIX_DBF_ID
+        || is_beatrix_card_id(&info.card_id)
+        || (info.card_type.trim().eq_ignore_ascii_case("MINION")
+            && info.name.trim() == "指挥官碧阿崔克丝")
+}
+
 pub fn is_renathal_card_id(card_id: &str) -> bool {
     let up = card_id.trim().to_uppercase();
     RENATHAL_CARD_IDS.iter().any(|id| id.eq_ignore_ascii_case(&up))
@@ -162,7 +176,7 @@ pub fn is_zilliax_module(info: &CardInfo) -> bool {
 }
 
 pub fn is_sideboard_owner_card(info: &CardInfo) -> bool {
-    is_etc_card_id(&info.card_id) || is_zilliax_card_id(&info.card_id)
+    is_etc_card_id(&info.card_id) || is_zilliax_card_id(&info.card_id) || is_beatrix_info(info)
 }
 
 fn is_default_hero_portrait(info: &CardInfo) -> bool {
@@ -418,6 +432,8 @@ pub fn validate_built_deck(
     let mut has_renathal = false;
     let mut etc_owner_main: Option<u32> = None;
     let mut zilliax_owner_main: Option<u32> = None;
+    let mut beatrix_owner_main: Option<u32> = None;
+    let mut main_canonical_keys: BTreeSet<String> = BTreeSet::new();
     let mut main_infos: Vec<&CardInfo> = Vec::new();
 
     for (&dbf_id, &count) in &main_counts {
@@ -433,6 +449,14 @@ pub fn validate_built_deck(
         if dbf_id == ZILLIAX_DBF_ID || info.is_some_and(|i| is_zilliax_card_id(&i.card_id)) {
             zilliax_owner_main = Some(dbf_id);
         }
+        if dbf_id == BEATRIX_DBF_ID || info.is_some_and(is_beatrix_info) {
+            beatrix_owner_main = Some(dbf_id);
+        }
+        let main_key = match info {
+            Some(i) => canonical_card_key(&i.card_id, &i.name),
+            None => format!("DBF_{}", dbf_id).to_uppercase(),
+        };
+        main_canonical_keys.insert(main_key);
         let Some(info) = info else {
             issues.push(BuilderIssue::new(
                 "card_missing",
@@ -624,6 +648,8 @@ pub fn validate_built_deck(
             owner_dbf == ETC_DBF_ID || owner_info.is_some_and(|i| is_etc_card_id(&i.card_id));
         let owner_is_zilliax = owner_dbf == ZILLIAX_DBF_ID
             || owner_info.is_some_and(|i| is_zilliax_card_id(&i.card_id));
+        let owner_is_beatrix =
+            owner_dbf == BEATRIX_DBF_ID || owner_info.is_some_and(is_beatrix_info);
         if !owner_in_main {
             issues.push(BuilderIssue::new(
                 "orphan_sideboard",
@@ -633,7 +659,7 @@ pub fn validate_built_deck(
             ));
             continue;
         }
-        if !owner_is_etc && !owner_is_zilliax {
+        if !owner_is_etc && !owner_is_zilliax && !owner_is_beatrix {
             issues.push(BuilderIssue::new(
                 "unsupported_sideboard_owner",
                 format!("不支持的备牌拥有者：「{}」", owner_name),
@@ -689,8 +715,10 @@ pub fn validate_built_deck(
                 }
                 if dbf_id == ETC_DBF_ID
                     || dbf_id == ZILLIAX_DBF_ID
+                    || dbf_id == BEATRIX_DBF_ID
                     || is_etc_card_id(&info.card_id)
                     || is_zilliax_card_id(&info.card_id)
+                    || is_beatrix_info(info)
                 {
                     issues.push(BuilderIssue::new(
                         "sideboard_nested_owner",
@@ -769,6 +797,137 @@ pub fn validate_built_deck(
                 }
                 etc_sideboard_infos.push(info);
             }
+        } else if owner_is_beatrix {
+            if group_total != BEATRIX_SIDEBOARD_SIZE {
+                issues.push(BuilderIssue::new(
+                    "beatrix_sideboard_size",
+                    format!(
+                        "指挥官碧阿崔克丝需选择 {} 张 2 费随从（当前 {} 张）",
+                        BEATRIX_SIDEBOARD_SIZE, group_total
+                    ),
+                    None,
+                    Some(owner_dbf),
+                ));
+            }
+            for (&dbf_id, &count) in group {
+                let info = card_db.get_by_dbf(dbf_id);
+                let name = display_name(card_db, dbf_id);
+                if count != 1 {
+                    issues.push(BuilderIssue::new(
+                        "sideboard_card_count",
+                        format!("指挥官碧阿崔克丝中的「{}」只能放 1 张", name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                let Some(info) = info else {
+                    issues.push(BuilderIssue::new(
+                        "card_missing",
+                        format!("未识别的卡牌 #{}", dbf_id),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                    continue;
+                };
+                if fabled_main_by_dbf.contains_key(&dbf_id)
+                    || fabled_companion_owner.contains_key(&dbf_id)
+                {
+                    issues.push(BuilderIssue::new(
+                        "fabled_in_sideboard",
+                        format!("奇闻卡牌「{}」不能放入指挥官碧阿崔克丝", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                    continue;
+                }
+                if dbf_id == ETC_DBF_ID
+                    || dbf_id == ZILLIAX_DBF_ID
+                    || dbf_id == BEATRIX_DBF_ID
+                    || is_etc_card_id(&info.card_id)
+                    || is_zilliax_card_id(&info.card_id)
+                    || is_beatrix_info(info)
+                {
+                    issues.push(BuilderIssue::new(
+                        "sideboard_nested_owner",
+                        format!("指挥官碧阿崔克丝不能包含备牌拥有者卡牌「{}」", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                    continue;
+                }
+                if is_zilliax_module(info) {
+                    issues.push(BuilderIssue::new(
+                        "sideboard_module_token",
+                        format!("奇利亚斯模块「{}」不能放入指挥官碧阿崔克丝", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                    continue;
+                }
+                if is_default_hero_portrait(info) {
+                    issues.push(BuilderIssue::new(
+                        "default_hero_card",
+                        format!("默认英雄头像「{}」不能加入套牌", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                    continue;
+                }
+                if !info.collectible {
+                    issues.push(BuilderIssue::new(
+                        "card_not_collectible",
+                        format!("「{}」不是可收藏卡牌", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                if !info.card_type.trim().eq_ignore_ascii_case("MINION") {
+                    issues.push(BuilderIssue::new(
+                        "beatrix_not_minion",
+                        format!("「{}」不是随从牌（指挥官碧阿崔克丝只能放入 2 费随从）", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                if info.cost != 2 {
+                    issues.push(BuilderIssue::new(
+                        "beatrix_invalid_cost",
+                        format!(
+                            "「{}」法力值消耗为 {}（指挥官碧阿崔克丝只能放入 2 费随从）",
+                            info.name, info.cost
+                        ),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                if !card_matches_class(info, &hero_class) {
+                    issues.push(BuilderIssue::new(
+                        "card_class_illegal",
+                        format!("「{}」不属于当前职业", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                if !is_set_legal_for_format(&info.set, format) {
+                    let mode = if format == 2 { "标准" } else { "狂野" };
+                    issues.push(BuilderIssue::new(
+                        "card_set_illegal",
+                        format!("「{}」不属于{}模式", info.name, mode),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                let canonical = canonical_card_key(&info.card_id, &info.name);
+                if main_canonical_keys.contains(&canonical) {
+                    issues.push(BuilderIssue::new(
+                        "beatrix_main_conflict",
+                        format!("已放入指挥官碧阿崔克丝的「{}」不能再加入主牌库", info.name),
+                        Some(dbf_id),
+                        Some(owner_dbf),
+                    ));
+                }
+                etc_sideboard_infos.push(info);
+            }
         } else {
             if group_total != ZILLIAX_MODULE_COUNT {
                 issues.push(BuilderIssue::new(
@@ -828,6 +987,19 @@ pub fn validate_built_deck(
             issues.push(BuilderIssue::new(
                 "zilliax_module_size",
                 format!("奇利亚斯模块需选择 {} 个（当前 0 个）", ZILLIAX_MODULE_COUNT),
+                None,
+                Some(owner),
+            ));
+        }
+    }
+    if let Some(owner) = beatrix_owner_main {
+        if !sb_counts.contains_key(&owner) {
+            issues.push(BuilderIssue::new(
+                "beatrix_sideboard_size",
+                format!(
+                    "指挥官碧阿崔克丝需选择 {} 张 2 费随从（当前 0 张）",
+                    BEATRIX_SIDEBOARD_SIZE
+                ),
                 None,
                 Some(owner),
             ));
@@ -963,6 +1135,8 @@ fn build_deck_text(name: &str, validated: &ValidatedBuiltDeck, card_db: &CardDb)
             || owner == ZILLIAX_DBF_ID
         {
             "奇利亚斯模块"
+        } else if owner_info.is_some_and(is_beatrix_info) || owner == BEATRIX_DBF_ID {
+            "内置随从"
         } else {
             "备牌"
         };
@@ -1056,12 +1230,15 @@ pub fn build_deck_builder_meta(card_db: &CardDb) -> DeckBuilderMeta {
         etc_dbf_id: ETC_DBF_ID,
         zilliax_card_id: ZILLIAX_CARD_ID.to_string(),
         zilliax_dbf_id: ZILLIAX_DBF_ID,
+        beatrix_card_id: BEATRIX_CARD_ID.to_string(),
+        beatrix_dbf_id: BEATRIX_DBF_ID,
         renathal_card_ids: RENATHAL_CARD_IDS.iter().map(|s| s.to_string()).collect(),
         renathal_dbf_ids: RENATHAL_DBF_IDS.to_vec(),
         default_deck_size: DEFAULT_DECK_SIZE,
         renathal_deck_size: RENATHAL_DECK_SIZE,
         max_etc_sideboard: ETC_SIDEBOARD_SIZE,
         max_zilliax_modules: ZILLIAX_MODULE_COUNT,
+        max_beatrix_sideboard: BEATRIX_SIDEBOARD_SIZE,
     }
 }
 
@@ -2765,5 +2942,274 @@ mod tests {
         )
         .unwrap_err();
         assert!(missing.contains("卡组不存在"));
+    }
+
+    #[test]
+    fn beatrix_validation_mutual_exclusion_cost_type_skin_guard_and_meta() {
+        let mut db = test_db();
+        let beatrix = card(
+            BEATRIX_DBF_ID,
+            "JAIL_397",
+            "指挥官碧阿崔克丝",
+            4,
+            "PALADIN",
+            "LEGENDARY",
+            "MINION",
+            "ESCAPEFROM_VIOLET_HOLD",
+            true,
+            Some(3),
+            Some(5),
+            None,
+        );
+        let skin1 = card(
+            200001,
+            "HERO_04bq",
+            "高阶指挥官碧阿崔克丝",
+            0,
+            "PALADIN",
+            "FREE",
+            "HERO",
+            "HERO_SKINS",
+            false,
+            None,
+            None,
+            None,
+        );
+        let skin2 = card(
+            200002,
+            "HERO_04bw",
+            "符文之缚碧阿崔克丝",
+            0,
+            "PALADIN",
+            "FREE",
+            "HERO",
+            "HERO_SKINS",
+            false,
+            None,
+            None,
+            None,
+        );
+        let valid_2_minion = card(
+            126618,
+            "JAIL_394",
+            "血色斗士",
+            2,
+            "PALADIN",
+            "RARE",
+            "MINION",
+            "ESCAPEFROM_VIOLET_HOLD",
+            true,
+            Some(3),
+            Some(2),
+            None,
+        );
+        let valid_2_reprint = card(
+            226618,
+            "CORE_JAIL_394",
+            "血色斗士",
+            2,
+            "PALADIN",
+            "RARE",
+            "MINION",
+            "CORE",
+            true,
+            Some(3),
+            Some(2),
+            None,
+        );
+        let bad_3_minion = card(
+            200010,
+            "BAD_3_MINION",
+            "三费随从",
+            3,
+            "PALADIN",
+            "COMMON",
+            "MINION",
+            "CORE",
+            true,
+            Some(3),
+            Some(3),
+            None,
+        );
+        let bad_2_spell = card(
+            200011,
+            "BAD_2_SPELL",
+            "二费法术",
+            2,
+            "PALADIN",
+            "COMMON",
+            "SPELL",
+            "CORE",
+            true,
+            None,
+            None,
+            None,
+        );
+        for c in [
+            &beatrix,
+            &skin1,
+            &skin2,
+            &valid_2_minion,
+            &valid_2_reprint,
+            &bad_3_minion,
+            &bad_2_spell,
+        ] {
+            db.insert_card_for_test(c.clone());
+        }
+
+        // Hero skin anti-false-positive guard.
+        assert!(is_beatrix_info(&beatrix));
+        assert!(is_sideboard_owner_card(&beatrix));
+        assert!(!is_beatrix_info(&skin1));
+        assert!(!is_beatrix_info(&skin2));
+        assert!(!is_sideboard_owner_card(&skin1));
+        assert!(!is_sideboard_owner_card(&skin2));
+
+        // Meta exposes Beatrix constants.
+        let meta = build_deck_builder_meta(&db);
+        assert_eq!(meta.beatrix_card_id, "JAIL_397");
+        assert_eq!(meta.beatrix_dbf_id, 126621);
+        assert_eq!(meta.max_beatrix_sideboard, 1);
+
+        // 29 filler cards + Beatrix = 30 main cards; Beatrix sideboard does not count toward 30.
+        let mut base_cards = vec![DeckCardEntry {
+            dbf_id: BEATRIX_DBF_ID,
+            count: 1,
+            sideboard_owner: None,
+        }];
+        for i in 0..14u32 {
+            let f = card(
+                210000 + i,
+                &format!("PAL_FILL_{i}"),
+                &format!("填充{i}"),
+                2,
+                "PALADIN",
+                "COMMON",
+                "MINION",
+                "CORE",
+                true,
+                Some(2),
+                Some(2),
+                None,
+            );
+            db.insert_card_for_test(f);
+            base_cards.push(DeckCardEntry {
+                dbf_id: 210000 + i,
+                count: 2,
+                sideboard_owner: None,
+            });
+        }
+        let filler_one = card(
+            210099,
+            "PAL_FILL_SINGLE",
+            "单张填充",
+            1,
+            "PALADIN",
+            "COMMON",
+            "MINION",
+            "CORE",
+            true,
+            Some(1),
+            Some(1),
+            None,
+        );
+        db.insert_card_for_test(filler_one);
+        base_cards.push(DeckCardEntry {
+            dbf_id: 210099,
+            count: 1,
+            sideboard_owner: None,
+        });
+
+        // 1. Valid Beatrix deck passes and encodes/decodes cleanly.
+        let mut valid_cards = base_cards.clone();
+        valid_cards.push(DeckCardEntry {
+            dbf_id: 126618,
+            count: 1,
+            sideboard_owner: Some(BEATRIX_DBF_ID),
+        });
+        let ok = validate_built_deck(&db, "PALADIN", 2, &valid_cards);
+        assert!(ok.is_valid(), "expected valid deck, got: {:?}", ok.issues);
+        assert_eq!(ok.total_cards, 30);
+        let built = encode_validated_deck("碧阿崔克丝圣骑", &ok, &db).unwrap();
+        assert!(built.deck_text.contains("# 内置随从（指挥官碧阿崔克丝）"));
+        let decoded = crate::deck_code::decode_deck_string(&built.deck_code).unwrap();
+        assert_eq!(
+            decoded
+                .cards
+                .iter()
+                .filter(|c| c.sideboard_owner == Some(BEATRIX_DBF_ID))
+                .count(),
+            1
+        );
+
+        // 2. Missing sideboard rejected.
+        let missing_sb = validate_built_deck(&db, "PALADIN", 2, &base_cards);
+        assert!(missing_sb.issues.iter().any(|i| i.code == "beatrix_sideboard_size"));
+
+        // 3. Orphan sideboard rejected.
+        let orphan = vec![DeckCardEntry {
+            dbf_id: 126618,
+            count: 1,
+            sideboard_owner: Some(BEATRIX_DBF_ID),
+        }];
+        let orphan_res = validate_built_deck(&db, "PALADIN", 2, &orphan);
+        assert!(orphan_res.issues.iter().any(|i| i.code == "orphan_sideboard"));
+
+        // 4. Non-2-cost minion rejected.
+        let mut bad_cost = base_cards.clone();
+        bad_cost.push(DeckCardEntry {
+            dbf_id: 200010,
+            count: 1,
+            sideboard_owner: Some(BEATRIX_DBF_ID),
+        });
+        let bad_cost_res = validate_built_deck(&db, "PALADIN", 2, &bad_cost);
+        assert!(bad_cost_res.issues.iter().any(|i| i.code == "beatrix_invalid_cost"));
+
+        // 5. 2-cost spell rejected.
+        let mut bad_type = base_cards.clone();
+        bad_type.push(DeckCardEntry {
+            dbf_id: 200011,
+            count: 1,
+            sideboard_owner: Some(BEATRIX_DBF_ID),
+        });
+        let bad_type_res = validate_built_deck(&db, "PALADIN", 2, &bad_type);
+        assert!(bad_type_res.issues.iter().any(|i| i.code == "beatrix_not_minion"));
+
+        // 6. Mainboard mutual exclusion (direct + CORE_ reprint) rejected.
+        let mut conflict = base_cards.clone();
+        conflict.pop(); // replace filler_one with reprint of sideboard card
+        conflict.push(DeckCardEntry {
+            dbf_id: 226618,
+            count: 1,
+            sideboard_owner: None,
+        });
+        conflict.push(DeckCardEntry {
+            dbf_id: 126618,
+            count: 1,
+            sideboard_owner: Some(BEATRIX_DBF_ID),
+        });
+        let conflict_res = validate_built_deck(&db, "PALADIN", 2, &conflict);
+        assert!(
+            conflict_res
+                .issues
+                .iter()
+                .any(|i| i.code == "beatrix_main_conflict"
+                    && i.message.contains("已放入指挥官碧阿崔克丝的「血色斗士」不能再加入主牌库")),
+            "expected beatrix_main_conflict, got: {:?}",
+            conflict_res.issues
+        );
+
+        // 7. Official standard Beatrix deck code decodes cleanly and roundtrips losslessly.
+        let official_code = "AAECAZ73BwTw/gbGrwflwQed3QcNnJ8EyaAEu48HupYHvrIHwbIHg8IH5sUH3NUHmd0Hm90HvN0H1+IHAAEBmt0Hnd0HAAA=";
+        let decoded_official = crate::deck_code::decode_deck_string(official_code).unwrap();
+        assert_eq!(crate::deck_code::encode_deck_string(&decoded_official), official_code);
+        assert!(decoded_official
+            .cards
+            .iter()
+            .any(|c| c.dbf_id == BEATRIX_DBF_ID && c.sideboard_owner.is_none()));
+        assert!(decoded_official
+            .cards
+            .iter()
+            .any(|c| c.dbf_id == 126618 && c.sideboard_owner == Some(BEATRIX_DBF_ID)));
     }
 }

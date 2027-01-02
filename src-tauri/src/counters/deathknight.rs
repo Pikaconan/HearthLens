@@ -175,6 +175,7 @@ pub(super) fn build_deathknight_counters(
                 format!("本局累计获得残骸：{} 份", gained),
                 "可用残骸随获得/消耗实时校准".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -232,6 +233,7 @@ pub(super) fn build_deathknight_counters(
                     format!("还需点亮 {} 种符文才能开启", 3 - done)
                 },
             ],
+            ..Default::default()
         });
     }
 
@@ -254,6 +256,7 @@ pub(super) fn build_deathknight_counters(
                 format!("预计偷取生命值：6 + {} = {} 点", runes, steal),
                 "基础偷取 6 点，每使用 1 个鲜血符文 +1 点".to_string(),
             ],
+            ..Default::default()
         });
     }
 }

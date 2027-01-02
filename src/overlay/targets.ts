@@ -17,6 +17,7 @@ export type HoverMeta =
   | {
       kind: "counter";
       counter: MechanicCounter;
+      side?: "player" | "opponent";
     };
 
 export type HoverItem = HoverMeta & { rect: DOMRect; targetKey?: string };

@@ -1,7 +1,8 @@
 //! Read-only deck reconciliation, known positions, duplicates and sideboards.
 use super::{
-    fabled_card_kind_for_card_id, is_chainbreaker_hogger_card_id, is_chainbreaker_hogger_dbf,
-    is_chainbreaker_hogger_info, is_coin_card, FabledCardKind, GameState,
+    fabled_card_kind_for_card_id, is_beatrix_card_id, is_beatrix_dbf,
+    is_chainbreaker_hogger_card_id, is_chainbreaker_hogger_dbf, is_chainbreaker_hogger_info,
+    is_coin_card, FabledCardKind, GameState, BEATRIX_COPY_COUNT,
 };
 use crate::card_db::CardDb;
 use crate::models::{DeckStatusSummary, DuplicateCardEntry, ResolvedDeckCard, SideboardGroup};
@@ -48,6 +49,7 @@ impl GameState {
                 if ent.effective_initial_controller() != local_pid
                     || ent.has_any_creator()
                     || self.is_hogger_created_entity(local_pid, eid)
+                    || self.is_beatrix_created_entity(local_pid, eid)
                 {
                     continue;
                 }
@@ -265,6 +267,7 @@ impl GameState {
                 && !ent.card_id.is_empty()
                 && ent.card_id != ent.original_card_id;
             let is_hogger_copy = self.is_hogger_created_entity(local_pid, eid);
+            let is_beatrix_copy = self.is_beatrix_created_entity(local_pid, eid);
             let fabled_kind = ent.fabled_kind(card_db).or_else(|| {
                 self.fabled_deck_identities
                     .get(&eid)
@@ -310,6 +313,7 @@ impl GameState {
                 && (fabled_add_override
                     || ent.has_any_creator()
                     || is_hogger_copy
+                    || is_beatrix_copy
                     || !ent.initial_in_deck
                     || transformed_in_deck
                     || self.active_deck.is_none())
@@ -343,6 +347,7 @@ impl GameState {
                     None => {
                         ent.has_any_creator()
                             || is_hogger_copy
+                            || is_beatrix_copy
                             || !ent.initial_in_deck
                             || transformed_in_deck
                     }
@@ -493,6 +498,102 @@ impl GameState {
                             });
                         item.count += add as u32;
                         item.remaining += add as i32;
+                    }
+                }
+            }
+
+            // Form B & Form C for Commander Beatrix (JAIL_397 / DBF 126621):
+            // Her Start of Game effect shuffles 10 copies of her embedded 2-cost minion into the deck.
+            // - Form A (revealed CardID in DECK) is already added by the loop above.
+            // - Form B adds unrevealed (CardID == "") tracked Beatrix entities still in DECK.
+            // - Form C falls back when Beatrix triggered and hidden_in_deck == 0, capping by
+            //   live DECK deficit and (10 - accounted).
+            if self.beatrix_triggered_players.contains(&local_pid) {
+                let beatrix_sb_entry = deck.cards.iter().find(|entry| {
+                    entry.count > 0
+                        && entry
+                            .sideboard_owner
+                            .is_some_and(|owner| is_beatrix_dbf(owner, card_db))
+                });
+                if let Some(sb_entry) = beatrix_sb_entry {
+                    let sb_info = card_db.get_by_dbf(sb_entry.dbf_id);
+                    let sb_cid = sb_info
+                        .map(|c| c.card_id.clone())
+                        .unwrap_or_else(|| format!("DBF_{}", sb_entry.dbf_id));
+
+                    let mut beatrix_eids: HashSet<i32> = self
+                        .beatrix_created_entities
+                        .get(&local_pid)
+                        .cloned()
+                        .unwrap_or_default();
+                    for (&eid, ent) in &self.entities {
+                        if (ent.effective_initial_controller() == local_pid
+                            || ent.controller == local_pid)
+                            && !matches!(
+                                ent.card_type.as_str(),
+                                "ENCHANTMENT" | "HERO_POWER" | "GAME" | "PLAYER"
+                            )
+                            && !Self::is_entity_beatrix(ent, card_db)
+                            && self.is_entity_created_by_beatrix(ent, card_db)
+                        {
+                            beatrix_eids.insert(eid);
+                        }
+                    }
+
+                    let mut hidden_in_deck = 0usize;
+                    let mut revealed_in_deck = 0usize;
+                    let mut left_deck = 0usize;
+                    for eid in beatrix_eids {
+                        if let Some(ent) = self.entities.get(&eid) {
+                            if ent.controller == local_pid && ent.zone == "DECK" {
+                                if ent.card_id.is_empty() {
+                                    hidden_in_deck += 1;
+                                } else {
+                                    revealed_in_deck += 1;
+                                }
+                            } else {
+                                left_deck += 1;
+                            }
+                        } else if self.beatrix_revealed_copies.contains_key(&eid) {
+                            left_deck += 1;
+                        }
+                    }
+
+                    let add_copies = if hidden_in_deck > 0 {
+                        hidden_in_deck
+                    } else {
+                        let accounted = revealed_in_deck + left_deck;
+                        if accounted < BEATRIX_COPY_COUNT {
+                            let live_deck_entities = self
+                                .entities
+                                .values()
+                                .filter(|e| e.controller == local_pid && e.zone == "DECK")
+                                .count() as i32;
+                            let current_ledger_remaining: i32 =
+                                player_deck_map.values().map(|c| c.remaining).sum();
+                            let deficit = (live_deck_entities - current_ledger_remaining).max(0) as usize;
+                            deficit.min(BEATRIX_COPY_COUNT - accounted)
+                        } else {
+                            0
+                        }
+                    };
+
+                    if add_copies > 0 {
+                        let item = player_deck_map
+                            .entry((sb_cid.clone(), true))
+                            .or_insert_with(|| {
+                                ResolvedDeckCard::from_card_info(
+                                    sb_entry.dbf_id,
+                                    sb_cid.clone(),
+                                    format!("卡牌 #{}", sb_entry.dbf_id),
+                                    sb_info,
+                                    0,
+                                    0,
+                                    true,
+                                )
+                            });
+                        item.count += add_copies as u32;
+                        item.remaining += add_copies as i32;
                     }
                 }
             }
@@ -654,6 +755,7 @@ impl GameState {
                 .map(|i| i.rarity.eq_ignore_ascii_case("LEGENDARY"))
                 .unwrap_or(false)
                 || is_chainbreaker_hogger_card_id(&cid, card_db)
+                || is_beatrix_card_id(&cid, card_db)
             {
                 1usize
             } else {
@@ -854,6 +956,12 @@ impl GameState {
             let owner_card_id = owner_info
                 .map(|c| c.card_id.clone())
                 .unwrap_or_else(|| format!("DBF_{}", owner_dbf_id));
+            if is_beatrix_dbf(owner_dbf_id, card_db) || is_beatrix_card_id(&owner_card_id, card_db)
+            {
+                // Beatrix's embedded minion is shuffled into the deck at Start of Game
+                // (10 copies) and shown on hover via related_cards, not as a sideboard tree.
+                continue;
+            }
             let owner_name = owner_info
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| format!("侧板 #{}", owner_dbf_id));

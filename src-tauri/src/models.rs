@@ -233,7 +233,21 @@ pub struct SideboardGroup {
     pub cards: Vec<ResolvedDeckCard>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CounterCardEntry {
+    pub card_id: String,
+    pub name: String,
+    pub cost: i32,
+    pub card_class: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+    #[serde(default)]
+    pub text: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicCounter {
     pub id: String,
@@ -244,6 +258,12 @@ pub struct MechanicCounter {
     pub tone: String, // "neutral" | "active" | "warning" | "emerald" | "purple"
     #[serde(default)]
     pub details: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<CounterCardEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_subtitle: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1439,12 +1459,15 @@ pub struct DeckBuilderMeta {
     pub etc_dbf_id: u32,
     pub zilliax_card_id: String,
     pub zilliax_dbf_id: u32,
+    pub beatrix_card_id: String,
+    pub beatrix_dbf_id: u32,
     pub renathal_card_ids: Vec<String>,
     pub renathal_dbf_ids: Vec<u32>,
     pub default_deck_size: u32,
     pub renathal_deck_size: u32,
     pub max_etc_sideboard: u32,
     pub max_zilliax_modules: u32,
+    pub max_beatrix_sideboard: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -99,6 +99,7 @@ use super::*;
             active_deck: None,
             has_yshaarj_in_live_deck: false,
             player_class: "NEUTRAL",
+            current_hero_class: "NEUTRAL",
             live_cards: &[],
         };
         let mid_counters = build_mechanic_counters(&st, &base_ctx, &db);
@@ -196,6 +197,7 @@ use super::*;
             active_deck: Some(&fake_deck),
             has_yshaarj_in_live_deck: true,
             player_class: "NEUTRAL",
+            current_hero_class: "NEUTRAL",
             live_cards: &[],
         };
         let list = build_mechanic_counters(&st, &ctx_with_ys, &db);
@@ -235,6 +237,7 @@ use super::*;
             active_deck: None,
             has_yshaarj_in_live_deck: false,
             player_class: "NEUTRAL",
+            current_hero_class: "NEUTRAL",
             live_cards: &[],
         };
         let opp_list = build_mechanic_counters(&st, &opp_ctx, &db);
@@ -265,6 +268,7 @@ use super::*;
             active_deck: None,
             has_yshaarj_in_live_deck: false,
             player_class: "NEUTRAL",
+            current_hero_class: "NEUTRAL",
             live_cards: live,
         }
     }
@@ -460,6 +464,7 @@ use super::*;
         // 4. Corpses visibility: Death Knight class shows it even without cards; non-DK without cards hides it.
         let dk_ctx = CounterContext {
             player_class: "DEATHKNIGHT",
+            current_hero_class: "DEATHKNIGHT",
             ..base_ctx(false, &[])
         };
         let dk_list = build_mechanic_counters(&st, &dk_ctx, &db);
@@ -468,6 +473,7 @@ use super::*;
         assert_eq!(corpses.sub_text.as_deref(), Some("耗2"));
         let mage_ctx = CounterContext {
             player_class: "MAGE",
+            current_hero_class: "MAGE",
             ..base_ctx(false, &[])
         };
         let fresh = PlayerMechanicState::default();
@@ -1126,4 +1132,542 @@ use super::*;
         assert_eq!(sc.treant_dead, 2);
         assert_eq!(sc.fel_spells_cast_game, 1);
         assert_eq!(sc.cards_played_for_two_mana_game, 2);
+    }
+
+    fn mock_class_card(
+        dbf_id: u32,
+        id: &str,
+        name: &str,
+        cost: i32,
+        card_class: &str,
+        classes: &[&str],
+        card_type: &str,
+        text: &str,
+    ) -> CardInfo {
+        CardInfo {
+            dbf_id,
+            card_id: id.to_string(),
+            name: name.to_string(),
+            cost,
+            card_class: card_class.to_string(),
+            rarity: "RARE".to_string(),
+            card_type: card_type.to_string(),
+            text: text.to_string(),
+            set: "GILNEAS".to_string(),
+            collectible: true,
+            classes: classes.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tess_greymane_pool_recalc_dual_class_neutral_hero_cap_and_serde() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_tess"), "zhCN");
+        let tess = mock_class_card(
+            47211,
+            "GIL_598",
+            "苔丝·格雷迈恩",
+            7,
+            "ROGUE",
+            &[],
+            "MINION",
+            "战吼：重新使用你在本局对战中使用过的所有另一职业的牌。",
+        );
+        let backstab = mock_class_card(180, "TEST_ROGUE_0", "背刺", 0, "ROGUE", &[], "SPELL", "造成2点伤害");
+        let prep = mock_class_card(1158, "TEST_ROGUE_1", "伺机待发", 0, "ROGUE", &[], "SPELL", "法术减费");
+        let fireball = mock_class_card(315, "TEST_MAGE_4", "火球术", 4, "MAGE", &[], "SPELL", "造成6点伤害");
+        let cleric = mock_class_card(1650, "TEST_PRIEST_1", "北郡牧师", 1, "PRIEST", &[], "MINION", "抽牌");
+        let dual_rp = mock_class_card(
+            59901,
+            "TEST_DUAL_RP",
+            "魔杖窃贼",
+            1,
+            "NEUTRAL",
+            &["ROGUE", "PRIEST"],
+            "MINION",
+            "连击：发现一张法师法术牌",
+        );
+        let neutral_wisp = mock_class_card(179, "TEST_NEUTRAL_0", "小精灵", 0, "NEUTRAL", &[], "MINION", "");
+        let coin = mock_class_card(1746, "GAME_005", "幸运币", 0, "NEUTRAL", &[], "SPELL", "获得1个法力水晶");
+        let guff = mock_class_card(
+            67873,
+            "AV_205",
+            "野性之心古夫",
+            5,
+            "DRUID",
+            &[],
+            "HERO",
+            "战吼：将你的法力值上限变为20。",
+        );
+        let anduin = mock_class_card(
+            43408,
+            "ICC_830",
+            "暗影收割者安度因",
+            8,
+            "PRIEST",
+            &[],
+            "HERO",
+            "战吼：消灭所有攻击力大于或等于5的随从。",
+        );
+        let reno = mock_class_card(
+            100253,
+            "WW_0700",
+            "孤胆游侠雷诺",
+            10,
+            "NEUTRAL",
+            &[],
+            "HERO",
+            "清空敌方战场。",
+        );
+        let hero_power = mock_class_card(
+            730,
+            "HERO_03bp",
+            "匕首精通",
+            2,
+            "ROGUE",
+            &[],
+            "HERO_POWER",
+            "装备一把1/2的匕首。",
+        );
+
+        for c in [
+            &tess,
+            &backstab,
+            &prep,
+            &fireball,
+            &cleric,
+            &dual_rp,
+            &neutral_wisp,
+            &coin,
+            &guff,
+            &anduin,
+            &reno,
+            &hero_power,
+        ] {
+            db.insert_card_for_test(c.clone());
+        }
+
+        // 1. Without Tess in deck/live/seen, counter does not appear.
+        let mut st = PlayerMechanicState::default();
+        let no_tess_ctx = CounterContext {
+            player_class: "ROGUE",
+            current_hero_class: "ROGUE",
+            ..base_ctx(true, &[])
+        };
+        assert!(
+            !build_mechanic_counters(&st, &no_tess_ctx, &db)
+                .iter()
+                .any(|c| c.id == "tess_greymane")
+        );
+
+        // 2. Empty pool with Tess in deck: pool_title is serialized, empty cards skipped;
+        //    normal counters omit cards / poolTitle / poolSubtitle completely.
+        let live_tess = vec![&tess];
+        let rogue_ctx = CounterContext {
+            player_class: "ROGUE",
+            current_hero_class: "ROGUE",
+            ..base_ctx(true, &live_tess)
+        };
+        let empty_list = build_mechanic_counters(&st, &rogue_ctx, &db);
+        let tess_empty = empty_list.iter().find(|c| c.id == "tess_greymane").unwrap();
+        assert_eq!(tess_empty.value, "0张");
+        assert_eq!(tess_empty.tone, "neutral");
+        assert_eq!(tess_empty.sub_text, None);
+        assert!(tess_empty.cards.is_empty());
+        assert_eq!(tess_empty.pool_title.as_deref(), Some("苔丝复读池"));
+        assert!(tess_empty
+            .pool_subtitle
+            .as_deref()
+            .unwrap()
+            .contains("当前潜行者 · 共 0 张"));
+        let tess_empty_json = serde_json::to_value(tess_empty).unwrap();
+        assert_eq!(tess_empty_json.get("poolTitle").and_then(|v| v.as_str()), Some("苔丝复读池"));
+        assert!(tess_empty_json.get("poolSubtitle").is_some());
+        assert!(tess_empty_json.get("cards").is_none());
+
+        let dk_ctx = CounterContext {
+            player_class: "DEATHKNIGHT",
+            current_hero_class: "DEATHKNIGHT",
+            ..base_ctx(true, &[])
+        };
+        let normal_counter = build_mechanic_counters(&st, &dk_ctx, &db)
+            .into_iter()
+            .find(|c| c.id == "corpses")
+            .unwrap();
+        let normal_json = serde_json::to_value(&normal_counter).unwrap();
+        assert!(normal_json.get("cards").is_none());
+        assert!(normal_json.get("poolTitle").is_none());
+        assert!(normal_json.get("poolSubtitle").is_none());
+
+        // 3. Play cards from hand as Rogue: Rogue, Neutral, Coin, Dual(Rogue/Priest), Hero Power excluded;
+        //    Mage (x2) + Priest (x1) included, sorted by cost asc then name asc.
+        st.on_card_played(1, "TEST_ROGUE_0", Some(&backstab), "SPELL", Some(0), false, true);
+        st.on_card_played(2, "TEST_ROGUE_1", Some(&prep), "SPELL", Some(0), false, true);
+        st.on_card_played(3, "TEST_MAGE_4", Some(&fireball), "SPELL", Some(4), false, false);
+        st.on_card_played(4, "TEST_MAGE_4", Some(&fireball), "SPELL", Some(4), false, false);
+        st.on_card_played(5, "TEST_PRIEST_1", Some(&cleric), "MINION", Some(1), false, false);
+        st.on_card_played(6, "TEST_DUAL_RP", Some(&dual_rp), "MINION", Some(1), false, true);
+        st.on_card_played(7, "TEST_NEUTRAL_0", Some(&neutral_wisp), "MINION", Some(0), false, true);
+        st.on_card_played(8, "GAME_005", Some(&coin), "SPELL", Some(0), false, false);
+        st.on_card_played(9, "HERO_03bp", Some(&hero_power), "HERO_POWER", Some(2), false, false);
+        assert!(
+            !st.played_cards_history.iter().any(|e| e.card_id == "HERO_03bp"),
+            "hero power must never enter played_cards_history"
+        );
+
+        let rogue_list = build_mechanic_counters(&st, &rogue_ctx, &db);
+        let tess_rogue = rogue_list.iter().find(|c| c.id == "tess_greymane").unwrap();
+        assert_eq!(tess_rogue.value, "3张");
+        assert_eq!(tess_rogue.tone, "active");
+        assert_eq!(tess_rogue.sub_text, None);
+        assert_eq!(tess_rogue.cards.len(), 2);
+        assert_eq!(tess_rogue.cards[0].card_id, "TEST_PRIEST_1");
+        assert_eq!(tess_rogue.cards[0].count, 1);
+        assert_eq!(tess_rogue.cards[1].card_id, "TEST_MAGE_4");
+        assert_eq!(tess_rogue.cards[1].count, 2);
+
+        // 4. Transform into Druid via Wildheart Guff (AV_205, HERO):
+        //    Guff is recorded in history, excluded while Druid; all Rogue cards + Dual(Rogue/Priest) enter pool!
+        st.on_card_played(10, "AV_205", Some(&guff), "HERO", Some(5), false, false);
+        let druid_ctx = CounterContext {
+            player_class: "ROGUE",
+            current_hero_class: "DRUID",
+            ..base_ctx(true, &live_tess)
+        };
+        let druid_list = build_mechanic_counters(&st, &druid_ctx, &db);
+        let tess_druid = druid_list.iter().find(|c| c.id == "tess_greymane").unwrap();
+        assert_eq!(tess_druid.value, "6张");
+        assert_eq!(tess_druid.sub_text.as_deref(), Some("现德"));
+        assert_eq!(tess_druid.tone, "purple");
+        assert!(tess_druid.pool_subtitle.as_deref().unwrap().contains("当前德鲁伊（已变身）"));
+        let druid_ids: Vec<&str> = tess_druid.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(druid_ids.contains(&"TEST_ROGUE_0"));
+        assert!(druid_ids.contains(&"TEST_ROGUE_1"));
+        assert!(druid_ids.contains(&"TEST_DUAL_RP"));
+        assert!(druid_ids.contains(&"TEST_PRIEST_1"));
+        assert!(druid_ids.contains(&"TEST_MAGE_4"));
+        assert!(!druid_ids.contains(&"AV_205"));
+        assert!(!druid_ids.contains(&"TEST_NEUTRAL_0"));
+        assert!(!druid_ids.contains(&"GAME_005"));
+
+        // 5. Second transform into Priest (Anduin ICC_830, HERO):
+        //    Guff (DRUID HERO) enters pool; Priest & Dual(Rogue/Priest) & Anduin leave pool!
+        st.on_card_played(11, "ICC_830", Some(&anduin), "HERO", Some(8), false, false);
+        let priest_ctx = CounterContext {
+            player_class: "ROGUE",
+            current_hero_class: "PRIEST",
+            ..base_ctx(true, &live_tess)
+        };
+        let priest_list = build_mechanic_counters(&st, &priest_ctx, &db);
+        let tess_priest = priest_list.iter().find(|c| c.id == "tess_greymane").unwrap();
+        assert_eq!(tess_priest.value, "5张");
+        assert_eq!(tess_priest.sub_text.as_deref(), Some("现牧"));
+        let priest_ids: Vec<&str> = tess_priest.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(priest_ids.contains(&"AV_205"), "previously played Druid hero card must enter pool");
+        assert!(priest_ids.contains(&"TEST_ROGUE_0"));
+        assert!(priest_ids.contains(&"TEST_ROGUE_1"));
+        assert!(priest_ids.contains(&"TEST_MAGE_4"));
+        assert!(!priest_ids.contains(&"TEST_PRIEST_1"));
+        assert!(!priest_ids.contains(&"TEST_DUAL_RP"));
+        assert!(!priest_ids.contains(&"ICC_830"));
+
+        // 6. Transform to Neutral hero (Ragnaros BRM_027h):
+        //    ALL non-neutral class cards enter pool; Neutral/Coin/Reno remain excluded.
+        st.on_card_played(12, "WW_0700", Some(&reno), "HERO", Some(10), false, true);
+        let neutral_ctx = CounterContext {
+            player_class: "ROGUE",
+            current_hero_class: "NEUTRAL",
+            ..base_ctx(true, &live_tess)
+        };
+        let neutral_list = build_mechanic_counters(&st, &neutral_ctx, &db);
+        let tess_neutral = neutral_list.iter().find(|c| c.id == "tess_greymane").unwrap();
+        assert_eq!(tess_neutral.value, "8张");
+        assert_eq!(tess_neutral.sub_text.as_deref(), Some("现中"));
+        assert_eq!(tess_neutral.tone, "purple");
+        let neutral_ids: Vec<&str> = tess_neutral.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(neutral_ids.contains(&"AV_205"));
+        assert!(neutral_ids.contains(&"ICC_830"));
+        assert!(neutral_ids.contains(&"TEST_DUAL_RP"));
+        assert!(!neutral_ids.contains(&"WW_0700"));
+        assert!(!neutral_ids.contains(&"TEST_NEUTRAL_0"));
+        assert!(!neutral_ids.contains(&"GAME_005"));
+
+        // 7. Over 30-card cap hint.
+        for i in 0..25 {
+            st.on_card_played(100 + i, "TEST_MAGE_4", Some(&fireball), "SPELL", Some(4), false, false);
+        }
+        let capped_list = build_mechanic_counters(&st, &neutral_ctx, &db);
+        let tess_capped = capped_list.iter().find(|c| c.id == "tess_greymane").unwrap();
+        assert_eq!(tess_capped.value, "33张");
+        assert!(tess_capped
+            .pool_subtitle
+            .as_deref()
+            .unwrap()
+            .contains("上限 30 张"));
+        assert!(tess_capped.details.iter().any(|d| d.contains("30 张")));
+
+        // 8. Opponent independence: opponent state without Tess emits nothing.
+        let opp_state = PlayerMechanicState::default();
+        let opp_ctx = CounterContext {
+            player_class: "MAGE",
+            current_hero_class: "MAGE",
+            ..base_ctx(false, &[])
+        };
+        assert!(
+            !build_mechanic_counters(&opp_state, &opp_ctx, &db)
+                .iter()
+                .any(|c| c.id == "tess_greymane")
+        );
+    }
+
+    #[test]
+    fn shudderwock_pool_filters_self_non_battlecry_spell_keeps_neutral_weapon_hero_and_caps() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_shudderwock"), "zhCN");
+        let add = |db: &mut CardDb,
+                   dbf_id: u32,
+                   card_id: &str,
+                   name: &str,
+                   cost: i32,
+                   card_class: &str,
+                   card_type: &str,
+                   mechanics: &[&str]| {
+            db.insert_card_for_test(CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: card_class.to_string(),
+                rarity: "LEGENDARY".to_string(),
+                card_type: card_type.to_string(),
+                text: format!("{name}效果"),
+                set: "GILNEAS".to_string(),
+                mechanics: mechanics.iter().map(|s| s.to_string()).collect(),
+                collectible: true,
+                ..Default::default()
+            });
+        };
+
+        add(&mut db, 48111, "GIL_820", "沙德沃克", 9, "SHAMAN", "MINION", &["BATTLECRY"]);
+        add(&mut db, 76308, "CORE_GIL_820", "Shudderwock", 9, "SHAMAN", "MINION", &["BATTLECRY"]);
+        add(&mut db, 103132, "TOY_501", "沙德木刻", 6, "SHAMAN", "MINION", &["BATTLECRY", "MINIATURIZE"]);
+        add(&mut db, 1914, "FP1_030", "洛欧塞布", 5, "NEUTRAL", "MINION", &["BATTLECRY"]);
+        add(&mut db, 43497, "CFM_603", "脏鼠", 2, "NEUTRAL", "MINION", &["TAUNT", "BATTLECRY"]);
+        add(&mut db, 50001, "SW_WEAPON_BC", "战吼爪", 3, "SHAMAN", "WEAPON", &["BATTLECRY"]);
+        add(&mut db, 46887, "GIL_504", "女巫哈加莎", 8, "SHAMAN", "HERO", &["BATTLECRY"]);
+        add(&mut db, 50002, "SW_NON_BC", "普通图腾", 1, "SHAMAN", "MINION", &[]);
+        add(&mut db, 50003, "SW_SPELL_BC", "伪战吼法术", 2, "SHAMAN", "SPELL", &["BATTLECRY"]);
+        add(&mut db, 730, "HERO_02bp", "图腾召唤", 2, "SHAMAN", "HERO_POWER", &[]);
+        add(&mut db, 50004, "SW_ENCH", "伪战吼附魔", 0, "NEUTRAL", "ENCHANTMENT", &["BATTLECRY"]);
+
+        let shudder = db.get_by_id("GIL_820").unwrap().clone();
+        let core_shudder = db.get_by_id("CORE_GIL_820").unwrap().clone();
+        let shudderblock = db.get_by_id("TOY_501").unwrap().clone();
+        let loatheb = db.get_by_id("FP1_030").unwrap().clone();
+        let rat = db.get_by_id("CFM_603").unwrap().clone();
+        let weapon = db.get_by_id("SW_WEAPON_BC").unwrap().clone();
+        let hagatha = db.get_by_id("GIL_504").unwrap().clone();
+        let non_bc = db.get_by_id("SW_NON_BC").unwrap().clone();
+        let spell_bc = db.get_by_id("SW_SPELL_BC").unwrap().clone();
+        let hp = db.get_by_id("HERO_02bp").unwrap().clone();
+        let ench = db.get_by_id("SW_ENCH").unwrap().clone();
+
+        // 1. Shudderblock (TOY_501) must NEVER light up the Shudderwock counter!
+        let mut st_block = PlayerMechanicState::default();
+        st_block.on_card_played(1, "TOY_501", Some(&shudderblock), "MINION", Some(6), false, true);
+        let live_block = vec![&shudderblock];
+        let shaman_ctx = CounterContext {
+            player_class: "SHAMAN",
+            current_hero_class: "SHAMAN",
+            ..base_ctx(true, &live_block)
+        };
+        assert!(
+            !build_mechanic_counters(&st_block, &shaman_ctx, &db)
+                .iter()
+                .any(|c| c.id == "shudderwock"),
+            "TOY_501 Shudderblock must never trigger shudderwock counter"
+        );
+
+        // 2. Empty pool when Shudderwock is observed.
+        let mut st = PlayerMechanicState::default();
+        let live_shudder = vec![&shudder];
+        let ctx_shudder = CounterContext {
+            player_class: "SHAMAN",
+            current_hero_class: "SHAMAN",
+            ..base_ctx(true, &live_shudder)
+        };
+        let empty = build_mechanic_counters(&st, &ctx_shudder, &db);
+        let sw_empty = empty.iter().find(|c| c.id == "shudderwock").unwrap();
+        assert_eq!(sw_empty.value, "0张");
+        assert_eq!(sw_empty.tone, "neutral");
+        assert_eq!(sw_empty.pool_title.as_deref(), Some("沙德沃克战吼池"));
+        assert_eq!(sw_empty.pool_subtitle.as_deref(), Some("共 0 次 · 0 种"));
+        assert!(serde_json::to_value(sw_empty).unwrap().get("cards").is_none());
+
+        // 3. Play minion (neutral x2 + x1), weapon, hero card, non-battlecry, spell, hero power, enchant, and both Shudderwocks.
+        st.on_card_played(10, "FP1_030", Some(&loatheb), "MINION", Some(5), false, true);
+        st.on_card_played(11, "FP1_030", Some(&loatheb), "MINION", Some(5), false, false);
+        st.on_card_played(12, "CFM_603", Some(&rat), "MINION", Some(2), false, true);
+        st.on_card_played(13, "SW_WEAPON_BC", Some(&weapon), "WEAPON", Some(3), false, true);
+        st.on_card_played(14, "GIL_504", Some(&hagatha), "HERO", Some(8), false, true);
+        st.on_card_played(15, "SW_NON_BC", Some(&non_bc), "MINION", Some(1), false, true);
+        st.on_card_played(16, "SW_SPELL_BC", Some(&spell_bc), "SPELL", Some(2), false, true);
+        st.on_card_played(17, "HERO_02bp", Some(&hp), "HERO_POWER", Some(2), false, false);
+        st.on_card_played(18, "SW_ENCH", Some(&ench), "ENCHANTMENT", Some(0), false, false);
+        st.on_card_played(19, "GIL_820", Some(&shudder), "MINION", Some(9), false, true);
+        st.on_card_played(20, "CORE_GIL_820", Some(&core_shudder), "MINION", Some(9), false, false);
+
+        let list = build_mechanic_counters(&st, &ctx_shudder, &db);
+        let sw = list.iter().find(|c| c.id == "shudderwock").unwrap();
+        assert_eq!(sw.value, "5张");
+        assert_eq!(sw.tone, "active");
+        assert_eq!(sw.pool_subtitle.as_deref(), Some("共 5 次 · 4 种"));
+        let ids: Vec<&str> = sw.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(ids, vec!["CFM_603", "SW_WEAPON_BC", "FP1_030", "GIL_504"]);
+        assert_eq!(sw.cards[0].card_class, "NEUTRAL");
+        assert_eq!(sw.cards[0].classes, vec!["NEUTRAL"]);
+        assert_eq!(sw.cards[2].count, 2);
+        assert_eq!(sw.cards[2].card_class, "NEUTRAL");
+        assert!(!ids.contains(&"GIL_820"));
+        assert!(!ids.contains(&"CORE_GIL_820"));
+        assert!(!ids.contains(&"SW_NON_BC"));
+        assert!(!ids.contains(&"SW_SPELL_BC"));
+
+        // 4. Exceed 30-replay cap -> subtitle and details show "· 上限 30 次".
+        for i in 0..26 {
+            st.on_card_played(100 + i, "CFM_603", Some(&rat), "MINION", Some(2), false, false);
+        }
+        let capped_list = build_mechanic_counters(&st, &ctx_shudder, &db);
+        let sw_cap = capped_list.iter().find(|c| c.id == "shudderwock").unwrap();
+        assert_eq!(sw_cap.value, "31张");
+        assert!(sw_cap.pool_subtitle.as_deref().unwrap().contains("· 上限 30 次"));
+        assert!(sw_cap.details.iter().any(|d| d.contains("· 上限 30 次")));
+
+        // 5. Opponent independence.
+        let opp_ctx = CounterContext {
+            player_class: "SHAMAN",
+            current_hero_class: "SHAMAN",
+            ..base_ctx(false, &[])
+        };
+        assert!(
+            !build_mechanic_counters(&PlayerMechanicState::default(), &opp_ctx, &db)
+                .iter()
+                .any(|c| c.id == "shudderwock")
+        );
+    }
+
+    #[test]
+    fn rommath_pool_non_deck_spells_coins_no_once_per_game_limit_and_cap() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_rommath"), "zhCN");
+        let add = |db: &mut CardDb,
+                   dbf_id: u32,
+                   card_id: &str,
+                   name: &str,
+                   cost: i32,
+                   card_class: &str,
+                   card_type: &str| {
+            db.insert_card_for_test(CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: card_class.to_string(),
+                rarity: "LEGENDARY".to_string(),
+                card_type: card_type.to_string(),
+                text: format!("{name}效果"),
+                set: "RETURN_OF_THE_LICH_KING".to_string(),
+                collectible: true,
+                ..Default::default()
+            });
+        };
+
+        add(&mut db, 84003, "RLK_803", "大法师罗曼斯", 9, "MAGE", "MINION");
+        add(&mut db, 1746, "GAME_005", "幸运币", 0, "NEUTRAL", "SPELL");
+        add(&mut db, 99001, "VAC_COIN1", "幸运币", 0, "NEUTRAL", "SPELL");
+        add(&mut db, 315, "RM_FIREBALL", "火球术", 4, "MAGE", "SPELL");
+        add(&mut db, 195, "RM_FROSTBOLT", "寒冰箭", 2, "MAGE", "SPELL");
+        add(&mut db, 50010, "RM_MINION", "水元素", 4, "MAGE", "MINION");
+        add(&mut db, 50011, "RM_WEAPON", "艾露尼斯", 6, "MAGE", "WEAPON");
+        add(&mut db, 730, "HERO_08bp", "火焰冲击", 2, "MAGE", "HERO_POWER");
+
+        let rommath = db.get_by_id("RLK_803").unwrap().clone();
+        let coin = db.get_by_id("GAME_005").unwrap().clone();
+        let skin_coin = db.get_by_id("VAC_COIN1").unwrap().clone();
+        let fireball = db.get_by_id("RM_FIREBALL").unwrap().clone();
+        let frostbolt = db.get_by_id("RM_FROSTBOLT").unwrap().clone();
+        let minion = db.get_by_id("RM_MINION").unwrap().clone();
+        let weapon = db.get_by_id("RM_WEAPON").unwrap().clone();
+        let hp = db.get_by_id("HERO_08bp").unwrap().clone();
+
+        let mut st = PlayerMechanicState::default();
+        let mage_ctx_none = CounterContext {
+            player_class: "MAGE",
+            current_hero_class: "MAGE",
+            ..base_ctx(true, &[])
+        };
+        assert!(
+            !build_mechanic_counters(&st, &mage_ctx_none, &db)
+                .iter()
+                .any(|c| c.id == "rommath")
+        );
+
+        let live_rommath = vec![&rommath];
+        let mage_ctx = CounterContext {
+            player_class: "MAGE",
+            current_hero_class: "MAGE",
+            ..base_ctx(true, &live_rommath)
+        };
+        let empty = build_mechanic_counters(&st, &mage_ctx, &db);
+        let rm_empty = empty.iter().find(|c| c.id == "rommath").unwrap();
+        assert_eq!(rm_empty.value, "0张");
+        assert_eq!(rm_empty.tone, "neutral");
+        assert_eq!(rm_empty.pool_title.as_deref(), Some("罗曼斯法术池"));
+        assert_eq!(rm_empty.pool_subtitle.as_deref(), Some("套外法术 · 共 0 个 · 0 种"));
+
+        // Mix deck spells (excluded), non-deck spells & coins (included), non-spells (excluded).
+        st.on_card_played(1, "RM_FIREBALL", Some(&fireball), "SPELL", Some(4), false, true);
+        st.on_card_played(2, "RM_FIREBALL", Some(&fireball), "SPELL", Some(4), false, false);
+        st.on_card_played(3, "RM_FROSTBOLT", Some(&frostbolt), "SPELL", Some(2), false, false);
+        st.on_card_played(4, "GAME_005", Some(&coin), "SPELL", Some(0), false, false);
+        st.on_card_played(5, "VAC_COIN1", Some(&skin_coin), "SPELL", Some(0), false, false);
+        st.on_card_played(6, "RM_MINION", Some(&minion), "MINION", Some(4), false, false);
+        st.on_card_played(7, "RM_WEAPON", Some(&weapon), "WEAPON", Some(6), false, false);
+        st.on_card_played(8, "HERO_08bp", Some(&hp), "HERO_POWER", Some(2), false, false);
+        // Play Rommath twice (bounced): counter must NEVER freeze or hide!
+        st.on_card_played(9, "RLK_803", Some(&rommath), "MINION", Some(9), false, true);
+        st.on_card_played(10, "RLK_803", Some(&rommath), "MINION", Some(9), false, false);
+        st.on_card_played(11, "RM_FROSTBOLT", Some(&frostbolt), "SPELL", Some(2), false, false);
+
+        let list = build_mechanic_counters(&st, &mage_ctx, &db);
+        let rm = list.iter().find(|c| c.id == "rommath").unwrap();
+        assert_eq!(rm.value, "5张");
+        assert_eq!(rm.tone, "active");
+        assert_eq!(rm.pool_subtitle.as_deref(), Some("套外法术 · 共 5 个 · 4 种"));
+        let ids: Vec<&str> = rm.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(ids, vec!["GAME_005", "VAC_COIN1", "RM_FROSTBOLT", "RM_FIREBALL"]);
+        assert_eq!(rm.cards[0].card_class, "NEUTRAL");
+        assert_eq!(rm.cards[0].classes, vec!["NEUTRAL"]);
+        assert_eq!(rm.cards[2].count, 2);
+        assert_eq!(rm.cards[3].count, 1, "starting-deck Fireball must be excluded");
+
+        // Exceed 30-spell cap -> subtitle and details show "· 上限 30 个".
+        for i in 0..26 {
+            st.on_card_played(100 + i, "RM_FROSTBOLT", Some(&frostbolt), "SPELL", Some(2), false, false);
+        }
+        let capped = build_mechanic_counters(&st, &mage_ctx, &db);
+        let rm_cap = capped.iter().find(|c| c.id == "rommath").unwrap();
+        assert_eq!(rm_cap.value, "31张");
+        assert!(rm_cap.pool_subtitle.as_deref().unwrap().contains("· 上限 30 个"));
+        assert!(rm_cap.details.iter().any(|d| d.contains("· 上限 30 个")));
+
+        // Opponent independence.
+        let opp_ctx = CounterContext {
+            player_class: "MAGE",
+            current_hero_class: "MAGE",
+            ..base_ctx(false, &[])
+        };
+        assert!(
+            !build_mechanic_counters(&PlayerMechanicState::default(), &opp_ctx, &db)
+                .iter()
+                .any(|c| c.id == "rommath")
+        );
     }

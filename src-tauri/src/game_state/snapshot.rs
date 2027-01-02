@@ -344,6 +344,8 @@ impl GameState {
             .get(&opp_pid)
             .cloned()
             .unwrap_or_else(|| "NEUTRAL".to_string());
+        let player_current_hero_class = self.current_hero_class(local_pid, card_db);
+        let opponent_current_hero_class = self.current_hero_class(opp_pid, card_db);
         let player_live_cards: Vec<&crate::models::CardInfo> = self
             .entities
             .values()
@@ -365,7 +367,7 @@ impl GameState {
             .filter_map(|e| card_db.get_by_id(&e.card_id))
             .collect();
 
-        // Standard Mechanic Counters (legacy + N'Zoth / Death Knight / generic / fabled)
+        // Standard Mechanic Counters (legacy + N'Zoth / Death Knight / generic / fabled / wild)
         let player_counter_ctx = CounterContext {
             is_local_player: true,
             in_game: self.in_game,
@@ -375,6 +377,7 @@ impl GameState {
             active_deck: self.active_deck.as_ref(),
             has_yshaarj_in_live_deck,
             player_class: &player_class_for_counters,
+            current_hero_class: &player_current_hero_class,
             live_cards: &player_live_cards,
         };
         let opponent_counter_ctx = CounterContext {
@@ -386,6 +389,7 @@ impl GameState {
             active_deck: None,
             has_yshaarj_in_live_deck: false,
             player_class: &opponent_class_for_counters,
+            current_hero_class: &opponent_current_hero_class,
             live_cards: &opponent_live_cards,
         };
         let player_counters = build_mechanic_counters(

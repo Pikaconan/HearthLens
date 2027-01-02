@@ -888,8 +888,8 @@ mod tests {
         .unwrap();
         assert_eq!(patched_all.disabled_counters, all_ids);
 
-        // Catalog has 41 unique ids and definitions command returns JSON-friendly camelCase.
-        assert_eq!(all_ids.len(), 41);
+        // Catalog has 44 unique ids and definitions command returns JSON-friendly camelCase.
+        assert_eq!(all_ids.len(), 44);
         let defs = crate::counters::counter_definitions();
         let value = serde_json::to_value(&defs[0]).unwrap();
         assert!(value.get("categoryLabel").is_some());

@@ -161,5 +161,6 @@ pub(super) fn build_nzoth_counters(
             "neutral".to_string()
         },
         details,
+        ..Default::default()
     });
 }

@@ -274,6 +274,7 @@ pub(super) fn build_fabled_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 
@@ -322,6 +323,7 @@ pub(super) fn build_fabled_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 
@@ -353,6 +355,7 @@ pub(super) fn build_fabled_counters(
                 "来源：魔力行者 -1费 / 湍流之针 +1触发 / 秘魔刃豹 +1强度 / 魔网地图升级（导通 -2费、充能 +1触发、强化 +2强度）".to_string(),
                 "重复战吼与额外触发已逐次累计".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -382,6 +385,7 @@ pub(super) fn build_fabled_counters(
             sub_text: Some(short.join("·")),
             tone: "active".to_string(),
             details,
+            ..Default::default()
         });
     }
 }

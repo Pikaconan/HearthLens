@@ -19,6 +19,8 @@ pub(super) struct BeforePlay {
     orders: HashMap<i32, DeckOrderState>,
     graveyards: HashMap<i32, PlayerGraveyardLog>,
     mechanics: HashMap<i32, PlayerMechanicState>,
+    hero_entity_ids: HashMap<i32, i32>,
+    current_hero_classes: HashMap<i32, String>,
     secrets: SecretEngine,
     fatigue: HashMap<i32, i32>,
     nzoth_entries: HashMap<i32, NzothEntryRecord>,
@@ -33,6 +35,9 @@ pub(super) struct BeforePlay {
     hogger_triggered_players: HashSet<i32>,
     hogger_created_entities: HashMap<i32, HashSet<i32>>,
     hogger_revealed_copies: HashMap<i32, String>,
+    beatrix_triggered_players: HashSet<i32>,
+    beatrix_created_entities: HashMap<i32, HashSet<i32>>,
+    beatrix_revealed_copies: HashMap<i32, String>,
     sog_triggers: Vec<(i32, Option<i32>, String)>,
     fabled_removed_cards: Vec<(i32, String)>,
     fabled_king_bundle_owners: HashSet<i32>,
@@ -83,6 +88,8 @@ impl GameState {
                     orders: self.deck_orders.clone(),
                     graveyards: self.graveyards.clone(),
                     mechanics: self.mechanic_states.clone(),
+                    hero_entity_ids: self.hero_entity_ids.clone(),
+                    current_hero_classes: self.current_hero_classes.clone(),
                     secrets: self.secret_engine.clone(),
                     fatigue: self.player_fatigue.clone(),
                     nzoth_entries: self.nzoth_entries.clone(),
@@ -97,6 +104,9 @@ impl GameState {
                     hogger_triggered_players: self.hogger_triggered_players.clone(),
                     hogger_created_entities: self.hogger_created_entities.clone(),
                     hogger_revealed_copies: self.hogger_revealed_copies.clone(),
+                    beatrix_triggered_players: self.beatrix_triggered_players.clone(),
+                    beatrix_created_entities: self.beatrix_created_entities.clone(),
+                    beatrix_revealed_copies: self.beatrix_revealed_copies.clone(),
                     sog_triggers: self.sog_triggers.clone(),
                     fabled_removed_cards: self.fabled_removed_cards.clone(),
                     fabled_king_bundle_owners: self.fabled_king_bundle_owners.clone(),
@@ -229,6 +239,7 @@ impl GameState {
                 ent.godfrey_returned = old.godfrey_returned;
                 ent.created_in_trigger_entity_id = old.created_in_trigger_entity_id;
                 ent.created_in_hogger_trigger = old.created_in_hogger_trigger;
+                ent.created_in_beatrix_trigger = old.created_in_beatrix_trigger;
                 if ent.card_id.is_empty() && old.zone == ent.zone {
                     ent.remembered_card_id.clone_from(&old.remembered_card_id);
                 }
@@ -279,6 +290,8 @@ impl GameState {
         self.deck_orders = before.orders;
         self.graveyards = before.graveyards;
         self.mechanic_states = before.mechanics;
+        self.hero_entity_ids = before.hero_entity_ids;
+        self.current_hero_classes = before.current_hero_classes;
         self.secret_engine = before.secrets;
         self.player_fatigue = before.fatigue;
         self.nzoth_entries = before.nzoth_entries;
@@ -293,6 +306,9 @@ impl GameState {
         self.hogger_triggered_players = before.hogger_triggered_players;
         self.hogger_created_entities = before.hogger_created_entities;
         self.hogger_revealed_copies = before.hogger_revealed_copies;
+        self.beatrix_triggered_players = before.beatrix_triggered_players;
+        self.beatrix_created_entities = before.beatrix_created_entities;
+        self.beatrix_revealed_copies = before.beatrix_revealed_copies;
         self.sog_triggers = before.sog_triggers;
         self.fabled_removed_cards = before.fabled_removed_cards;
         self.fabled_king_bundle_owners = before.fabled_king_bundle_owners;

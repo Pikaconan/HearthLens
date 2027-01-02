@@ -1,5 +1,6 @@
 import { Flame, Timer } from "lucide-react";
 import { filterEnabledCounters } from "../lib/counters";
+import { isPoolCounter } from "../lib/pinnedDiscoverPreview";
 import { type GameStateSnapshot, type MechanicCounter } from "../types/tracker";
 import { buildPanelAvailableMaxHeightCss } from "../lib/overlayLayout";
 import { DraggablePanel, type PanelControls } from "./DraggablePanel";
@@ -72,17 +73,21 @@ export function TimerPanel({
         </div>
         {list.map((c) => {
           const targetKey = `${isMine ? "pc" : "oc"}-${c.id}`;
+          const poolCapable = isPoolCounter(c);
           return (
             <div
               key={targetKey}
               ref={registerTarget(targetKey, {
                 kind: "counter",
+                side,
                 counter: {
                   ...c,
                   label: `${isMine ? "我方" : "敌方"} · ${c.label}`,
                 },
               })}
-              className={`flex items-center justify-between gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-semibold leading-tight ${counterToneClasses(c.tone)}`}
+              className={`flex items-center justify-between gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-semibold leading-tight ${
+                poolCapable ? "cursor-pointer " : ""
+              }${counterToneClasses(c.tone)}`}
             >
               <span className="truncate opacity-90">{c.label}</span>
               <span className="flex items-center gap-0.5 shrink-0 tabular-nums">

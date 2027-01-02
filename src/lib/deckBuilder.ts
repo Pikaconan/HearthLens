@@ -53,10 +53,13 @@ export const DEFAULT_DECK_SIZE = 30;
 export const RENATHAL_DECK_SIZE = 40;
 export const ETC_SIDEBOARD_SIZE = 3;
 export const ZILLIAX_MODULE_COUNT = 2;
+export const BEATRIX_SIDEBOARD_SIZE = 1;
 export const ETC_CARD_ID = "ETC_080";
 export const ETC_DBF_ID = 90749;
 export const ZILLIAX_CARD_ID = "TOY_330";
 export const ZILLIAX_DBF_ID = 102983;
+export const BEATRIX_CARD_ID = "JAIL_397";
+export const BEATRIX_DBF_ID = 126621;
 export const RENATHAL_CARD_IDS: readonly string[] = ["REV_018", "CORE_REV_018"];
 export const RENATHAL_DBF_IDS: readonly number[] = [79767, 111689];
 
@@ -288,6 +291,7 @@ export interface BuilderValidationResult {
   manaCurve: number[];
   etcCards: BuilderCardEntry[];
   zilliaxModules: BuilderCardEntry[];
+  beatrixCards: BuilderCardEntry[];
   orphanOwners: number[];
 }
 
@@ -348,8 +352,21 @@ export function isZilliaxCard(card: Pick<BuilderCardInfo, "cardId" | "dbfId">): 
   return id === ZILLIAX_CARD_ID || id.endsWith("_TOY_330") || card.dbfId === ZILLIAX_DBF_ID;
 }
 
-export function isSideboardOwnerCard(card: Pick<BuilderCardInfo, "cardId" | "dbfId">): boolean {
-  return isEtcCard(card) || isZilliaxCard(card);
+export function isBeatrixCard(
+  card: Pick<BuilderCardInfo, "cardId" | "dbfId"> & Partial<Pick<BuilderCardInfo, "cardType" | "name">>
+): boolean {
+  const id = (card.cardId ?? "").trim().toUpperCase();
+  if (id === BEATRIX_CARD_ID || card.dbfId === BEATRIX_DBF_ID) return true;
+  return (
+    (card.cardType ?? "").trim().toUpperCase() === "MINION" &&
+    (card.name ?? "").trim() === "指挥官碧阿崔克丝"
+  );
+}
+
+export function isSideboardOwnerCard(
+  card: Pick<BuilderCardInfo, "cardId" | "dbfId"> & Partial<Pick<BuilderCardInfo, "cardType" | "name">>
+): boolean {
+  return isEtcCard(card) || isZilliaxCard(card) || isBeatrixCard(card);
 }
 
 /** Real Zilliax Deluxe 3000 modules (TOY_330t* MINION with cost/attack/health > 0). */
@@ -485,6 +502,27 @@ function isZilliaxOwner(dbfId: number, lookup: BuilderCardLookup): boolean {
   return info ? isZilliaxCard(info) : false;
 }
 
+export function isBeatrixOwner(dbfId: number, lookup: BuilderCardLookup): boolean {
+  if (dbfId === BEATRIX_DBF_ID) return true;
+  const info = lookup.get(dbfId);
+  return info ? isBeatrixCard(info) : false;
+}
+
+function beatrixSideboardCanonicalKeys(
+  cards: readonly BuilderCardEntry[],
+  lookup: BuilderCardLookup
+): Set<string> {
+  const keys = new Set<string>();
+  const sb = sideboardCounts(cards);
+  for (const [owner, group] of sb) {
+    if (!isBeatrixOwner(owner, lookup)) continue;
+    for (const dbfId of group.keys()) {
+      keys.add(canonicalKeyForDbf(dbfId, lookup));
+    }
+  }
+  return keys;
+}
+
 export function computeDeckRunes(
   cards: readonly BuilderCardEntry[],
   lookup: BuilderCardLookup
@@ -496,7 +534,7 @@ export function computeDeckRunes(
   }
   const sb = sideboardCounts(cards);
   for (const [owner, group] of sb) {
-    if (!isEtcOwner(owner, lookup)) continue;
+    if (!isEtcOwner(owner, lookup) && !isBeatrixOwner(owner, lookup)) continue;
     for (const dbfId of group.keys()) {
       runes = maxRunes(runes, lookup.get(dbfId)?.runeCost);
     }
@@ -557,6 +595,8 @@ export function validateBuilderDeck(
   let hasRenathal = false;
   let etcOwnerMain: number | null = null;
   let zilliaxOwnerMain: number | null = null;
+  let beatrixOwnerMain: number | null = null;
+  const mainCanonicalKeys = new Set<string>();
   const mainInfos: BuilderCardInfo[] = [];
 
   for (const [dbfId, count] of main) {
@@ -569,6 +609,8 @@ export function validateBuilderDeck(
     }
     if (dbfId === ETC_DBF_ID || (info ? isEtcCard(info) : false)) etcOwnerMain = dbfId;
     if (dbfId === ZILLIAX_DBF_ID || (info ? isZilliaxCard(info) : false)) zilliaxOwnerMain = dbfId;
+    if (dbfId === BEATRIX_DBF_ID || (info ? isBeatrixCard(info) : false)) beatrixOwnerMain = dbfId;
+    mainCanonicalKeys.add(canonicalKeyForDbf(dbfId, lookup));
 
     if (!info) {
       push("card_missing", `未识别的卡牌 #${dbfId}`, dbfId);
@@ -699,6 +741,8 @@ export function validateBuilderDeck(
       ownerDbf === ETC_DBF_ID || (ownerInfo ? isEtcCard(ownerInfo) : false);
     const ownerIsZilliax =
       ownerDbf === ZILLIAX_DBF_ID || (ownerInfo ? isZilliaxCard(ownerInfo) : false);
+    const ownerIsBeatrix =
+      ownerDbf === BEATRIX_DBF_ID || (ownerInfo ? isBeatrixCard(ownerInfo) : false);
     if (!ownerInMain) {
       push(
         "orphan_sideboard",
@@ -709,7 +753,7 @@ export function validateBuilderDeck(
       orphanOwners.push(ownerDbf);
       continue;
     }
-    if (!ownerIsEtc && !ownerIsZilliax) {
+    if (!ownerIsEtc && !ownerIsZilliax && !ownerIsBeatrix) {
       push("unsupported_sideboard_owner", `不支持的备牌拥有者：「${ownerName}」`, undefined, ownerDbf);
       continue;
     }
@@ -750,7 +794,7 @@ export function validateBuilderDeck(
           markSideboardIllegal(ownerDbf, dbfId);
           continue;
         }
-        if (isEtcCard(info) || isZilliaxCard(info)) {
+        if (isSideboardOwnerCard(info)) {
           push(
             "sideboard_nested_owner",
             `乐队备牌不能包含备牌拥有者卡牌「${info.name}」`,
@@ -827,6 +871,122 @@ export function validateBuilderDeck(
         }
         etcSideboardInfos.push(info);
       }
+    } else if (ownerIsBeatrix) {
+      if (groupTotal !== BEATRIX_SIDEBOARD_SIZE) {
+        push(
+          "beatrix_sideboard_size",
+          `指挥官碧阿崔克丝需选择 ${BEATRIX_SIDEBOARD_SIZE} 张 2 费随从（当前 ${groupTotal} 张）`,
+          undefined,
+          ownerDbf
+        );
+      }
+      for (const [dbfId, count] of [...group.entries()].sort((a, b) => a[0] - b[0])) {
+        const info = lookup.get(dbfId);
+        const name = displayName(lookup, dbfId);
+        if (count !== 1) {
+          push(
+            "sideboard_card_count",
+            `指挥官碧阿崔克丝中的「${name}」只能放 1 张`,
+            dbfId,
+            ownerDbf
+          );
+        }
+        if (!info) {
+          push("card_missing", `未识别的卡牌 #${dbfId}`, dbfId, ownerDbf);
+          markSideboardIllegal(ownerDbf, dbfId);
+          continue;
+        }
+        if (fabledMainByDbf.has(dbfId) || fabledCompanionOwner.has(dbfId)) {
+          push(
+            "fabled_in_sideboard",
+            `奇闻卡牌「${info.name}」不能放入指挥官碧阿崔克丝`,
+            dbfId,
+            ownerDbf
+          );
+          markSideboardIllegal(ownerDbf, dbfId);
+          continue;
+        }
+        if (isSideboardOwnerCard(info)) {
+          push(
+            "sideboard_nested_owner",
+            `指挥官碧阿崔克丝不能包含备牌拥有者卡牌「${info.name}」`,
+            dbfId,
+            ownerDbf
+          );
+          markSideboardIllegal(ownerDbf, dbfId);
+          continue;
+        }
+        if (isZilliaxModuleCard(info)) {
+          push(
+            "sideboard_module_token",
+            `奇利亚斯模块「${info.name}」不能放入指挥官碧阿崔克丝`,
+            dbfId,
+            ownerDbf
+          );
+          markSideboardIllegal(ownerDbf, dbfId);
+          continue;
+        }
+        if (isDefaultHeroPortrait(info)) {
+          push(
+            "default_hero_card",
+            `默认英雄头像「${info.name}」不能加入套牌`,
+            dbfId,
+            ownerDbf
+          );
+          markSideboardIllegal(ownerDbf, dbfId);
+          continue;
+        }
+        let bad = false;
+        if (!info.collectible) {
+          push("card_not_collectible", `「${info.name}」不是可收藏卡牌`, dbfId, ownerDbf);
+          bad = true;
+        }
+        if ((info.cardType ?? "").trim().toUpperCase() !== "MINION") {
+          push(
+            "beatrix_not_minion",
+            `「${info.name}」不是随从牌（指挥官碧阿崔克丝只能放入 2 费随从）`,
+            dbfId,
+            ownerDbf
+          );
+          bad = true;
+        }
+        if (normalizeCost(info.cost) !== 2) {
+          push(
+            "beatrix_invalid_cost",
+            `「${info.name}」法力值消耗为 ${info.cost}（指挥官碧阿崔克丝只能放入 2 费随从）`,
+            dbfId,
+            ownerDbf
+          );
+          bad = true;
+        }
+        if (!cardMatchesHeroClass(info, heroClass)) {
+          push("card_class_illegal", `「${info.name}」不属于当前职业`, dbfId, ownerDbf);
+          bad = true;
+        }
+        if (!isSetLegalForFormat(info.set, format)) {
+          push(
+            "card_set_illegal",
+            `「${info.name}」不属于${format === 2 ? "标准" : "狂野"}模式`,
+            dbfId,
+            ownerDbf
+          );
+          bad = true;
+        }
+        const canonical = canonicalCardKey(info.cardId, info.name);
+        if (mainCanonicalKeys.has(canonical)) {
+          push(
+            "beatrix_main_conflict",
+            `已放入指挥官碧阿崔克丝的「${info.name}」不能再加入主牌库`,
+            dbfId,
+            ownerDbf
+          );
+          bad = true;
+        }
+        if (bad || count !== 1) {
+          markSideboardIllegal(ownerDbf, dbfId);
+        }
+        etcSideboardInfos.push(info);
+      }
     } else {
       if (groupTotal !== ZILLIAX_MODULE_COUNT) {
         push(
@@ -882,6 +1042,14 @@ export function validateBuilderDeck(
       zilliaxOwnerMain
     );
   }
+  if (beatrixOwnerMain != null && !sb.has(beatrixOwnerMain)) {
+    push(
+      "beatrix_sideboard_size",
+      `指挥官碧阿崔克丝需选择 ${BEATRIX_SIDEBOARD_SIZE} 张 2 费随从（当前 0 张）`,
+      undefined,
+      beatrixOwnerMain
+    );
+  }
 
   let runes: BuilderRuneCost = { blood: 0, frost: 0, unholy: 0 };
   for (const info of [...mainInfos, ...etcSideboardInfos]) {
@@ -910,10 +1078,12 @@ export function validateBuilderDeck(
 
   const etcCards: BuilderCardEntry[] = [];
   const zilliaxModules: BuilderCardEntry[] = [];
+  const beatrixCards: BuilderCardEntry[] = [];
   for (const entry of deck.cards) {
     if (entry.sideboardOwner == null) continue;
     if (isEtcOwner(entry.sideboardOwner, lookup)) etcCards.push(entry);
     else if (isZilliaxOwner(entry.sideboardOwner, lookup)) zilliaxModules.push(entry);
+    else if (isBeatrixOwner(entry.sideboardOwner, lookup)) beatrixCards.push(entry);
   }
 
   void illegalMainReasons;
@@ -932,6 +1102,7 @@ export function validateBuilderDeck(
     manaCurve,
     etcCards,
     zilliaxModules,
+    beatrixCards,
     orphanOwners,
   };
 }
@@ -957,8 +1128,13 @@ export function getMainAddBlockReason(
   }
   const playability = cardPlayabilityReason(card, deck.heroClass, deck.format);
   if (playability) return playability;
+  const beatrixKeys = beatrixSideboardCanonicalKeys(deck.cards, lookup);
+  const canonical = canonicalCardKey(card.cardId, card.name);
+  if (beatrixKeys.has(canonical)) {
+    return `已放入指挥官碧阿崔克丝的「${card.name}」不能再加入主牌库`;
+  }
   const combinedMap = buildCombinedCopyMap(deck.cards, lookup);
-  const quota = combinedMap.get(canonicalCardKey(card.cardId, card.name));
+  const quota = combinedMap.get(canonical);
   const limit = quota?.legendary || copyLimitFor(card) === 1 ? 1 : 2;
   const combinedCount = quota?.total ?? 0;
   if (combinedCount >= limit) {
@@ -1032,6 +1208,72 @@ export function getEtcAddBlockReason(
     return `符文冲突：加入后 血${nextRunes.blood} 冰${nextRunes.frost} 邪${nextRunes.unholy}（合计 ${runeTotal(nextRunes)}，上限 3）`;
   }
   return null;
+}
+
+/** Blocking reason for adding `card` into Commander Beatrix's sideboard (null = allowed). */
+export function getBeatrixAddBlockReason(
+  deck: Pick<BuilderDeckState, "heroClass" | "format" | "cards">,
+  card: BuilderCardInfo,
+  lookup: BuilderCardLookup,
+  fabledPackages: readonly BuilderFabledPackage[] = []
+): string | null {
+  if (
+    findFabledPackageByCard(card, fabledPackages) ||
+    findFabledCompanionOwner(card.dbfId, fabledPackages)
+  ) {
+    return "奇闻主卡与配套牌不能放入指挥官碧阿崔克丝";
+  }
+  const playability = cardPlayabilityReason(card, deck.heroClass, deck.format);
+  if (playability) return playability;
+  if (isSideboardOwnerCard(card)) return "备牌拥有者卡牌不能放入指挥官碧阿崔克丝";
+  if ((card.cardType ?? "").trim().toUpperCase() !== "MINION") {
+    return "指挥官碧阿崔克丝只能放入随从牌";
+  }
+  if (normalizeCost(card.cost) !== 2) {
+    return "指挥官碧阿崔克丝只能放入法力值消耗为 2 的随从牌";
+  }
+  const main = mainCounts(deck.cards);
+  const beatrixOwner =
+    [...main.keys()].find((dbfId) => isBeatrixOwner(dbfId, lookup)) ?? BEATRIX_DBF_ID;
+  const group = sideboardCounts(deck.cards).get(beatrixOwner) ?? new Map<number, number>();
+  const canonical = canonicalCardKey(card.cardId, card.name);
+  const groupHasCanonical = [...group.keys()].some(
+    (dbfId) => canonicalKeyForDbf(dbfId, lookup) === canonical
+  );
+  if (groupHasCanonical) return "指挥官碧阿崔克丝中已放入该随从";
+  const groupTotal = [...group.values()].reduce((sum, count) => sum + count, 0);
+  if (groupTotal >= BEATRIX_SIDEBOARD_SIZE) return "指挥官碧阿崔克丝已满（1/1）";
+  const mainHasCanonical = [...main.keys()].some(
+    (dbfId) => canonicalKeyForDbf(dbfId, lookup) === canonical
+  );
+  if (mainHasCanonical) {
+    return `已放入指挥官碧阿崔克丝的「${card.name}」不能再加入主牌库`;
+  }
+  const currentRunes = computeDeckRunes(deck.cards, lookup);
+  const nextRunes = maxRunes(currentRunes, card.runeCost);
+  if (runeTotal(nextRunes) > 3) {
+    return `符文冲突：加入后 血${nextRunes.blood} 冰${nextRunes.frost} 邪${nextRunes.unholy}（合计 ${runeTotal(nextRunes)}，上限 3）`;
+  }
+  return null;
+}
+
+/** Add one minion to Commander Beatrix's sideboard (replaces nothing; no-op when already present). */
+export function addBeatrixSideboardCard(
+  cards: readonly BuilderCardEntry[],
+  cardDbfId: number,
+  ownerDbfId: number
+): BuilderCardEntry[] {
+  if (
+    cards.some(
+      (entry) => entry.sideboardOwner === ownerDbfId && entry.dbfId === cardDbfId
+    )
+  ) {
+    return cards.map((entry) => ({ ...entry }));
+  }
+  return [
+    ...cards.map((entry) => ({ ...entry })),
+    { dbfId: cardDbfId, count: 1, sideboardOwner: ownerDbfId },
+  ];
 }
 
 /** Increment one mainboard card (clamped to its copy limit). */

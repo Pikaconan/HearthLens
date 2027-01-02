@@ -731,6 +731,7 @@ pub(super) fn build_legacy_counters(
                     "neutral".to_string()
                 },
                 details,
+                ..Default::default()
             });
         } else {
             let atk = 6 + state.cthun_attack_buff;
@@ -748,6 +749,7 @@ pub(super) fn build_legacy_counters(
                         state.cthun_attack_buff, state.cthun_health_buff
                     ),
                 ],
+                ..Default::default()
             });
         }
     }
@@ -795,6 +797,7 @@ pub(super) fn build_legacy_counters(
                 stage_desc,
                 format!("此时打出奥卓克希昂可为死亡之翼减 -{} 费", 1 + heralds),
             ],
+            ..Default::default()
         });
     }
 
@@ -832,6 +835,7 @@ pub(super) fn build_legacy_counters(
                 format!("原 {} 费 → 预计当前 {} 费", base_cost, est_cost),
                 format!("当前兆示计数：{} 次", heralds),
             ],
+            ..Default::default()
         });
     }
 
@@ -862,6 +866,7 @@ pub(super) fn build_legacy_counters(
                     "尚未触发灌注，打出任意灌注牌后自动升级英雄技能".to_string()
                 },
             ],
+            ..Default::default()
         });
     }
 
@@ -917,6 +922,7 @@ pub(super) fn build_legacy_counters(
             sub_text,
             tone: tone.to_string(),
             details,
+            ..Default::default()
         });
     }
 
@@ -952,6 +958,7 @@ pub(super) fn build_legacy_counters(
                 },
                 "仅统计实际消耗在随从牌上的法力值（不含生命/护甲支付）".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -979,6 +986,7 @@ pub(super) fn build_legacy_counters(
                 format!("下一次抽牌将受到：{} 点疲劳伤害", next1),
                 format!("连抽 2 张累计：{} 点 · 连抽 3 张累计：{} 点", sum2, sum3),
             ],
+            ..Default::default()
         });
     }
 

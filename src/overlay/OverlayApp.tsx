@@ -13,7 +13,9 @@ import {
 } from "../lib/mulligan";
 import {
   isDiscoverPinnableTarget,
+  isPoolCounter,
   resolveEscapeAction,
+  resolveLivePinnedCounter,
   resolvePinToggleAction,
 } from "../lib/pinnedDiscoverPreview";
 import { findDeckStatById, isSameDeckStat } from "../lib/deckRecord";
@@ -58,6 +60,21 @@ import { HearthPilotPanel } from "./HearthPilotPanel";
 import { HoverPreview } from "./HoverPreview";
 import { LiveCardPanel } from "./LiveCardPanel";
 
+type PinnedPreviewState =
+  | {
+      kind: "discover";
+      targetKey: string;
+      item: HoverItem;
+      pool: DiscoverPoolPreview;
+    }
+  | {
+      kind: "counter";
+      targetKey: string;
+      side: "player" | "opponent";
+      counterId: string;
+      rect: DOMRect;
+    };
+
 export const OverlayApp: React.FC = () => {
   const [state, setState] = useState<GameStateSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -83,11 +100,7 @@ export const OverlayApp: React.FC = () => {
     targetKey: string;
     pool: DiscoverPoolPreview;
   } | null>(null);
-  const [pinnedPreview, setPinnedPreview] = useState<{
-    targetKey: string;
-    item: HoverItem;
-    pool: DiscoverPoolPreview;
-  } | null>(null);
+  const [pinnedPreview, setPinnedPreview] = useState<PinnedPreviewState | null>(null);
   const [activeDeckStats, setActiveDeckStats] = useState<DeckStatSummary | null>(null);
   const [activeDeckFormat, setActiveDeckFormat] = useState<number | null>(null);
   const [mulliganLookup, setMulliganLookup] = useState<MulliganLookupResult | null>(null);
@@ -187,13 +200,10 @@ export const OverlayApp: React.FC = () => {
   const relatedCacheRef = useRef<Map<string, CardInfo[]>>(new Map());
   const discoverCacheRef = useRef<Map<string, DiscoverPoolPreview | null>>(new Map());
   const hoveredDiscoverRef = useRef<{ targetKey: string; pool: DiscoverPoolPreview } | null>(null);
-  const pinnedPreviewRef = useRef<{
-    targetKey: string;
-    item: HoverItem;
-    pool: DiscoverPoolPreview;
-  } | null>(null);
+  const pinnedPreviewRef = useRef<PinnedPreviewState | null>(null);
   const discoverContextRef = useRef<{
     showDiscoverPool: boolean;
+    showCounters: boolean;
     playerClass?: string;
     opponentClass?: string;
     gameFormat?: string;
@@ -201,6 +211,7 @@ export const OverlayApp: React.FC = () => {
     cardDbVersion: number;
   }>({
     showDiscoverPool: true,
+    showCounters: true,
     cardDbVersion: 0,
   });
 
@@ -330,14 +341,37 @@ export const OverlayApp: React.FC = () => {
 
   useEffect(() => {
     discoverCacheRef.current.clear();
-    setPinnedPreview(null);
+    setPinnedPreview((prev) => (prev?.kind === "discover" ? null : prev));
   }, [state?.activeDeckId, state?.gameFormat, cardDbVersion]);
 
   useEffect(() => {
     if (settings?.showDiscoverPool === false) {
-      setPinnedPreview(null);
-      }
+      setPinnedPreview((prev) => (prev?.kind === "discover" ? null : prev));
+    }
   }, [settings?.showDiscoverPool]);
+
+  useEffect(() => {
+    if (settings?.showCounters === false) {
+      setPinnedPreview((prev) => (prev?.kind === "counter" ? null : prev));
+    }
+  }, [settings?.showCounters]);
+
+  const livePinnedCounter = useMemo(() => {
+    if (pinnedPreview?.kind !== "counter") return null;
+    if (settings?.showCounters === false) return null;
+    return resolveLivePinnedCounter(
+      state,
+      pinnedPreview.side,
+      pinnedPreview.counterId,
+      settings?.disabledCounters
+    );
+  }, [pinnedPreview, state, settings?.showCounters, settings?.disabledCounters]);
+
+  useEffect(() => {
+    if (pinnedPreview?.kind === "counter" && !livePinnedCounter) {
+      setPinnedPreview(null);
+    }
+  }, [pinnedPreview, livePinnedCounter]);
 
   const hoveredDiscoverInfo =
     hovered?.targetKey && hoveredDiscover?.targetKey === hovered.targetKey
@@ -348,6 +382,7 @@ export const OverlayApp: React.FC = () => {
   pinnedPreviewRef.current = pinnedPreview;
   discoverContextRef.current = {
     showDiscoverPool: settings?.showDiscoverPool ?? true,
+    showCounters: settings?.showCounters ?? true,
     playerClass: state?.playerClass,
     opponentClass: state?.opponentClass,
     gameFormat: state?.gameFormat,
@@ -474,7 +509,6 @@ export const OverlayApp: React.FC = () => {
       e.preventDefault();
     };
     const onDblClick = (e: MouseEvent) => {
-      if (!discoverContextRef.current.showDiscoverPool) return;
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest("[data-pinned-discover='true']")) {
         return;
@@ -524,6 +558,42 @@ export const OverlayApp: React.FC = () => {
       }
       if (!matched) return;
 
+      const r = matched.el.getBoundingClientRect();
+      const rectSnapshot = {
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+        x: r.x,
+        y: r.y,
+        toJSON: () => ({}),
+      } as DOMRect;
+
+      if (matched.meta.kind === "counter") {
+        if (!discoverContextRef.current.showCounters) return;
+        if (!isPoolCounter(matched.meta.counter)) return;
+        e.preventDefault();
+        const action = resolvePinToggleAction(pinnedPreviewRef.current?.targetKey, matched.key);
+        if (action === "unpin") {
+          setPinnedPreview(null);
+          return;
+        }
+        const side: "player" | "opponent" =
+          matched.meta.side ?? (matched.key.startsWith("oc-") ? "opponent" : "player");
+        setPinnedPreview({
+          kind: "counter",
+          targetKey: matched.key,
+          side,
+          counterId: matched.meta.counter.id,
+          rect: rectSnapshot,
+        });
+        return;
+      }
+
+      if (!discoverContextRef.current.showDiscoverPool) return;
+
       let pool: DiscoverPoolPreview | null =
         hoveredDiscoverRef.current?.targetKey === matched.key
           ? hoveredDiscoverRef.current.pool
@@ -558,26 +628,15 @@ export const OverlayApp: React.FC = () => {
       const action = resolvePinToggleAction(pinnedPreviewRef.current?.targetKey, matched.key);
       if (action === "unpin") {
         setPinnedPreview(null);
-            return;
+        return;
       }
-      const r = matched.el.getBoundingClientRect();
-      const rectSnapshot = {
-        left: r.left,
-        right: r.right,
-        top: r.top,
-        bottom: r.bottom,
-        width: r.width,
-        height: r.height,
-        x: r.x,
-        y: r.y,
-        toJSON: () => ({}),
-      } as DOMRect;
       setPinnedPreview({
+        kind: "discover",
         targetKey: matched.key,
         item: { ...matched.meta, rect: rectSnapshot, targetKey: matched.key },
         pool,
       });
-      };
+    };
     window.addEventListener("hearthlens-settings-error", onSaveError);
     window.addEventListener("wheel", onNativeWheel, { passive: true, capture: true });
     window.addEventListener("contextmenu", onContextMenu, { capture: true });
@@ -1327,12 +1386,33 @@ export const OverlayApp: React.FC = () => {
           registerInteractiveTarget={registerInteractiveTarget}
         />
       )}
-      {pinnedPreview ? (
+      {pinnedPreview?.kind === "discover" ? (
         <HoverPreview
           hovered={pinnedPreview.item}
           locale={settings?.locale ?? "zhCN"}
           relatedCards={[]}
           hoveredDiscoverInfo={pinnedPreview.pool}
+          showRelatedCards={false}
+          pinned
+          throttleHoverOnScroll={macDrag}
+          onUnpin={() => {
+            setPinnedPreview(null);
+          }}
+          registerInteractiveTarget={registerInteractiveTarget}
+          registerScrollContainer={registerScrollContainer}
+        />
+      ) : pinnedPreview?.kind === "counter" && livePinnedCounter ? (
+        <HoverPreview
+          hovered={{
+            kind: "counter",
+            side: pinnedPreview.side,
+            counter: livePinnedCounter,
+            rect: pinnedPreview.rect,
+            targetKey: pinnedPreview.targetKey,
+          }}
+          locale={settings?.locale ?? "zhCN"}
+          relatedCards={[]}
+          hoveredDiscoverInfo={null}
           showRelatedCards={false}
           pinned
           throttleHoverOnScroll={macDrag}

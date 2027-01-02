@@ -1,7 +1,14 @@
-import type { CardInfo, DiscoverPoolPreview } from "../types/tracker.ts";
+import type {
+  CardInfo,
+  CounterCardEntry,
+  DiscoverPoolPreview,
+  GameStateSnapshot,
+  MechanicCounter,
+} from "../types/tracker.ts";
 import type { HoverMeta } from "../overlay/targets.ts";
 
 export const MAX_HOVER_POOL_CARDS = 24;
+export const MAX_HOVER_COUNTER_POOL_CARDS = 12;
 export const PREVIEW_CARD_WIDTH_PX = 208;
 export const DISCOVER_POOL_WIDTH_PX = 272;
 export const PREVIEW_GAP_PX = 8;
@@ -38,11 +45,20 @@ export interface PreviewLayoutPosition {
 export type PinToggleAction = "pin" | "unpin" | "switch";
 export type EscapeAction = "unpin_preview" | "lock_overlay" | "none";
 
+export function isPoolCounter(counter: MechanicCounter | null | undefined): boolean {
+  if (!counter) return false;
+  return counter.poolTitle != null || counter.cards !== undefined;
+}
+
 export function isDiscoverPinnableTarget(
   meta: HoverMeta | null | undefined,
   pool: DiscoverPoolPreview | null | undefined
 ): boolean {
-  if (!meta || !pool) return false;
+  if (!meta) return false;
+  if (meta.kind === "counter") {
+    return isPoolCounter(meta.counter);
+  }
+  if (!pool) return false;
   if (meta.kind === "card") {
     return meta.discoverOwner === "player" || Boolean(meta.isHandCard);
   }
@@ -94,6 +110,78 @@ export function getDiscoverPoolFooterHint(
     return `池中另有 ${hiddenCount} 张 · 双击该牌锁定并滚动查看全部`;
   }
   return "双击该牌可锁定并查看候选卡详情";
+}
+
+export function getVisibleCounterPoolCards(
+  cards: CounterCardEntry[],
+  pinned: boolean
+): { shown: CounterCardEntry[]; hiddenCount: number } {
+  if (pinned) {
+    return { shown: cards, hiddenCount: 0 };
+  }
+  const shown = cards.slice(0, MAX_HOVER_COUNTER_POOL_CARDS);
+  return {
+    shown,
+    hiddenCount: Math.max(0, cards.length - shown.length),
+  };
+}
+
+export function getCounterPoolFooterHint(
+  cards: CounterCardEntry[],
+  pinned: boolean
+): string | null {
+  if (pinned) return null;
+  if (cards.length === 0) {
+    return "双击锁定可随出牌与变身实时更新";
+  }
+  const totalCards = cards.reduce((sum, c) => sum + (c.count ?? 1), 0);
+  return `双击锁定可滚动查看全部 ${totalCards} 张并悬停看卡图`;
+}
+
+export function resolveLivePinnedCounter(
+  state: GameStateSnapshot | null | undefined,
+  side: "player" | "opponent",
+  counterId: string,
+  disabledCounters?: string[] | null
+): MechanicCounter | null {
+  if (!state || !state.inGame) return null;
+  if (disabledCounters?.includes(counterId)) return null;
+  const list = side === "player" ? state.playerCounters ?? [] : state.opponentCounters ?? [];
+  const found = list.find((c) => c.id === counterId);
+  if (!found || !isPoolCounter(found)) return null;
+  return {
+    ...found,
+    label: `${side === "player" ? "我方" : "敌方"} · ${found.label}`,
+  };
+}
+
+export function getClassShortZh(classId: string | null | undefined): string {
+  switch ((classId ?? "").trim().toUpperCase()) {
+    case "MAGE":
+      return "法";
+    case "HUNTER":
+      return "猎";
+    case "WARRIOR":
+      return "战";
+    case "DRUID":
+      return "德";
+    case "PALADIN":
+      return "骑";
+    case "PRIEST":
+      return "牧";
+    case "ROGUE":
+      return "贼";
+    case "SHAMAN":
+      return "萨";
+    case "WARLOCK":
+      return "术";
+    case "DEMONHUNTER":
+      return "恶";
+    case "DEATHKNIGHT":
+      return "死";
+    default:
+      return "中";
+  }
 }
 
 export function computePinnedPoolMaxHeightPx(viewportHeight: number): number {

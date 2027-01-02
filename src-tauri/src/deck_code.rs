@@ -184,13 +184,13 @@ pub fn decode_deck_string(code: &str) -> Result<DecodedDeck, String> {
                     });
                 }
             }
-            // n-copy sideboard cards
+            // n-copy sideboard cards (official deckstring order: dbf_id, count, owner)
             if cursor < bytes.len() {
                 let sb_multi = read_varint(&bytes, &mut cursor)? as usize;
                 for _ in 0..sb_multi {
                     let dbf_id = read_varint(&bytes, &mut cursor)?;
-                    let owner = read_varint(&bytes, &mut cursor)?;
                     let count = read_varint(&bytes, &mut cursor)?;
+                    let owner = read_varint(&bytes, &mut cursor)?;
                     cards.push(DeckCardEntry {
                         dbf_id,
                         count,
@@ -284,7 +284,7 @@ pub fn encode_deck_string(deck: &DecodedDeck) -> String {
         let mut sb_m: Vec<(u32, u32, u32)> = sb_cards
             .iter()
             .filter(|c| c.count > 2)
-            .map(|c| (c.dbf_id, c.sideboard_owner.unwrap(), c.count))
+            .map(|c| (c.dbf_id, c.count, c.sideboard_owner.unwrap()))
             .collect();
 
         sb_s.sort_unstable();
@@ -302,10 +302,10 @@ pub fn encode_deck_string(deck: &DecodedDeck) -> String {
             write_varint(&mut bytes, owner);
         }
         write_varint(&mut bytes, sb_m.len() as u32);
-        for (id, owner, count) in sb_m {
+        for (id, count, owner) in sb_m {
             write_varint(&mut bytes, id);
-            write_varint(&mut bytes, owner);
             write_varint(&mut bytes, count);
+            write_varint(&mut bytes, owner);
         }
     }
 
@@ -387,5 +387,67 @@ mod tests {
 
         assert_eq!(extract_deck_name_from_text(&pasted), Some("节奏奥秘法".to_string()));
         assert_eq!(extract_deck_code(&pasted), Some(code));
+    }
+
+    #[test]
+    fn test_sideboard_multi_copy_uses_official_dbf_count_owner_order() {
+        let deck = DecodedDeck {
+            format: 2,
+            heroes: vec![671],
+            cards: vec![
+                DeckCardEntry { dbf_id: 126621, count: 1, sideboard_owner: None },
+                DeckCardEntry { dbf_id: 126618, count: 10, sideboard_owner: Some(126621) },
+            ],
+        };
+        let encoded = encode_deck_string(&deck);
+        let bytes = STANDARD.decode(&encoded).unwrap();
+        let mut cursor = 0usize;
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 0); // reserved
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 1); // version
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 2); // format
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 1); // heroes count
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 671); // hero
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 1); // single
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 126621);
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 0); // double
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 0); // multi
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 1); // has_sideboard
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 0); // sb_single
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 0); // sb_double
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 1); // sb_multi
+        // Official wire order: dbf_id -> count -> owner
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 126618);
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 10);
+        assert_eq!(read_varint(&bytes, &mut cursor).unwrap(), 126621);
+        assert_eq!(cursor, bytes.len());
+
+        let decoded = decode_deck_string(&encoded).expect("decode should succeed");
+        assert_eq!(decoded, deck);
+    }
+
+    #[test]
+    fn test_real_beatrix_deck_code_roundtrip() {
+        let code = "AAECAZ73BwTw/gbGrwflwQed3QcNnJ8EyaAEu48HupYHvrIHwbIHg8IH5sUH3NUHmd0Hm90HvN0H1+IHAAEBmt0Hnd0HAAA=";
+        let decoded = decode_deck_string(code).expect("real Beatrix deck code should decode");
+        assert_eq!(decoded.format, 2);
+        assert_eq!(decoded.heroes, vec![129950]);
+        let main_total: u32 = decoded
+            .cards
+            .iter()
+            .filter(|c| c.sideboard_owner.is_none())
+            .map(|c| c.count)
+            .sum();
+        assert_eq!(main_total, 30);
+        let beatrix_sb: Vec<&DeckCardEntry> = decoded
+            .cards
+            .iter()
+            .filter(|c| c.sideboard_owner == Some(126621))
+            .collect();
+        assert_eq!(beatrix_sb.len(), 1);
+        assert_eq!(beatrix_sb[0].dbf_id, 126618);
+        assert_eq!(beatrix_sb[0].count, 1);
+
+        let reencoded = encode_deck_string(&decoded);
+        assert_eq!(reencoded, code, "lossless roundtrip must match official code byte-for-byte");
     }
 }

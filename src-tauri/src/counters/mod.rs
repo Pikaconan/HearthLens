@@ -10,6 +10,7 @@ mod legacy;
 mod nzoth;
 mod raptor;
 mod scarab;
+mod wild;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +86,17 @@ pub(super) const SEEN_TREANT_DEAD: &str = "treant_dead";
 pub(super) const SEEN_FEL_SPELLS: &str = "fel_spells";
 pub(super) const SEEN_HERO_POWER: &str = "hero_power_use";
 pub(super) const SEEN_HERO_DAMAGE: &str = "hero_damage_instances";
+pub(super) const SEEN_TESS: &str = "tess_greymane";
+pub(super) const SEEN_SHUDDERWOCK: &str = "shudderwock";
+pub(super) const SEEN_ROMMATH: &str = "rommath";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayedCardHistoryEntry {
+    pub entity_id: i32,
+    pub card_id: String,
+    pub card_type: String,
+    pub from_initial_deck: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct PlayerMechanicState {
@@ -216,6 +228,10 @@ pub struct PlayerMechanicState {
     pub coyote_observed_cost: Option<i32>,
     pub coyote_observed_cost_entity: Option<i32>,
 
+    // --- Wild / Card-pool counters (wild.rs) ---
+    /// Ordered history of cards genuinely played from hand by this player.
+    pub played_cards_history: Vec<PlayedCardHistoryEntry>,
+
     /// Category keys of payoff cards that have been observed (visible hand/deck/board/played).
     pub seen_categories: HashSet<String>,
     /// Exact card_ids observed in visible zones / played (uppercase).
@@ -258,6 +274,7 @@ pub struct CounterContext<'a> {
     pub active_deck: Option<&'a Deck>,
     pub has_yshaarj_in_live_deck: bool,
     pub player_class: &'a str,
+    pub current_hero_class: &'a str,
     pub live_cards: &'a [&'a CardInfo],
 }
 
@@ -434,6 +451,7 @@ impl PlayerMechanicState {
         self.observe_fabled_card(card_id, info);
         self.observe_raptor_card(card_id, info);
         self.observe_scarab_card(card_id, info);
+        self.observe_wild_card(card_id, info);
     }
 
     /// Called when a card is played from hand by this player.
@@ -461,6 +479,7 @@ impl PlayerMechanicState {
             actual_mana_cost,
             paid_with_alt_resource,
         );
+        self.record_card_played_wild(entity_id, card_id, info, card_type, from_initial_deck);
         self.on_card_played_legacy(
             entity_id,
             card_id,
@@ -537,6 +556,7 @@ pub fn build_mechanic_counters(
     fabled::build_fabled_counters(state, ctx, card_db, &mut out);
     raptor::build_raptor_counters(state, ctx, card_db, &mut out);
     scarab::build_scarab_counters(state, ctx, card_db, &mut out);
+    wild::build_wild_counters(state, ctx, card_db, &mut out);
     out
 }
 

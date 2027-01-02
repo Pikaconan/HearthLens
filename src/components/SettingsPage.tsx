@@ -1498,7 +1498,7 @@ export const SettingsPage: React.FC<Props> = ({
       <section className="apple-card rounded-2xl px-5 py-1">
         <SettingRow
           title="启动时自动检查更新"
-          description="启动后静默检查一次新版本，仅提醒并通过系统浏览器打开下载链接，不会自动下载或替换程序"
+          description="启动后静默检查一次新版本；发现新版本时仅提醒，点击「立即更新」后才会在验签通过时下载并替换重启"
           right={
             <ToggleSwitch
               checked={settings.autoCheckUpdates !== false}

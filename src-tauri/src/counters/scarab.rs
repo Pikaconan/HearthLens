@@ -371,6 +371,7 @@ pub(super) fn build_scarab_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 
@@ -394,6 +395,7 @@ pub(super) fn build_scarab_counters(
                 "来源：莽撞的战场军官亡语 +1 攻 / 坚定的救援者失去圣盾 +1 血 / 砺胆重剑战吼 +1/+1".to_string(),
                 "沉默或变形后的错误触发已排除".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -420,6 +422,7 @@ pub(super) fn build_scarab_counters(
                 format!("动物伙伴召唤野兽费用强化：+{} 费", cost_bonus),
                 "来源：塔雅·陆行 +1 伙伴（重复战吼/回手重打逐次累计）；驯服宠物/迁徙的雷象 +1 费、自由漫步 +2 费".to_string(),
             ],
+            ..Default::default()
         });
     }
 
@@ -461,6 +464,7 @@ pub(super) fn build_scarab_counters(
             },
             tone: "active".to_string(),
             details,
+            ..Default::default()
         });
     }
 
@@ -498,6 +502,7 @@ pub(super) fn build_scarab_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 
@@ -533,6 +538,7 @@ pub(super) fn build_scarab_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 
@@ -564,6 +570,7 @@ pub(super) fn build_scarab_counters(
                 "neutral".to_string()
             },
             details,
+            ..Default::default()
         });
     }
 }

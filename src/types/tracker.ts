@@ -199,12 +199,15 @@ export interface DeckBuilderMeta {
   etcDbfId: number;
   zilliaxCardId: string;
   zilliaxDbfId: number;
+  beatrixCardId: string;
+  beatrixDbfId: number;
   renathalCardIds: string[];
   renathalDbfIds: number[];
   defaultDeckSize: number;
   renathalDeckSize: number;
   maxEtcSideboard: number;
   maxZilliaxModules: number;
+  maxBeatrixSideboard: number;
 }
 
 export interface BuiltDeck {
@@ -282,6 +285,16 @@ export interface CounterDefinition {
   description: string;
 }
 
+export interface CounterCardEntry {
+  cardId: string;
+  name: string;
+  cost: number;
+  cardClass: string;
+  classes?: string[];
+  text: string;
+  count: number;
+}
+
 export interface MechanicCounter {
   id: string;
   label: string;
@@ -289,6 +302,9 @@ export interface MechanicCounter {
   subText?: string | null;
   tone: "neutral" | "active" | "warning" | "emerald" | "purple" | string;
   details: string[];
+  cards?: CounterCardEntry[];
+  poolTitle?: string | null;
+  poolSubtitle?: string | null;
 }
 
 export interface DiscoverPoolPreview {

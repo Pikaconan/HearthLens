@@ -29,6 +29,8 @@ pub const CATEGORY_RAPTOR: &str = "raptor";
 pub const CATEGORY_LABEL_RAPTOR: &str = "2025 迅猛龙年";
 pub const CATEGORY_SCARAB: &str = "scarab";
 pub const CATEGORY_LABEL_SCARAB: &str = "2026 圣甲虫年";
+pub const CATEGORY_WILD: &str = "wild";
+pub const CATEGORY_LABEL_WILD: &str = "狂野机制";
 
 fn def(
     id: &str,
@@ -46,7 +48,7 @@ fn def(
     }
 }
 
-/// The single authoritative directory of all 41 mechanic counters.
+/// The single authoritative directory of all 44 mechanic counters.
 pub static COUNTER_CATALOG: Lazy<Vec<CounterDefinition>> = Lazy::new(|| {
     vec![
         // ---- 通用机制 (14) ----
@@ -342,6 +344,28 @@ pub static COUNTER_CATALOG: Lazy<Vec<CounterDefinition>> = Lazy::new(|| {
             CATEGORY_LABEL_SCARAB,
             "青玉守卫：本局以 2 费打出的卡牌数量与两张 8 费随从减费进度（每张 -1 费）"
         ),
+        // ---- 狂野机制 (3) ----
+        def(
+            "tess_greymane",
+            "苔丝",
+            CATEGORY_WILD,
+            CATEGORY_LABEL_WILD,
+            "苔丝·格雷迈恩：追踪本局从手牌打出的非当前职业牌池，英雄变身后实时重算；悬停预览、双击锁定可滚动查看全部牌池"
+        ),
+        def(
+            "shudderwock",
+            "沙德沃克",
+            CATEGORY_WILD,
+            CATEGORY_LABEL_WILD,
+            "沙德沃克：本局从手牌使用过的其他战吼卡牌复读池（含随从/武器/英雄牌战吼，不含沙德沃克自身；双击可锁定查看）"
+        ),
+        def(
+            "rommath",
+            "罗曼斯",
+            CATEGORY_WILD,
+            CATEGORY_LABEL_WILD,
+            "大法师罗曼斯：本局从手牌施放过的套牌之外法术复读池（含幸运币与衍生/发现法术；双击可锁定查看）"
+        ),
     ]
 });
 
@@ -383,7 +407,7 @@ mod tests {
             assert!(!def.category_label.trim().is_empty(), "empty category label for {}", def.id);
             assert!(!def.description.trim().is_empty(), "empty description for {}", def.id);
         }
-        assert_eq!(COUNTER_CATALOG.len(), 41);
+        assert_eq!(COUNTER_CATALOG.len(), 44);
     }
 
     #[test]
@@ -424,6 +448,12 @@ mod tests {
         assert!(windrunner.contains("战吼") && windrunner.contains("触发"));
         let leyline = d("leyline_aura");
         assert!(leyline.contains("减费") && leyline.contains("强度") && leyline.contains("额外触发"));
+        let tess = d("tess_greymane");
+        assert!(tess.contains("变身") && tess.contains("重算") && tess.contains("双击锁定"));
+        let shudderwock = d("shudderwock");
+        assert!(shudderwock.contains("战吼") && shudderwock.contains("不含沙德沃克自身") && shudderwock.contains("双击可锁定"));
+        let rommath = d("rommath");
+        assert!(rommath.contains("套牌之外") && rommath.contains("幸运币") && rommath.contains("双击可锁定"));
     }
 
     #[test]
@@ -437,6 +467,7 @@ mod tests {
             ("fabled.rs", include_str!("fabled.rs")),
             ("raptor.rs", include_str!("raptor.rs")),
             ("scarab.rs", include_str!("scarab.rs")),
+            ("wild.rs", include_str!("wild.rs")),
             ("mod.rs", include_str!("mod.rs")),
         ];
         static LITERAL: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
@@ -483,8 +514,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing catalog entry for {id}"));
             assert_eq!(&def.label, label, "catalog label differs from runtime label for {id}");
         }
-        // Sanity: static audit found all 41 unique ids.
-        assert_eq!(source_ids.len(), 41);
+        // Sanity: static audit found all 44 unique ids.
+        assert_eq!(source_ids.len(), 44);
     }
 
     #[test]
@@ -533,6 +564,7 @@ mod tests {
             active_deck: None,
             has_yshaarj_in_live_deck: false,
             player_class: "MAGE",
+            current_hero_class: "MAGE",
             live_cards: &[],
         };
         let counters = build_mechanic_counters(&state, &ctx, &db);

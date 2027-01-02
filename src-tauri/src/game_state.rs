@@ -27,6 +27,9 @@ const CTHUN_SKILLS: [(&str, &str); 4] = [
 
 const CHAINBREAKER_HOGGER_CARD_ID: &str = "JAIL_384";
 const CHAINBREAKER_HOGGER_DBF_ID: u32 = 126002;
+const COMMANDER_BEATRIX_CARD_ID: &str = "JAIL_397";
+const COMMANDER_BEATRIX_DBF_ID: u32 = 126621;
+const BEATRIX_COPY_COUNT: usize = 10;
 
 const KING_LLANE_CARD_ID: &str = "TIME_875t";
 const BROXIGAR_CARD_ID: &str = "TIME_020";
@@ -123,6 +126,7 @@ struct Entity {
     godfrey_returned: bool,
     created_in_trigger_entity_id: Option<i32>,
     created_in_hogger_trigger: bool,
+    created_in_beatrix_trigger: bool,
     /// Original Fabled bundle owner for transferred King Llane tokens created
     /// in the opponent's deck (not the target controller).
     fabled_source_owner: Option<i32>,
@@ -283,6 +287,7 @@ struct PendingDiscardPlay {
     imbue_delta: i32,
     herald_delta: i32,
     deathwing_discount_delta: i32,
+    recorded_played_history: bool,
     new_snapshot: Option<NewPlaySnapshot>,
 }
 
@@ -305,6 +310,11 @@ pub struct GameState {
     pub opening_hero_entity_ids: HashMap<i32, i32>,
     pub player_names: HashMap<i32, String>,
     pub player_classes: HashMap<i32, String>,
+    /// Live derived current hero class per player (tracks hero transforms such as
+    /// Wildheart Guff, Shadowreaper Anduin, Maestra reveal, and Ragnaros, while
+    /// preserving previous class on non-class-changing Neutral heroes like Reno).
+    /// Never overwrites `self.player_classes` (opening locked class).
+    pub current_hero_classes: HashMap<i32, String>,
     player_class_locked: HashMap<i32, bool>,
     pub player_fatigue: HashMap<i32, i32>,
     pub player_timeouts: HashMap<i32, i32>,   // player_id -> seconds from tag=TIMEOUT
@@ -351,6 +361,9 @@ pub struct GameState {
     hogger_triggered_players: HashSet<i32>,
     hogger_created_entities: HashMap<i32, HashSet<i32>>,
     hogger_revealed_copies: HashMap<i32, String>,
+    beatrix_triggered_players: HashSet<i32>,
+    beatrix_created_entities: HashMap<i32, HashSet<i32>>,
+    beatrix_revealed_copies: HashMap<i32, String>,
     /// Fabled (奇闻) start-of-game facts preserved across reconnect dumps.
     fabled_removed_cards: Vec<(i32, String)>,
     fabled_king_bundle_owners: HashSet<i32>,
@@ -402,6 +415,7 @@ impl Default for GameState {
             opening_hero_entity_ids: HashMap::new(),
             player_names: HashMap::new(),
             player_classes: HashMap::new(),
+            current_hero_classes: HashMap::new(),
             player_class_locked: HashMap::new(),
             player_fatigue: HashMap::new(),
             player_timeouts: HashMap::new(),
@@ -445,6 +459,9 @@ impl Default for GameState {
             hogger_triggered_players: HashSet::new(),
             hogger_created_entities: HashMap::new(),
             hogger_revealed_copies: HashMap::new(),
+            beatrix_triggered_players: HashSet::new(),
+            beatrix_created_entities: HashMap::new(),
+            beatrix_revealed_copies: HashMap::new(),
             fabled_removed_cards: Vec::new(),
             fabled_king_bundle_owners: HashSet::new(),
             fabled_broxigar_bundle_owners: HashSet::new(),
@@ -519,8 +536,51 @@ impl GameState {
         if self.player_class_locked.get(&player_id).copied().unwrap_or(false) {
             return;
         }
-        self.player_classes.insert(player_id, class.to_uppercase());
+        let up = class.to_uppercase();
+        self.player_classes.insert(player_id, up.clone());
+        self.current_hero_classes.entry(player_id).or_insert(up);
         self.player_class_locked.insert(player_id, true);
+    }
+
+    fn update_current_hero_class_from_entity(
+        &mut self,
+        player_id: i32,
+        hero_entity_id: i32,
+        card_db: &CardDb,
+    ) {
+        if player_id <= 0 {
+            return;
+        }
+        if let Some(hero_ent) = self.entities.get(&hero_entity_id) {
+            if let Some(cls) = resolve_current_hero_entity_class(hero_ent, card_db) {
+                self.current_hero_classes.insert(player_id, cls);
+            }
+        }
+    }
+
+    fn sync_current_hero_class_if_active_hero(&mut self, entity_id: i32, card_db: &CardDb) {
+        let owner = self
+            .hero_entity_ids
+            .iter()
+            .find_map(|(&pid, &hid)| if hid == entity_id { Some(pid) } else { None });
+        if let Some(pid) = owner {
+            self.update_current_hero_class_from_entity(pid, entity_id, card_db);
+        }
+    }
+
+    pub(super) fn current_hero_class(&self, pid: i32, card_db: &CardDb) -> String {
+        if let Some(&hid) = self.hero_entity_ids.get(&pid) {
+            if let Some(hero_ent) = self.entities.get(&hid) {
+                if let Some(cls) = resolve_current_hero_entity_class(hero_ent, card_db) {
+                    return cls;
+                }
+            }
+        }
+        self.current_hero_classes
+            .get(&pid)
+            .cloned()
+            .or_else(|| self.player_classes.get(&pid).cloned())
+            .unwrap_or_else(|| "NEUTRAL".to_string())
     }
 
     pub fn set_log_session_id(&mut self, session_id: Option<String>) {
@@ -719,6 +779,11 @@ impl GameState {
         } else {
             HashMap::new()
         };
+        let prev_current_hero_classes = if is_reconnect {
+            self.current_hero_classes.clone()
+        } else {
+            HashMap::new()
+        };
         let prev_class_locked = if is_reconnect {
             self.player_class_locked.clone()
         } else {
@@ -791,6 +856,22 @@ impl GameState {
                             .or_insert_with(|| cid.clone());
                     }
                 }
+                if self.beatrix_created_entities.values().any(|ids| ids.contains(&eid)) {
+                    let known_cid = if !ent.original_card_id.is_empty() {
+                        Some(&ent.original_card_id)
+                    } else if !ent.card_id.is_empty() {
+                        Some(&ent.card_id)
+                    } else if !ent.remembered_card_id.is_empty() {
+                        Some(&ent.remembered_card_id)
+                    } else {
+                        None
+                    };
+                    if let Some(cid) = known_cid {
+                        self.beatrix_revealed_copies
+                            .entry(eid)
+                            .or_insert_with(|| cid.clone());
+                    }
+                }
             }
         }
 
@@ -814,6 +895,7 @@ impl GameState {
         self.opening_hero_entity_ids = prev_opening_heroes;
         self.player_names = prev_names;
         self.player_classes = prev_classes;
+        self.current_hero_classes = prev_current_hero_classes;
         self.player_class_locked = prev_class_locked;
         self.player_fatigue.clear();
         self.player_timeouts.clear();
@@ -875,6 +957,9 @@ impl GameState {
             self.hogger_triggered_players.clear();
             self.hogger_created_entities.clear();
             self.hogger_revealed_copies.clear();
+            self.beatrix_triggered_players.clear();
+            self.beatrix_created_entities.clear();
+            self.beatrix_revealed_copies.clear();
             self.fabled_removed_cards.clear();
             self.fabled_king_bundle_owners.clear();
             self.fabled_broxigar_bundle_owners.clear();
@@ -1001,6 +1086,12 @@ impl GameState {
                 } else {
                     false
                 };
+                let created_in_beatrix_trigger = if !existed_before {
+                    self.active_beatrix_trigger_source(card_db)
+                        .is_some_and(|(_, trigger_eid)| trigger_eid != Some(entity_id))
+                } else {
+                    false
+                };
                 let king_transfer_source_owner = if !existed_before && card_id.is_empty() {
                     self.active_fabled_trigger_source(card_db).and_then(|(kind, owner)| {
                         (kind == FabledCardKind::KingLlane && owner > 0).then_some(owner)
@@ -1019,6 +1110,7 @@ impl GameState {
                 if !existed_before {
                     ent.created_in_trigger_entity_id = trigger_frame_entity;
                     ent.created_in_hogger_trigger = created_in_hogger_trigger;
+                    ent.created_in_beatrix_trigger = created_in_beatrix_trigger;
                 }
                 if ent.fabled_source_owner.is_none() && restored_source_owner.is_some() {
                     ent.fabled_source_owner = restored_source_owner;
@@ -1096,11 +1188,17 @@ impl GameState {
                                 self.lock_player_class_from_hero(pid, cls);
                             }
                         }
+                        self.update_current_hero_class_from_entity(pid, entity_id, card_db);
                     }
                     if is_chainbreaker_hogger_card_id(&card_id, card_db) {
                         self.on_hogger_entity_identified(entity_id, &card_id, card_db);
                     } else {
                         self.maybe_record_hogger_revealed_copy(entity_id, &card_id);
+                    }
+                    if is_beatrix_card_id(&card_id, card_db) {
+                        self.on_beatrix_entity_identified(entity_id, &card_id, card_db);
+                    } else {
+                        self.maybe_record_beatrix_revealed_copy(entity_id, &card_id);
                     }
                 }
                 if let Some((owner_pid, evidence_eid)) = pending_king_transfer_evidence {
@@ -1166,10 +1264,16 @@ impl GameState {
                 }
                 self.sync_fabled_hand_hide(entity_id);
                 if !card_id.is_empty() {
+                    self.sync_current_hero_class_if_active_hero(entity_id, card_db);
                     if is_chainbreaker_hogger_card_id(&card_id, card_db) {
                         self.on_hogger_entity_identified(entity_id, &card_id, card_db);
                     } else {
                         self.maybe_record_hogger_revealed_copy(entity_id, &card_id);
+                    }
+                    if is_beatrix_card_id(&card_id, card_db) {
+                        self.on_beatrix_entity_identified(entity_id, &card_id, card_db);
+                    } else {
+                        self.maybe_record_beatrix_revealed_copy(entity_id, &card_id);
                     }
                 }
                 // Detecting local player: during opening hand / mulligan (turn <= 1),
@@ -1449,6 +1553,9 @@ impl GameState {
                 ] {
                     ent.tags.remove(stale_tag);
                 }
+                if ent.card_type == "HERO" {
+                    ent.tags.remove("CLASS");
+                }
                 for (tag, _) in CTHUN_SKILLS {
                     ent.tags.remove(tag);
                 }
@@ -1460,6 +1567,7 @@ impl GameState {
                 if self.turn > 1 {
                     ent.hide_from_opponent_hand = false;
                 }
+                self.sync_current_hero_class_if_active_hero(entity_id, card_db);
                 self.clear_nzoth_cost_entity_all(entity_id);
                 if let Some(rec) = self.nzoth_entries.get_mut(&entity_id) {
                     rec.resolved = true;
@@ -1944,6 +2052,9 @@ impl GameState {
                             if is_chainbreaker_hogger_card_id(&cid, card_db) {
                                 self.hogger_triggered_players.insert(owner_pid);
                             }
+                            if is_beatrix_card_id(&cid, card_db) {
+                                self.beatrix_triggered_players.insert(owner_pid);
+                            }
                             if let Some(ci) = card_db.get_by_id(&cid) {
                                 if is_godfrey_card(ci) {
                                     self.mechanic_states
@@ -1975,6 +2086,19 @@ impl GameState {
                             .filter(|&p| p > 0)
                         {
                             self.hogger_triggered_players.insert(owner_pid);
+                        }
+                    }
+                    let is_beatrix_trigger = is_beatrix_card_id(&effect_card_id, card_db)
+                        || entity_id
+                            .and_then(|eid| self.entities.get(&eid))
+                            .is_some_and(|e| Self::is_entity_beatrix(e, card_db));
+                    if is_beatrix_trigger {
+                        if let Some(owner_pid) = entity_id
+                            .and_then(|eid| self.entities.get(&eid))
+                            .map(|e| e.effective_initial_controller())
+                            .filter(|&p| p > 0)
+                        {
+                            self.beatrix_triggered_players.insert(owner_pid);
                         }
                     }
                 }
@@ -2680,6 +2804,197 @@ impl GameState {
         }
     }
 
+    fn is_entity_beatrix(ent: &Entity, card_db: &CardDb) -> bool {
+        is_beatrix_card_id(&ent.card_id, card_db)
+            || is_beatrix_card_id(&ent.original_card_id, card_db)
+            || is_beatrix_card_id(&ent.remembered_card_id, card_db)
+            || ent
+                .sog_revealed_card_id
+                .as_deref()
+                .is_some_and(|cid| is_beatrix_card_id(cid, card_db))
+    }
+
+    fn is_entity_created_by_beatrix(&self, ent: &Entity, card_db: &CardDb) -> bool {
+        if ent
+            .creator_dbf_id
+            .is_some_and(|dbf| is_beatrix_dbf(dbf, card_db))
+        {
+            return true;
+        }
+        for creator_eid in [ent.creator_id, ent.displayed_creator_id]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(creator) = self.entities.get(&creator_eid) {
+                if Self::is_entity_beatrix(creator, card_db) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_beatrix_created_entity(&self, player_id: i32, entity_id: i32) -> bool {
+        self.beatrix_created_entities
+            .get(&player_id)
+            .is_some_and(|ids| ids.contains(&entity_id))
+    }
+
+    fn active_beatrix_trigger_source(&self, card_db: &CardDb) -> Option<(i32, Option<i32>)> {
+        for frame in self.block_stack.iter().rev() {
+            if frame.block_type != "TRIGGER" {
+                continue;
+            }
+            if is_beatrix_card_id(&frame.effect_card_id, card_db) {
+                let owner_pid = frame
+                    .entity_id
+                    .and_then(|eid| self.entities.get(&eid))
+                    .map(|e| e.effective_initial_controller())
+                    .unwrap_or(0);
+                return Some((owner_pid, frame.entity_id));
+            }
+            if let Some(eid) = frame.entity_id {
+                if let Some(ent) = self.entities.get(&eid) {
+                    if Self::is_entity_beatrix(ent, card_db) {
+                        return Some((ent.effective_initial_controller(), Some(eid)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn on_beatrix_entity_identified(&mut self, entity_id: i32, card_id: &str, card_db: &CardDb) {
+        let in_own_trigger = self
+            .block_stack
+            .iter()
+            .any(|f| f.block_type == "TRIGGER" && f.entity_id == Some(entity_id));
+        if in_own_trigger {
+            if let Some(owner_pid) = self
+                .entities
+                .get(&entity_id)
+                .map(|e| e.effective_initial_controller())
+                .filter(|&p| p > 0)
+            {
+                self.beatrix_triggered_players.insert(owner_pid);
+                if self.turn <= 1
+                    && !self
+                        .sog_triggers
+                        .iter()
+                        .any(|(p, e, c)| *p == owner_pid && *e == Some(entity_id) && c == card_id)
+                {
+                    self.sog_triggers
+                        .push((owner_pid, Some(entity_id), card_id.to_string()));
+                }
+            }
+        }
+        let candidate_eids: Vec<i32> = self
+            .entities
+            .iter()
+            .filter_map(|(&eid, ent)| {
+                if eid == entity_id {
+                    return None;
+                }
+                if ent.creator_id == Some(entity_id)
+                    || ent.displayed_creator_id == Some(entity_id)
+                    || ent.created_in_trigger_entity_id == Some(entity_id)
+                {
+                    Some(eid)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for cid_eid in candidate_eids {
+            self.maybe_track_beatrix_created_entity(cid_eid, card_db);
+        }
+    }
+
+    fn maybe_record_beatrix_revealed_copy(&mut self, entity_id: i32, card_id: &str) {
+        if card_id.is_empty() {
+            return;
+        }
+        if self
+            .beatrix_created_entities
+            .values()
+            .any(|ids| ids.contains(&entity_id))
+        {
+            self.beatrix_revealed_copies
+                .entry(entity_id)
+                .or_insert_with(|| card_id.to_string());
+        }
+    }
+
+    fn maybe_track_beatrix_created_entity(&mut self, entity_id: i32, card_db: &CardDb) {
+        let Some(ent) = self.entities.get(&entity_id) else {
+            return;
+        };
+        if Self::is_entity_beatrix(ent, card_db) {
+            return;
+        }
+        let is_non_card = matches!(
+            ent.card_type.as_str(),
+            "ENCHANTMENT" | "HERO_POWER" | "GAME" | "PLAYER"
+        ) || (!ent.card_id.is_empty()
+            && card_db.get_by_id(&ent.card_id).is_some_and(|ci| {
+                ci.card_type.eq_ignore_ascii_case("ENCHANTMENT")
+                    || ci.card_type.eq_ignore_ascii_case("HERO_POWER")
+            }))
+            || self
+                .opening_hero_entity_ids
+                .values()
+                .any(|&hid| hid == entity_id);
+        if is_non_card {
+            for ids in self.beatrix_created_entities.values_mut() {
+                ids.remove(&entity_id);
+            }
+            self.beatrix_revealed_copies.remove(&entity_id);
+            return;
+        }
+
+        let by_creator = self.is_entity_created_by_beatrix(ent, card_db);
+        let by_trigger_block = ent.zone == "DECK"
+            && (ent.created_in_beatrix_trigger
+                || ent
+                    .created_in_trigger_entity_id
+                    .and_then(|tid| self.entities.get(&tid))
+                    .is_some_and(|te| Self::is_entity_beatrix(te, card_db)));
+        if !by_creator && !by_trigger_block {
+            return;
+        }
+        if !matches!(
+            ent.zone.as_str(),
+            "DECK" | "HAND" | "PLAY" | "GRAVEYARD" | "SECRET" | "REMOVEDFROMGAME"
+        ) {
+            return;
+        }
+        let owner_pid = ent.effective_initial_controller();
+        if owner_pid <= 0 {
+            return;
+        }
+        let known_cid = if !ent.original_card_id.is_empty() {
+            Some(ent.original_card_id.clone())
+        } else if !ent.card_id.is_empty() {
+            Some(ent.card_id.clone())
+        } else if !ent.remembered_card_id.is_empty() {
+            Some(ent.remembered_card_id.clone())
+        } else {
+            None
+        };
+
+        self.beatrix_triggered_players.insert(owner_pid);
+        self.beatrix_created_entities
+            .entry(owner_pid)
+            .or_default()
+            .insert(entity_id);
+        if let Some(e) = self.entities.get_mut(&entity_id) {
+            e.initial_in_deck = false;
+        }
+        if let Some(cid) = known_cid {
+            self.beatrix_revealed_copies.entry(entity_id).or_insert(cid);
+        }
+    }
+
     fn current_spell_damage_controller(&self, card_db: &CardDb) -> Option<i32> {
         // Only the innermost active block may attribute damage to a spell. Nested
         // POWER/TRIGGER/DEATHS/ATTACK blocks with unknown or non-spell sources must
@@ -2988,6 +3303,7 @@ impl GameState {
                 st.imbue_count,
                 st.herald_count,
                 st.deathwing_discount,
+                st.played_cards_history.len(),
             )
         };
         let new_snapshot = if potential_delayed_discard {
@@ -3051,6 +3367,7 @@ impl GameState {
                 imbue_delta: (st.imbue_count - before.8).max(0),
                 herald_delta: (st.herald_count - before.9).max(0),
                 deathwing_discount_delta: (st.deathwing_discount - before.10).max(0),
+                recorded_played_history: st.played_cards_history.len() > before.11,
                 new_snapshot,
             };
             self.pending_discard_plays.insert(entity_id, rec);
@@ -3087,6 +3404,15 @@ impl GameState {
         st.imbue_count = (st.imbue_count - rec.imbue_delta).max(0);
         st.herald_count = (st.herald_count - rec.herald_delta).max(0);
         st.deathwing_discount = (st.deathwing_discount - rec.deathwing_discount_delta).max(0);
+        if rec.recorded_played_history {
+            if let Some(pos) = st
+                .played_cards_history
+                .iter()
+                .rposition(|entry| entry.entity_id == entity_id)
+            {
+                st.played_cards_history.remove(pos);
+            }
+        }
         if let Some(snap) = rec.new_snapshot {
             st.restore_new_play_fields(&snap);
         }
@@ -3267,6 +3593,7 @@ impl GameState {
                                 self.lock_player_class_from_hero(pid, cls);
                             }
                         }
+                        self.update_current_hero_class_from_entity(pid, hid, card_db);
                     }
                 }
                 "TIMEOUT" => {
@@ -3410,7 +3737,11 @@ impl GameState {
                 }
                 "CLASS" => {}
                 "ZONE" => {
-                    if prev_zone.is_empty() && value == "DECK" && !ent.created_in_hogger_trigger {
+                    if prev_zone.is_empty()
+                        && value == "DECK"
+                        && !ent.created_in_hogger_trigger
+                        && !ent.created_in_beatrix_trigger
+                    {
                         ent.initial_in_deck = true;
                     }
                     if value == "PLAY" && prev_zone != "PLAY" {
@@ -3638,8 +3969,26 @@ impl GameState {
                 if let Some(cid) = hogger_cid {
                     self.on_hogger_entity_identified(entity_id, &cid, card_db);
                 }
+                let beatrix_cid = self.entities.get(&entity_id).and_then(|e| {
+                    if Self::is_entity_beatrix(e, card_db) {
+                        let cid = if !e.card_id.is_empty() {
+                            e.card_id.clone()
+                        } else if !e.original_card_id.is_empty() {
+                            e.original_card_id.clone()
+                        } else {
+                            COMMANDER_BEATRIX_CARD_ID.to_string()
+                        };
+                        Some(cid)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(cid) = beatrix_cid {
+                    self.on_beatrix_entity_identified(entity_id, &cid, card_db);
+                }
             }
             self.maybe_track_hogger_created_entity(entity_id, card_db);
+            self.maybe_track_beatrix_created_entity(entity_id, card_db);
         }
         self.on_fabled_tag_changed(
             entity_id,
@@ -3877,6 +4226,9 @@ impl GameState {
                     {
                         self.lock_player_class_from_hero(effective_controller, cls_tag);
                     }
+                }
+                if let Some(pid) = owner_from_hero_map {
+                    self.update_current_hero_class_from_entity(pid, entity_id, card_db);
                 }
             }
         }
@@ -5123,11 +5475,41 @@ fn is_chainbreaker_hogger_dbf(dbf_id: u32, card_db: &CardDb) -> bool {
         .unwrap_or(false)
 }
 
+fn is_beatrix_info(info: &crate::models::CardInfo) -> bool {
+    info.card_id.eq_ignore_ascii_case(COMMANDER_BEATRIX_CARD_ID)
+        || info.dbf_id == COMMANDER_BEATRIX_DBF_ID
+        || (info.card_type.trim().eq_ignore_ascii_case("MINION")
+            && info.name.trim() == "指挥官碧阿崔克丝")
+}
+
+fn is_beatrix_card_id(card_id: &str, card_db: &CardDb) -> bool {
+    if card_id.is_empty() {
+        return false;
+    }
+    if card_id.eq_ignore_ascii_case(COMMANDER_BEATRIX_CARD_ID) {
+        return true;
+    }
+    card_db
+        .get_by_id(card_id)
+        .map(is_beatrix_info)
+        .unwrap_or(false)
+}
+
+fn is_beatrix_dbf(dbf_id: u32, card_db: &CardDb) -> bool {
+    if dbf_id == COMMANDER_BEATRIX_DBF_ID {
+        return true;
+    }
+    card_db
+        .get_by_dbf(dbf_id)
+        .map(is_beatrix_info)
+        .unwrap_or(false)
+}
+
 fn is_start_of_game_card_id(card_id: &str, card_db: &CardDb) -> bool {
     if card_id.is_empty() {
         return false;
     }
-    if is_chainbreaker_hogger_card_id(card_id, card_db) {
+    if is_chainbreaker_hogger_card_id(card_id, card_db) || is_beatrix_card_id(card_id, card_db) {
         return true;
     }
     card_db
@@ -5147,7 +5529,7 @@ fn is_start_of_game_card(info: &crate::models::CardInfo) -> bool {
     {
         return false;
     }
-    if is_chainbreaker_hogger_info(info) {
+    if is_chainbreaker_hogger_info(info) || is_beatrix_info(info) {
         return true;
     }
     if info.mechanics.iter().any(|m| {
@@ -5189,6 +5571,30 @@ fn resolve_hero_class(card_id: &str, card_db: &CardDb) -> Option<String> {
         {
             return Some(info.card_class.to_uppercase());
         }
+    }
+    None
+}
+
+fn is_explicit_neutral_hero(card_id: &str) -> bool {
+    let up = card_id.trim().to_ascii_uppercase();
+    // Ragnaros the Firelord (Majordomo Executus Deathrattle) explicitly changes the
+    // player's class to Neutral, unlike Reno, Lone Ranger (WW_0700) which preserves class.
+    matches!(up.as_str(), "BRM_027H" | "BRM_027H2")
+}
+
+fn resolve_current_hero_entity_class(hero_ent: &Entity, card_db: &CardDb) -> Option<String> {
+    if let Some(cls) = hero_ent
+        .tags
+        .get("CLASS")
+        .and_then(|v| parse_class_tag_value(v))
+    {
+        return Some(cls);
+    }
+    if let Some(cls) = resolve_hero_class(&hero_ent.card_id, card_db) {
+        return Some(cls);
+    }
+    if is_explicit_neutral_hero(&hero_ent.card_id) {
+        return Some("NEUTRAL".to_string());
     }
     None
 }
@@ -12987,5 +13393,781 @@ mod tests {
             1,
             "rewind must restore opponent portal identity"
         );
+    }
+
+    #[test]
+    fn test_tess_greymane_powerlog_hero_transforms_reno_ragnaros_and_delayed_discard() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_tess_powerlog"), "zhCN");
+        let add = |db: &mut CardDb,
+                   dbf_id: u32,
+                   card_id: &str,
+                   name: &str,
+                   cost: i32,
+                   card_class: &str,
+                   classes: &[&str],
+                   card_type: &str| {
+            db.insert_card_for_test(crate::models::CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: card_class.to_string(),
+                rarity: "RARE".to_string(),
+                card_type: card_type.to_string(),
+                text: format!("{name}效果"),
+                set: "GILNEAS".to_string(),
+                collectible: true,
+                classes: classes.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            });
+        };
+        add(&mut db, 47211, "GIL_598", "苔丝·格雷迈恩", 7, "ROGUE", &[], "MINION");
+        add(&mut db, 76307, "CORE_GIL_598", "苔丝·格雷迈恩", 7, "ROGUE", &[], "MINION");
+        add(&mut db, 180, "TESS_ROGUE_SPELL", "背刺", 0, "ROGUE", &[], "SPELL");
+        add(&mut db, 1650, "TESS_PRIEST_MINION", "北郡牧师", 1, "PRIEST", &[], "MINION");
+        add(&mut db, 315, "TESS_MAGE_SPELL", "火球术", 4, "MAGE", &[], "SPELL");
+        add(&mut db, 59901, "TESS_DUAL_RP", "魔杖窃贼", 1, "NEUTRAL", &["ROGUE", "PRIEST"], "MINION");
+        add(&mut db, 179, "TESS_NEUTRAL_MINION", "小精灵", 0, "NEUTRAL", &[], "MINION");
+        add(&mut db, 1746, "GAME_005", "幸运币", 0, "NEUTRAL", &[], "SPELL");
+        add(&mut db, 67873, "AV_205", "野性之心古夫", 5, "DRUID", &[], "HERO");
+        add(&mut db, 43408, "ICC_830", "暗影收割者安度因", 8, "PRIEST", &[], "HERO");
+        add(&mut db, 100253, "WW_0700", "孤胆游侠雷诺", 10, "NEUTRAL", &[], "HERO");
+        add(&mut db, 2289, "BRM_027h", "炎魔之王拉格纳罗斯", 0, "NEUTRAL", &[], "HERO");
+        add(&mut db, 730, "HERO_03bp", "匕首精通", 2, "ROGUE", &[], "HERO_POWER");
+        add(&mut db, 70001, "TESS_WARLOCK_SPELL", "暗影箭", 3, "WARLOCK", &[], "SPELL");
+
+        let mut gs = GameState::default();
+        // 1. Opening setup: Local player (pid=1) is Rogue with Tess in hand; Opponent (pid=2) is Mage without Tess.
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "tag=TURN value=2",
+            "Player EntityID=2 PlayerID=1",
+            "tag=HERO_ENTITY value=4",
+            "tag=CURRENT_PLAYER value=1",
+            "Player EntityID=3 PlayerID=2",
+            "tag=HERO_ENTITY value=5",
+            "FULL_ENTITY - Creating ID=4 CardID=HERO_03",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=5 CardID=HERO_08",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=10 CardID=GIL_598",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            // Cards in hand for Player 1
+            "FULL_ENTITY - Creating ID=11 CardID=TESS_ROGUE_SPELL",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "FULL_ENTITY - Creating ID=12 CardID=TESS_PRIEST_MINION",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=13 CardID=TESS_DUAL_RP",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=14 CardID=TESS_NEUTRAL_MINION",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=15 CardID=GAME_005",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "FULL_ENTITY - Creating ID=16 CardID=TESS_MAGE_SPELL",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            // Hero cards in hand for transforms
+            "FULL_ENTITY - Creating ID=50 CardID=AV_205",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=60 CardID=WW_0700",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=70 CardID=ICC_830",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=HERO",
+            // Summoned-directly minion (not played from hand) must NOT enter Tess pool
+            "FULL_ENTITY - Creating ID=17 CardID=TESS_WARLOCK_SPELL",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=SPELL",
+        ]);
+        gs.local_player_id = 1;
+        gs.local_player_detected = true;
+
+        // Play cards from hand + delayed discard for entity 16 (TESS_MAGE_SPELL)
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=11 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=12 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=13 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=14 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=15 tag=ZONE value=GRAVEYARD",
+            // Delayed discard: enters GRAVEYARD from HAND, then DISCARDED=1 rolls it back!
+            "TAG_CHANGE Entity=16 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=16 tag=DISCARDED value=1",
+        ]);
+
+        let snap1 = gs.snapshot(&db);
+        assert_eq!(snap1.player_class, "ROGUE");
+        assert!(
+            !snap1.opponent_counters.iter().any(|c| c.id == "tess_greymane"),
+            "opponent without Tess must not light up Tess counter"
+        );
+        let tess1 = snap1
+            .player_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .expect("local player Tess counter should appear");
+        assert_eq!(tess1.value, "1张");
+        assert_eq!(tess1.cards.len(), 1);
+        assert_eq!(tess1.cards[0].card_id, "TESS_PRIEST_MINION");
+
+        // 2. Transform Rogue -> Druid via Wildheart Guff (AV_205) played from hand.
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=50 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=2 tag=HERO_ENTITY value=50",
+        ]);
+        let snap2 = gs.snapshot(&db);
+        assert_eq!(snap2.player_class, "ROGUE", "opening class must stay locked as ROGUE");
+        assert_eq!(gs.player_classes.get(&1).map(String::as_str), Some("ROGUE"));
+        let tess2 = snap2
+            .player_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .unwrap();
+        assert_eq!(tess2.value, "3张");
+        assert_eq!(tess2.sub_text.as_deref(), Some("现德"));
+        assert_eq!(tess2.tone, "purple");
+        let ids2: Vec<&str> = tess2.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(ids2.contains(&"TESS_ROGUE_SPELL"));
+        assert!(ids2.contains(&"TESS_PRIEST_MINION"));
+        assert!(ids2.contains(&"TESS_DUAL_RP"));
+        assert!(!ids2.contains(&"AV_205"));
+
+        // 3. Play Reno, Lone Ranger (WW_0700) after Druid transform with NO non-neutral CLASS tag:
+        //    MUST preserve DRUID (never turn into NEUTRAL or fall back to opening ROGUE!).
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=60 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=60 tag=CLASS value=NEUTRAL",
+            "TAG_CHANGE Entity=2 tag=HERO_ENTITY value=60",
+        ]);
+        let snap3 = gs.snapshot(&db);
+        assert_eq!(snap3.player_class, "ROGUE");
+        let tess3 = snap3
+            .player_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .unwrap();
+        assert_eq!(tess3.sub_text.as_deref(), Some("现德"), "Reno must preserve previous DRUID class");
+        assert_eq!(tess3.value, "3张");
+
+        // 4. Play Shadowreaper Anduin (ICC_830, PRIEST) from hand:
+        //    Guff (AV_205) played earlier from hand MUST now appear in Tess pool!
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=70 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=2 tag=HERO_ENTITY value=70",
+        ]);
+        let snap4 = gs.snapshot(&db);
+        let tess4 = snap4
+            .player_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .unwrap();
+        assert_eq!(tess4.sub_text.as_deref(), Some("现牧"));
+        let ids4: Vec<&str> = tess4.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(ids4.contains(&"AV_205"), "played hero card AV_205 must be in Tess pool");
+        assert!(ids4.contains(&"TESS_ROGUE_SPELL"));
+        assert!(!ids4.contains(&"TESS_PRIEST_MINION"));
+        assert!(!ids4.contains(&"TESS_DUAL_RP"));
+        assert!(!ids4.contains(&"ICC_830"));
+
+        // 5. Transform into Ragnaros the Firelord (BRM_027h, explicit Neutral hero):
+        //    ALL non-neutral class cards (including AV_205 and ICC_830) enter Tess pool; Neutral/Coin/Reno stay out!
+        replay_events(&mut gs, &db, &[
+            "FULL_ENTITY - Creating ID=80 CardID=BRM_027h",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            "TAG_CHANGE Entity=2 tag=HERO_ENTITY value=80",
+        ]);
+        let snap5 = gs.snapshot(&db);
+        assert_eq!(snap5.player_class, "ROGUE");
+        let tess5 = snap5
+            .player_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .unwrap();
+        assert_eq!(tess5.sub_text.as_deref(), Some("现中"));
+        assert_eq!(tess5.value, "5张");
+        let ids5: Vec<&str> = tess5.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert!(ids5.contains(&"TESS_ROGUE_SPELL"));
+        assert!(ids5.contains(&"TESS_PRIEST_MINION"));
+        assert!(ids5.contains(&"TESS_DUAL_RP"));
+        assert!(ids5.contains(&"AV_205"));
+        assert!(ids5.contains(&"ICC_830"));
+        assert!(!ids5.contains(&"WW_0700"));
+        assert!(!ids5.contains(&"TESS_NEUTRAL_MINION"));
+        assert!(!ids5.contains(&"GAME_005"));
+
+        // 6. Opponent independently reveals CORE_GIL_598 and plays an off-class Warlock card.
+        replay_events(&mut gs, &db, &[
+            "FULL_ENTITY - Creating ID=90 CardID=CORE_GIL_598",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=91 CardID=TESS_WARLOCK_SPELL",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "TAG_CHANGE Entity=91 tag=ZONE value=GRAVEYARD",
+        ]);
+        let snap6 = gs.snapshot(&db);
+        let opp_tess = snap6
+            .opponent_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .expect("opponent Tess counter should light up independently");
+        assert_eq!(opp_tess.value, "1张");
+        assert_eq!(opp_tess.cards.len(), 1);
+        assert_eq!(opp_tess.cards[0].card_id, "TESS_WARLOCK_SPELL");
+    }
+
+    #[test]
+    fn test_tess_greymane_interleaved_delayed_discard_rollback_preserves_played_cards() {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_tess_interleaved_discard"), "zhCN");
+        let add = |db: &mut CardDb,
+                   dbf_id: u32,
+                   card_id: &str,
+                   name: &str,
+                   cost: i32,
+                   card_class: &str,
+                   card_type: &str| {
+            db.insert_card_for_test(crate::models::CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: card_class.to_string(),
+                rarity: "RARE".to_string(),
+                card_type: card_type.to_string(),
+                text: format!("{name}效果"),
+                set: "GILNEAS".to_string(),
+                collectible: true,
+                ..Default::default()
+            });
+        };
+        add(&mut db, 47211, "GIL_598", "苔丝·格雷迈恩", 7, "ROGUE", "MINION");
+        add(&mut db, 315, "TESS_MAGE_SPELL", "火球术", 4, "MAGE", "SPELL");
+        add(&mut db, 70001, "TESS_WARLOCK_SPELL", "暗影箭", 3, "WARLOCK", "SPELL");
+        add(&mut db, 1650, "TESS_PRIEST_SPELL", "真言术：盾", 1, "PRIEST", "SPELL");
+
+        let mut gs = GameState::default();
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "tag=TURN value=2",
+            "Player EntityID=2 PlayerID=1",
+            "tag=HERO_ENTITY value=4",
+            "tag=CURRENT_PLAYER value=1",
+            "Player EntityID=3 PlayerID=2",
+            "tag=HERO_ENTITY value=5",
+            "FULL_ENTITY - Creating ID=4 CardID=HERO_03",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=5 CardID=HERO_08",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=10 CardID=GIL_598",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=16 CardID=TESS_MAGE_SPELL",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "FULL_ENTITY - Creating ID=18 CardID=TESS_WARLOCK_SPELL",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "FULL_ENTITY - Creating ID=19 CardID=TESS_PRIEST_SPELL",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            // Interleaved HAND -> GRAVEYARD transitions before DISCARDED=1 arrives:
+            // 16 and 19 are discarded, 18 is genuinely played.
+            "TAG_CHANGE Entity=16 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=18 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=19 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=16 tag=DISCARDED value=1",
+            "TAG_CHANGE Entity=19 tag=DISCARDED value=1",
+        ]);
+        gs.local_player_id = 1;
+        gs.local_player_detected = true;
+
+        let snap = gs.snapshot(&db);
+        let tess = snap
+            .player_counters
+            .iter()
+            .find(|c| c.id == "tess_greymane")
+            .expect("Tess counter must appear");
+        assert_eq!(tess.value, "1张");
+        assert_eq!(tess.cards.len(), 1);
+        assert_eq!(
+            tess.cards[0].card_id, "TESS_WARLOCK_SPELL",
+            "rolling back interleaved discards 16 and 19 must preserve genuinely played 18"
+        );
+    }
+
+    #[test]
+    fn test_shudderwock_and_rommath_powerlog_e2e_coins_hero_weapon_shudderblock_and_delayed_discard()
+    {
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_sw_rm_powerlog"), "zhCN");
+        let add = |db: &mut CardDb,
+                   dbf_id: u32,
+                   card_id: &str,
+                   name: &str,
+                   cost: i32,
+                   card_class: &str,
+                   card_type: &str,
+                   mechanics: &[&str]| {
+            db.insert_card_for_test(crate::models::CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: card_class.to_string(),
+                rarity: "LEGENDARY".to_string(),
+                card_type: card_type.to_string(),
+                text: format!("{name}效果"),
+                set: "GILNEAS".to_string(),
+                mechanics: mechanics.iter().map(|s| s.to_string()).collect(),
+                collectible: true,
+                ..Default::default()
+            });
+        };
+
+        add(&mut db, 48111, "GIL_820", "沙德沃克", 9, "SHAMAN", "MINION", &["BATTLECRY"]);
+        add(&mut db, 103132, "TOY_501", "沙德木刻", 6, "SHAMAN", "MINION", &["BATTLECRY"]);
+        add(&mut db, 1914, "FP1_030", "洛欧塞布", 5, "NEUTRAL", "MINION", &["BATTLECRY"]);
+        add(&mut db, 50001, "SW_WEAPON_BC", "战吼爪", 3, "SHAMAN", "WEAPON", &["BATTLECRY"]);
+        add(&mut db, 46887, "GIL_504", "女巫哈加莎", 8, "SHAMAN", "HERO", &["BATTLECRY"]);
+        add(&mut db, 50002, "SW_NON_BC", "普通图腾", 1, "SHAMAN", "MINION", &[]);
+        add(&mut db, 84003, "RLK_803", "大法师罗曼斯", 9, "MAGE", "MINION", &["BATTLECRY"]);
+        add(&mut db, 1746, "GAME_005", "幸运币", 0, "NEUTRAL", "SPELL", &[]);
+        add(&mut db, 99001, "VAC_COIN1", "幸运币", 0, "NEUTRAL", "SPELL", &[]);
+        add(&mut db, 315, "RM_DECK_SPELL", "初始火球术", 4, "MAGE", "SPELL", &[]);
+        add(&mut db, 195, "RM_GEN_SPELL", "衍生寒冰箭", 2, "MAGE", "SPELL", &[]);
+        add(&mut db, 196, "RM_DISCARD_SPELL", "被弃奥术飞弹", 1, "MAGE", "SPELL", &[]);
+        add(&mut db, 197, "RM_AUTO_SPELL", "自动施放法术", 3, "MAGE", "SPELL", &[]);
+        add(&mut db, 198, "RM_AFTER_BOUNCE", "回手后套外法术", 1, "MAGE", "SPELL", &[]);
+
+        let mut gs = GameState::default();
+        replay_events(&mut gs, &db, &[
+            "CREATE_GAME",
+            "GameEntity EntityID=1",
+            "tag=TURN value=1",
+            "Player EntityID=2 PlayerID=1",
+            "tag=HERO_ENTITY value=4",
+            "tag=CURRENT_PLAYER value=1",
+            "Player EntityID=3 PlayerID=2",
+            "tag=HERO_ENTITY value=5",
+            "FULL_ENTITY - Creating ID=4 CardID=HERO_02",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=5 CardID=HERO_08",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=HERO",
+            // Player 1 has Shudderblock (TOY_501) ONLY -> must NOT light Shudderwock.
+            "FULL_ENTITY - Creating ID=10 CardID=TOY_501",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            // Player 2 deck spell (initial_in_deck = true on turn 1 DECK).
+            "FULL_ENTITY - Creating ID=30 CardID=RM_DECK_SPELL",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=DECK",
+            "tag=CARDTYPE value=SPELL",
+        ]);
+        gs.local_player_id = 1;
+        gs.local_player_detected = true;
+
+        let snap0 = gs.snapshot(&db);
+        assert!(
+            !snap0.player_counters.iter().any(|c| c.id == "shudderwock"),
+            "TOY_501 Shudderblock must never light shudderwock counter"
+        );
+        assert!(
+            !snap0.opponent_counters.iter().any(|c| c.id == "rommath"),
+            "rommath must stay hidden until observed"
+        );
+
+        // Turn 2: Player 1 observes GIL_820 and plays battlecry minion, weapon, hero, non-bc, summoned-only, and self.
+        // Opponent (Player 2) observes RLK_803 via PLAY, plays deck spell, generated spell, standard coin, skin coin,
+        // auto-cast spell, interleaved delayed discard spell, and bounces/replays RLK_803.
+        replay_events(&mut gs, &db, &[
+            "TAG_CHANGE Entity=1 tag=TURN value=2",
+            "FULL_ENTITY - Creating ID=11 CardID=GIL_820",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=12 CardID=FP1_030",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "FULL_ENTITY - Creating ID=13 CardID=SW_WEAPON_BC",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=WEAPON",
+            "FULL_ENTITY - Creating ID=14 CardID=GIL_504",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=HERO",
+            "FULL_ENTITY - Creating ID=15 CardID=SW_NON_BC",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            // Summoned directly (NOT from HAND) -> excluded from Shudderwock!
+            "FULL_ENTITY - Creating ID=16 CardID=FP1_030",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=PLAY",
+            "tag=CARDTYPE value=MINION",
+            // Play from HAND
+            "TAG_CHANGE Entity=12 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=13 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=14 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=2 tag=HERO_ENTITY value=14",
+            "TAG_CHANGE Entity=15 tag=ZONE value=PLAY",
+            "TAG_CHANGE Entity=11 tag=ZONE value=PLAY",
+            // Opponent Rommath plays
+            "TAG_CHANGE Entity=30 tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=30 tag=ZONE value=GRAVEYARD",
+            "FULL_ENTITY - Creating ID=31 CardID=RM_GEN_SPELL",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "tag=CREATOR value=5",
+            "FULL_ENTITY - Creating ID=32 CardID=GAME_005",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "FULL_ENTITY - Creating ID=33 CardID=VAC_COIN1",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "FULL_ENTITY - Creating ID=34 CardID=RM_DISCARD_SPELL",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "tag=CREATOR value=5",
+            // Auto-cast directly into GRAVEYARD (never from HAND) -> excluded!
+            "FULL_ENTITY - Creating ID=35 CardID=RM_AUTO_SPELL",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=GRAVEYARD",
+            "tag=CARDTYPE value=SPELL",
+            "tag=CREATOR value=5",
+            // Interleaved delayed discard: 34 discarded, 31 genuinely played.
+            "TAG_CHANGE Entity=34 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=31 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=34 tag=DISCARDED value=1",
+            "TAG_CHANGE Entity=32 tag=ZONE value=GRAVEYARD",
+            "TAG_CHANGE Entity=33 tag=ZONE value=GRAVEYARD",
+            // Play Rommath, bounce to hand, replay Rommath, cast one more non-deck spell.
+            "FULL_ENTITY - Creating ID=36 CardID=RLK_803",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=MINION",
+            "TAG_CHANGE Entity=36 tag=ZONE value=PLAY",
+            "HIDE_ENTITY - Entity=36 tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=36 tag=ZONE value=HAND",
+            "SHOW_ENTITY - Updating Entity=36 CardID=RLK_803",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=36 tag=ZONE value=PLAY",
+            "FULL_ENTITY - Creating ID=37 CardID=RM_AFTER_BOUNCE",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=CARDTYPE value=SPELL",
+            "tag=CREATOR value=5",
+            "TAG_CHANGE Entity=37 tag=ZONE value=GRAVEYARD",
+        ]);
+
+        let snap = gs.snapshot(&db);
+        assert_eq!(snap.player_class, "SHAMAN", "opening class must stay locked as SHAMAN");
+        assert_eq!(gs.player_classes.get(&1).map(String::as_str), Some("SHAMAN"));
+        assert!(
+            !snap.player_counters.iter().any(|c| c.id == "rommath"),
+            "player without Rommath must not see Rommath counter"
+        );
+        assert!(
+            !snap.opponent_counters.iter().any(|c| c.id == "shudderwock"),
+            "opponent without Shudderwock must not see Shudderwock counter"
+        );
+
+        let sw = snap
+            .player_counters
+            .iter()
+            .find(|c| c.id == "shudderwock")
+            .expect("Shudderwock counter must appear for player");
+        assert_eq!(sw.value, "3张");
+        let sw_ids: Vec<&str> = sw.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(sw_ids, vec!["SW_WEAPON_BC", "FP1_030", "GIL_504"]);
+        assert_eq!(sw.cards[1].card_class, "NEUTRAL");
+
+        let rm = snap
+            .opponent_counters
+            .iter()
+            .find(|c| c.id == "rommath")
+            .expect("Rommath counter must appear for opponent");
+        assert_eq!(rm.value, "4张");
+        let rm_ids: Vec<&str> = rm.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(
+            rm_ids,
+            vec!["GAME_005", "VAC_COIN1", "RM_AFTER_BOUNCE", "RM_GEN_SPELL"]
+        );
+        assert_eq!(rm.cards[0].card_class, "NEUTRAL");
+        assert_eq!(rm.cards[1].card_class, "NEUTRAL");
+        assert!(
+            !rm_ids.contains(&"RM_DECK_SPELL")
+                && !rm_ids.contains(&"RM_DISCARD_SPELL")
+                && !rm_ids.contains(&"RM_AUTO_SPELL")
+        );
+    }
+
+    #[test]
+    fn test_commander_beatrix_forms_a_b_c_sideboard_skip_opponent_cap_and_skin_guard() {
+        use crate::models::DeckCardEntry;
+        let mut db = CardDb::new(PathBuf::from("target/test_cache_beatrix_gs"), "zhCN");
+        let add = |db: &mut CardDb,
+                   dbf_id: u32,
+                   card_id: &str,
+                   name: &str,
+                   cost: i32,
+                   card_class: &str,
+                   card_type: &str,
+                   rarity: &str| {
+            db.insert_card_for_test(crate::models::CardInfo {
+                dbf_id,
+                card_id: card_id.to_string(),
+                name: name.to_string(),
+                cost,
+                card_class: card_class.to_string(),
+                rarity: rarity.to_string(),
+                card_type: card_type.to_string(),
+                set: "ESCAPEFROM_VIOLET_HOLD".to_string(),
+                collectible: card_type != "HERO",
+                mechanics: if card_id == "JAIL_397" {
+                    vec!["START_OF_GAME_KEYWORD".to_string(), "TAUNT".to_string()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            });
+        };
+        add(&mut db, 126621, "JAIL_397", "指挥官碧阿崔克丝", 4, "PALADIN", "MINION", "LEGENDARY");
+        add(&mut db, 126618, "JAIL_394", "血色斗士", 2, "PALADIN", "MINION", "RARE");
+        add(&mut db, 999901, "PAL_BASE", "普通圣骑随从", 1, "PALADIN", "MINION", "COMMON");
+        add(&mut db, 200001, "HERO_04bq", "高阶指挥官碧阿崔克丝", 0, "PALADIN", "HERO", "FREE");
+        add(&mut db, 200002, "HERO_04bw", "符文之缚碧阿崔克丝", 0, "PALADIN", "HERO", "FREE");
+
+        // Hero skins must never match Beatrix helpers.
+        assert!(is_beatrix_card_id("JAIL_397", &db));
+        assert!(is_beatrix_dbf(126621, &db));
+        assert!(!is_beatrix_card_id("HERO_04bq", &db));
+        assert!(!is_beatrix_card_id("HERO_04bw", &db));
+        assert!(!is_beatrix_info(db.get_by_id("HERO_04bq").unwrap()));
+        assert!(!is_beatrix_info(db.get_by_id("HERO_04bw").unwrap()));
+
+        let active_deck = Deck {
+            id: "d-beatrix".to_string(),
+            name: "圣骑测试".to_string(),
+            hero_class: "PALADIN".to_string(),
+            format: 2,
+            deck_code: "AAEC".to_string(),
+            cards: vec![
+                DeckCardEntry { dbf_id: 126621, count: 1, sideboard_owner: None },
+                DeckCardEntry { dbf_id: 999901, count: 2, sideboard_owner: None },
+                DeckCardEntry { dbf_id: 126618, count: 1, sideboard_owner: Some(126621) },
+            ],
+            created_at: 0,
+            updated_at: 0,
+            hsguru_deck_id: None,
+            hsguru_archetype: None,
+        };
+
+        // ---- Form B: hidden CardID="" copies created inside Beatrix TRIGGER block + Form A mix + draw decrement ----
+        let mut gs_b = GameState::default();
+        gs_b.set_active_deck(Some(active_deck.clone()));
+        let mut lines = vec![
+            "CREATE_GAME".to_string(),
+            "GameEntity EntityID=1".to_string(),
+            "tag=TURN value=1".to_string(),
+            "Player EntityID=2 PlayerID=1".to_string(),
+            "tag=HERO_ENTITY value=4".to_string(),
+            "Player EntityID=3 PlayerID=2".to_string(),
+            "tag=HERO_ENTITY value=5".to_string(),
+            "FULL_ENTITY - Creating ID=4 CardID=HERO_04bq".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=PLAY".to_string(),
+            "tag=CARDTYPE value=HERO".to_string(),
+            "FULL_ENTITY - Creating ID=5 CardID=HERO_04bw".to_string(),
+            "tag=CONTROLLER value=2".to_string(),
+            "tag=ZONE value=PLAY".to_string(),
+            "tag=CARDTYPE value=HERO".to_string(),
+            "FULL_ENTITY - Creating ID=10 CardID=JAIL_397".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=DECK".to_string(),
+            "tag=CARDTYPE value=MINION".to_string(),
+            "FULL_ENTITY - Creating ID=11 CardID=PAL_BASE".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=DECK".to_string(),
+            "tag=CARDTYPE value=MINION".to_string(),
+            "FULL_ENTITY - Creating ID=12 CardID=PAL_BASE".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=DECK".to_string(),
+            "tag=CARDTYPE value=MINION".to_string(),
+            "BLOCK_START BlockType=TRIGGER Entity=10 EffectCardId=JAIL_397 EffectIndex=0 Target=0".to_string(),
+        ];
+        // 8 hidden (Form B) + 2 revealed (Form A) = 10 copies.
+        for eid in 100..108 {
+            lines.push(format!("FULL_ENTITY - Creating ID={eid} CardID="));
+            lines.push("tag=CONTROLLER value=1".to_string());
+            lines.push("tag=ZONE value=DECK".to_string());
+            lines.push("tag=CARDTYPE value=MINION".to_string());
+        }
+        for eid in 108..110 {
+            lines.push(format!("FULL_ENTITY - Creating ID={eid} CardID=JAIL_394"));
+            lines.push("tag=CONTROLLER value=1".to_string());
+            lines.push("tag=ZONE value=DECK".to_string());
+            lines.push("tag=CARDTYPE value=MINION".to_string());
+            lines.push("tag=CREATOR value=10".to_string());
+        }
+        lines.push("BLOCK_END".to_string());
+        // Opponent also triggers Beatrix -> must appear in opponent_known_deck with max_copies=1.
+        lines.push("FULL_ENTITY - Creating ID=200 CardID=JAIL_397".to_string());
+        lines.push("tag=CONTROLLER value=2".to_string());
+        lines.push("tag=ZONE value=DECK".to_string());
+        lines.push("tag=CARDTYPE value=MINION".to_string());
+        lines.push("BLOCK_START BlockType=TRIGGER Entity=200 EffectCardId=JAIL_397 EffectIndex=0 Target=0".to_string());
+        lines.push("BLOCK_END".to_string());
+
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        replay_events(&mut gs_b, &db, &line_refs);
+        gs_b.local_player_id = 1;
+        gs_b.local_player_detected = true;
+
+        let snap_b1 = gs_b.snapshot(&db);
+        assert!(
+            snap_b1.player_sideboards.is_empty(),
+            "Beatrix must never appear in player_sideboards"
+        );
+        let base_entry = snap_b1.player_deck.iter().find(|c| c.card_id == "PAL_BASE").unwrap();
+        assert_eq!(base_entry.remaining, 2, "Beatrix copies must never deduct main deck");
+        let copy_entry = snap_b1
+            .player_deck
+            .iter()
+            .find(|c| c.card_id == "JAIL_394" && c.generated)
+            .expect("10 copies of embedded minion should appear in player_deck");
+        assert_eq!(copy_entry.remaining, 10);
+        let opp_beatrix = snap_b1
+            .opponent_known_deck
+            .iter()
+            .find(|c| c.card_id == "JAIL_397")
+            .expect("opponent Beatrix should appear in opponent_known_deck");
+        assert_eq!(opp_beatrix.remaining, 1);
+
+        // Draw 2 hidden copies + 1 revealed copy -> remaining drops 10 -> 7.
+        replay_events(&mut gs_b, &db, &[
+            "SHOW_ENTITY - Updating Entity=100 CardID=JAIL_394",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=100 tag=ZONE value=HAND",
+            "SHOW_ENTITY - Updating Entity=101 CardID=JAIL_394",
+            "tag=CONTROLLER value=1",
+            "tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=101 tag=ZONE value=HAND",
+            "TAG_CHANGE Entity=108 tag=ZONE value=HAND",
+        ]);
+        let snap_b2 = gs_b.snapshot(&db);
+        let copy_after = snap_b2
+            .player_deck
+            .iter()
+            .find(|c| c.card_id == "JAIL_394" && c.generated)
+            .unwrap();
+        assert_eq!(copy_after.remaining, 7);
+
+        // Reconnect dump keeps beatrix_triggered_players & created entities intact.
+        gs_b.reset_for_new_game();
+        assert!(gs_b.reconnected_match);
+        assert!(gs_b.beatrix_triggered_players.contains(&1));
+        assert!(gs_b.beatrix_created_entities.get(&1).is_some_and(|s| s.len() == 10));
+
+        // ---- Form C: triggered with hidden_in_deck == 0 and untracked extra DECK entities ----
+        let mut gs_c = GameState::default();
+        gs_c.set_active_deck(Some(active_deck));
+        let mut c_lines = vec![
+            "CREATE_GAME".to_string(),
+            "GameEntity EntityID=1".to_string(),
+            "tag=TURN value=1".to_string(),
+            "Player EntityID=2 PlayerID=1".to_string(),
+            "tag=HERO_ENTITY value=4".to_string(),
+            "Player EntityID=3 PlayerID=2".to_string(),
+            "tag=HERO_ENTITY value=5".to_string(),
+            "FULL_ENTITY - Creating ID=4 CardID=HERO_04".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=PLAY".to_string(),
+            "tag=CARDTYPE value=HERO".to_string(),
+            "FULL_ENTITY - Creating ID=5 CardID=HERO_08".to_string(),
+            "tag=CONTROLLER value=2".to_string(),
+            "tag=ZONE value=PLAY".to_string(),
+            "tag=CARDTYPE value=HERO".to_string(),
+            "FULL_ENTITY - Creating ID=10 CardID=JAIL_397".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=DECK".to_string(),
+            "tag=CARDTYPE value=MINION".to_string(),
+            "FULL_ENTITY - Creating ID=11 CardID=PAL_BASE".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=DECK".to_string(),
+            "tag=CARDTYPE value=MINION".to_string(),
+            "FULL_ENTITY - Creating ID=12 CardID=PAL_BASE".to_string(),
+            "tag=CONTROLLER value=1".to_string(),
+            "tag=ZONE value=DECK".to_string(),
+            "tag=CARDTYPE value=MINION".to_string(),
+            // Beatrix trigger opens & closes empty; copies appear untracked in DECK.
+            "BLOCK_START BlockType=TRIGGER Entity=10 EffectCardId=JAIL_397 EffectIndex=0 Target=0".to_string(),
+            "BLOCK_END".to_string(),
+        ];
+        for eid in 200..210 {
+            c_lines.push(format!("FULL_ENTITY - Creating ID={eid} CardID="));
+            c_lines.push("tag=CONTROLLER value=1".to_string());
+            c_lines.push("tag=ZONE value=DECK".to_string());
+            c_lines.push("tag=CARDTYPE value=MINION".to_string());
+        }
+        let c_refs: Vec<&str> = c_lines.iter().map(String::as_str).collect();
+        replay_events(&mut gs_c, &db, &c_refs);
+        gs_c.local_player_id = 1;
+        gs_c.local_player_detected = true;
+
+        let snap_c = gs_c.snapshot(&db);
+        let form_c_entry = snap_c
+            .player_deck
+            .iter()
+            .find(|c| c.card_id == "JAIL_394" && c.generated)
+            .expect("Form C fallback should synthesize 10 copies from live DECK deficit");
+        assert_eq!(form_c_entry.remaining, 10);
     }
 }

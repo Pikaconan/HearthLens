@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  BEATRIX_CARD_ID,
+  BEATRIX_DBF_ID,
+  BEATRIX_SIDEBOARD_SIZE,
   CONSTRUCTED_CLASSES,
   DEFAULT_DECK_SIZE,
   ETC_DBF_ID,
@@ -11,14 +14,18 @@ import {
   STANDARD_SETS,
   ZILLIAX_DBF_ID,
   ZILLIAX_MODULE_COUNT,
+  addBeatrixSideboardCard,
   addCardToMain,
   addEtcSideboardCard,
   cardMatchesHeroClass,
   computeDeckRunes,
   deckHasRenathal,
+  getBeatrixAddBlockReason,
   getEtcAddBlockReason,
   getMainAddBlockReason,
+  isBeatrixCard,
   isSetLegalForFormat,
+  isSideboardOwnerCard,
   isZilliaxModuleCard,
   mergeBuilderLookup,
   normalizeBuilderCards,
@@ -1001,4 +1008,202 @@ test("candidate blocking for mainboard covers copies, format, class and runes", 
   const extraLookup = makeLookup([...filler, renathal, legend, useRune, extraCard]);
   assert.match(getMainAddBlockReason(fullDeck, extraCard, extraLookup) ?? "", /40 张上限/);
   void big;
+});
+
+test("Commander Beatrix sideboard rules, mutual exclusion, skin guard, cascade removal, and UI wiring", () => {
+  const beatrix = card({
+    dbfId: BEATRIX_DBF_ID,
+    cardId: BEATRIX_CARD_ID,
+    name: "指挥官碧阿崔克丝",
+    cost: 4,
+    cardClass: "PALADIN",
+    rarity: "LEGENDARY",
+    cardType: "MINION",
+    set: "ESCAPEFROM_VIOLET_HOLD",
+    collectible: true,
+  });
+  const skin1 = card({
+    dbfId: 200001,
+    cardId: "HERO_04bq",
+    name: "高阶指挥官碧阿崔克丝",
+    cost: 0,
+    cardClass: "PALADIN",
+    rarity: "FREE",
+    cardType: "HERO",
+    set: "HERO_SKINS",
+    collectible: false,
+  });
+  const skin2 = card({
+    dbfId: 200002,
+    cardId: "HERO_04bw",
+    name: "符文之缚碧阿崔克丝",
+    cost: 0,
+    cardClass: "PALADIN",
+    rarity: "FREE",
+    cardType: "HERO",
+    set: "HERO_SKINS",
+    collectible: false,
+  });
+  const minion2 = card({
+    dbfId: 126618,
+    cardId: "JAIL_394",
+    name: "血色斗士",
+    cost: 2,
+    cardClass: "PALADIN",
+    rarity: "RARE",
+    cardType: "MINION",
+    set: "CORE",
+    collectible: true,
+  });
+  const minion2Reprint = card({
+    dbfId: 226618,
+    cardId: "CORE_JAIL_394",
+    name: "血色斗士",
+    cost: 2,
+    cardClass: "PALADIN",
+    rarity: "RARE",
+    cardType: "MINION",
+    set: "CORE",
+    collectible: true,
+  });
+  const minion3 = card({
+    dbfId: 200010,
+    cardId: "PAL_3_MIN",
+    name: "三费随从",
+    cost: 3,
+    cardClass: "PALADIN",
+    cardType: "MINION",
+    set: "CORE",
+  });
+  const spell2 = card({
+    dbfId: 200011,
+    cardId: "PAL_2_SPL",
+    name: "二费法术",
+    cost: 2,
+    cardClass: "PALADIN",
+    cardType: "SPELL",
+    set: "CORE",
+  });
+  const fillers = Array.from({ length: 14 }, (_, i) =>
+    card({
+      dbfId: 9000 + i,
+      cardId: `PAL_FILL_${i}`,
+      name: `填充${i}`,
+      cost: 2,
+      cardClass: "PALADIN",
+      cardType: "MINION",
+      set: "CORE",
+    })
+  );
+  const singleFiller = card({
+    dbfId: 9099,
+    cardId: "PAL_FILL_SINGLE",
+    name: "单张填充",
+    cost: 1,
+    cardClass: "PALADIN",
+    cardType: "MINION",
+    set: "CORE",
+  });
+  const lookup = makeLookup([
+    beatrix,
+    skin1,
+    skin2,
+    minion2,
+    minion2Reprint,
+    minion3,
+    spell2,
+    ...fillers,
+    singleFiller,
+  ]);
+
+  assert.equal(BEATRIX_SIDEBOARD_SIZE, 1);
+  assert.equal(isBeatrixCard(beatrix), true);
+  assert.equal(isSideboardOwnerCard(beatrix), true);
+  assert.equal(isBeatrixCard(skin1), false, "HERO_04bq must never match Beatrix");
+  assert.equal(isBeatrixCard(skin2), false, "HERO_04bw must never match Beatrix");
+  assert.equal(isSideboardOwnerCard(skin1), false);
+  assert.equal(isSideboardOwnerCard(skin2), false);
+
+  const baseMain = [
+    { dbfId: BEATRIX_DBF_ID, count: 1, sideboardOwner: null },
+    ...fillers.map((f) => ({ dbfId: f.dbfId, count: 2, sideboardOwner: null })),
+    { dbfId: singleFiller.dbfId, count: 1, sideboardOwner: null },
+  ];
+
+  // Valid deck with 1 2-cost minion inside Beatrix (30 main cards, sideboard excluded from cap).
+  const validDeck = {
+    heroClass: "PALADIN",
+    format: 2,
+    cards: addBeatrixSideboardCard(baseMain, minion2.dbfId, BEATRIX_DBF_ID),
+  };
+  const ok = validateBuilderDeck(validDeck, lookup);
+  assert.equal(ok.valid, true, JSON.stringify(ok.errors));
+  assert.equal(ok.totalCards, 30);
+  assert.equal(ok.beatrixCards.length, 1);
+
+  // Main add blocking when card (or CORE_ reprint) is inside Beatrix.
+  assert.match(
+    getMainAddBlockReason(validDeck, minion2, lookup) ?? "",
+    /已放入指挥官碧阿崔克丝的「血色斗士」不能再加入主牌库/
+  );
+  assert.match(
+    getMainAddBlockReason(validDeck, minion2Reprint, lookup) ?? "",
+    /已放入指挥官碧阿崔克丝的「血色斗士」不能再加入主牌库/
+  );
+
+  // Beatrix add blocking for non-minion, non-2-cost, and mainboard conflict.
+  const emptySbDeck = { heroClass: "PALADIN", format: 2, cards: baseMain };
+  assert.match(getBeatrixAddBlockReason(emptySbDeck, spell2, lookup) ?? "", /随从/);
+  assert.match(getBeatrixAddBlockReason(emptySbDeck, minion3, lookup) ?? "", /2 的随从/);
+  assert.match(getBeatrixAddBlockReason(emptySbDeck, fillers[0], lookup) ?? "", /不能再加入主牌库/);
+
+  // Validation errors: missing sideboard, orphan, bad cost, bad type, mainboard conflict.
+  assert.ok(validateBuilderDeck(emptySbDeck, lookup).errors.some((e) => e.code === "beatrix_sideboard_size"));
+  assert.ok(
+    validateBuilderDeck(
+      { heroClass: "PALADIN", format: 2, cards: [{ dbfId: minion2.dbfId, count: 1, sideboardOwner: BEATRIX_DBF_ID }] },
+      lookup
+    ).errors.some((e) => e.code === "orphan_sideboard")
+  );
+  assert.ok(
+    validateBuilderDeck(
+      { heroClass: "PALADIN", format: 2, cards: addBeatrixSideboardCard(baseMain, minion3.dbfId, BEATRIX_DBF_ID) },
+      lookup
+    ).errors.some((e) => e.code === "beatrix_invalid_cost")
+  );
+  assert.ok(
+    validateBuilderDeck(
+      { heroClass: "PALADIN", format: 2, cards: addBeatrixSideboardCard(baseMain, spell2.dbfId, BEATRIX_DBF_ID) },
+      lookup
+    ).errors.some((e) => e.code === "beatrix_not_minion")
+  );
+  assert.ok(
+    validateBuilderDeck(
+      {
+        heroClass: "PALADIN",
+        format: 2,
+        cards: addBeatrixSideboardCard(
+          [
+            ...baseMain.slice(0, -1),
+            { dbfId: minion2Reprint.dbfId, count: 1, sideboardOwner: null },
+          ],
+          minion2.dbfId,
+          BEATRIX_DBF_ID
+        ),
+      },
+      lookup
+    ).errors.some((e) => e.code === "beatrix_main_conflict")
+  );
+
+  // Cascade removal clears Beatrix sideboard when Beatrix is removed from mainboard.
+  const removed = removeCardFromMain(validDeck.cards, BEATRIX_DBF_ID);
+  assert.equal(removed.some((c) => c.sideboardOwner === BEATRIX_DBF_ID), false);
+
+  // DeckBuilderView wires Beatrix sideboard panel, picker target, and 2-cost minion filter.
+  const viewSrc = readFileSync("src/components/DeckBuilderView.tsx", "utf8");
+  assert.match(viewSrc, /pickerTarget === "beatrix"/);
+  assert.match(viewSrc, /指挥官碧阿崔克丝 \(/);
+  assert.match(viewSrc, /getBeatrixAddBlockReason/);
+  assert.match(viewSrc, /cardTypes: \["MINION"\]/);
+  assert.match(viewSrc, /costs: \[2\]/);
 });

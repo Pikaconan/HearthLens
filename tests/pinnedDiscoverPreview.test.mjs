@@ -332,12 +332,27 @@ async function withHoverPreviewBundle(contents, run, options = {}) {
       return route.continue();
     });
     await page.setContent('<div id="root"></div>');
+    if (options.deterministicClock) {
+      // Install fake timers (including performance.now and rAF) before the
+      // bundle loads, then freeze time so timer tests advance only via runFor.
+      await page.clock.install();
+      await page.clock.pauseAt(Date.now());
+    }
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     await run(page);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
+}
+
+async function waitForPageCondition(page, predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await page.evaluate(predicate)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("timed out waiting for page condition");
 }
 
 const pinnedHoverFixture = [
@@ -441,351 +456,415 @@ const pinnedHoverFixture = [
 
 test("Windows (throttle omitted or false) keeps 0-delay candidate hover even right after scrolling", async () => {
   for (const throttle of [undefined, false]) {
-    await withHoverPreviewBundle(pinnedHoverFixture, async (page) => {
-      const result = await page.evaluate(async (mode) => {
-        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        window.__mount(30, "W", { throttle: mode });
-        window.__calls.length = 0;
-        window.__hoverCard(0);
-        const immediateEnter = [...window.__calls];
-        window.__leaveCard(0);
-        const immediateLeave = [...window.__calls];
-        window.__calls.length = 0;
-        // Even right after a scroll or a scrollTop change, hover stays instant.
-        window.__scroll();
-        window.__list().scrollTop += 24;
-        window.__hoverCard(1);
-        const afterScrollEnter = [...window.__calls];
-        window.__leaveCard(1);
-        const afterScrollLeave = [...window.__calls];
-        await sleep(320);
-        const afterIdle = [...window.__calls];
-        return { immediateEnter, immediateLeave, afterScrollEnter, afterScrollLeave, afterIdle };
-      }, throttle);
-      assert.deepEqual(result.immediateEnter, ["W1"]);
-      assert.deepEqual(result.immediateLeave, ["W1", null]);
-      assert.deepEqual(result.afterScrollEnter, ["W2"]);
-      assert.deepEqual(result.afterScrollLeave, ["W2", null]);
-      assert.deepEqual(result.afterIdle, ["W2", null], "no delayed timers on Windows");
-    });
+    await withHoverPreviewBundle(
+      pinnedHoverFixture,
+      async (page) => {
+        const immediate = await page.evaluate((mode) => {
+          window.__mount(30, "W", { throttle: mode });
+          window.__calls.length = 0;
+          window.__hoverCard(0);
+          const immediateEnter = [...window.__calls];
+          window.__leaveCard(0);
+          const immediateLeave = [...window.__calls];
+          window.__calls.length = 0;
+          // Even right after a scroll or a scrollTop change, hover stays instant.
+          window.__scroll();
+          window.__list().scrollTop += 24;
+          window.__hoverCard(1);
+          const afterScrollEnter = [...window.__calls];
+          window.__leaveCard(1);
+          const afterScrollLeave = [...window.__calls];
+          return { immediateEnter, immediateLeave, afterScrollEnter, afterScrollLeave };
+        }, throttle);
+        await page.clock.runFor(320);
+        const afterIdle = await page.evaluate(() => window.__calls.slice());
+        assert.deepEqual(immediate.immediateEnter, ["W1"]);
+        assert.deepEqual(immediate.immediateLeave, ["W1", null]);
+        assert.deepEqual(immediate.afterScrollEnter, ["W2"]);
+        assert.deepEqual(immediate.afterScrollLeave, ["W2", null]);
+        assert.deepEqual(afterIdle, ["W2", null], "no delayed timers on Windows");
+      },
+      { deterministicClock: true }
+    );
   }
 });
 
 test("macOS throttling debounces hover intent by 80ms and suppresses fast sweeps", async () => {
-  await withHoverPreviewBundle(pinnedHoverFixture, async (page) => {
-    const result = await page.evaluate(async () => {
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      window.__mount(8, "A", { throttle: true });
-      window.__calls.length = 0;
-      window.__hoverCard(0);
-      const syncEnter = [...window.__calls];
-      await sleep(40);
-      const midEnter = [...window.__calls];
-      await sleep(55);
-      const settledEnter = [...window.__calls];
-      window.__leaveCard(0);
-      const syncLeave = [...window.__calls];
-      await sleep(40);
-      const midLeave = [...window.__calls];
-      await sleep(55);
-      const settledLeave = [...window.__calls];
+  await withHoverPreviewBundle(
+    pinnedHoverFixture,
+    async (page) => {
+      const syncEnter = await page.evaluate(() => {
+        window.__mount(8, "A", { throttle: true });
+        window.__calls.length = 0;
+        window.__hoverCard(0);
+        return window.__calls.slice();
+      });
+      await page.clock.runFor(40);
+      const midEnter = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(55);
+      const settledEnter = await page.evaluate(() => window.__calls.slice());
+      const syncLeave = await page.evaluate(() => {
+        window.__leaveCard(0);
+        return window.__calls.slice();
+      });
+      await page.clock.runFor(40);
+      const midLeave = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(55);
+      const settledLeave = await page.evaluate(() => window.__calls.slice());
       // Fast sweep A1 -> A2 -> A3 should not commit anything until it rests.
-      window.__calls.length = 0;
-      window.__hoverCard(0);
-      await sleep(25);
-      window.__leaveCard(0);
-      window.__hoverCard(1);
-      await sleep(25);
-      window.__leaveCard(1);
-      window.__hoverCard(2);
-      await sleep(30);
-      const duringSweep = [...window.__calls];
-      await sleep(65);
-      const afterSweep = [...window.__calls];
-      await sleep(120);
-      const afterSweepIdle = [...window.__calls];
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__hoverCard(0);
+      });
+      await page.clock.runFor(25);
+      await page.evaluate(() => {
+        window.__leaveCard(0);
+        window.__hoverCard(1);
+      });
+      await page.clock.runFor(25);
+      await page.evaluate(() => {
+        window.__leaveCard(1);
+        window.__hoverCard(2);
+      });
+      await page.clock.runFor(30);
+      const duringSweep = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(65);
+      const afterSweep = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(120);
+      const afterSweepIdle = await page.evaluate(() => window.__calls.slice());
       // Starting a scroll cancels a pending 80ms intent timer.
-      window.__calls.length = 0;
-      window.__hoverCard(3);
-      await sleep(30);
-      window.__scroll();
-      await sleep(70);
-      const afterScrollInterrupt = [...window.__calls];
-      await sleep(200);
-      const afterCooldownCommit = [...window.__calls];
-      return {
-        syncEnter, midEnter, settledEnter, syncLeave, midLeave, settledLeave,
-        duringSweep, afterSweep, afterSweepIdle, afterScrollInterrupt, afterCooldownCommit,
-      };
-    });
-    assert.deepEqual(result.syncEnter, []);
-    assert.deepEqual(result.midEnter, []);
-    assert.deepEqual(result.settledEnter, ["A1"]);
-    assert.deepEqual(result.syncLeave, ["A1"], "leaving also waits for the debounce window");
-    assert.deepEqual(result.midLeave, ["A1"]);
-    assert.deepEqual(result.settledLeave, ["A1", null]);
-    assert.deepEqual(result.duringSweep, []);
-    assert.deepEqual(result.afterSweep, ["A3"], "only the rested card commits once");
-    assert.deepEqual(result.afterSweepIdle, ["A3"]);
-    assert.deepEqual(result.afterScrollInterrupt, [], "scroll cancels the pending intent timer");
-    assert.deepEqual(result.afterCooldownCommit, ["A4"], "the pending card commits after the scroll cooldown");
-  });
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__hoverCard(3);
+      });
+      await page.clock.runFor(30);
+      await page.evaluate(() => window.__scroll());
+      await page.clock.runFor(70);
+      const afterScrollInterrupt = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(200);
+      const afterCooldownCommit = await page.evaluate(() => window.__calls.slice());
+      assert.deepEqual(syncEnter, []);
+      assert.deepEqual(midEnter, []);
+      assert.deepEqual(settledEnter, ["A1"]);
+      assert.deepEqual(syncLeave, ["A1"], "leaving also waits for the debounce window");
+      assert.deepEqual(midLeave, ["A1"]);
+      assert.deepEqual(settledLeave, ["A1", null]);
+      assert.deepEqual(duringSweep, []);
+      assert.deepEqual(afterSweep, ["A3"], "only the rested card commits once");
+      assert.deepEqual(afterSweepIdle, ["A3"]);
+      assert.deepEqual(afterScrollInterrupt, [], "scroll cancels the pending intent timer");
+      assert.deepEqual(afterCooldownCommit, ["A4"], "the pending card commits after the scroll cooldown");
+    },
+    { deterministicClock: true }
+  );
 });
 
 test("macOS scroll cooldown holds hovers for 220ms and commits only the last card after settling", async () => {
-  await withHoverPreviewBundle(pinnedHoverFixture, async (page) => {
-    const result = await page.evaluate(async () => {
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      window.__mount(8, "A", { throttle: true });
-      window.__calls.length = 0;
-      window.__scroll();
-      window.__hoverCard(0);
-      window.__leaveCard(0);
-      window.__hoverCard(1);
-      window.__scroll();
-      window.__hoverCard(2);
-      const duringScroll = [...window.__calls];
-      window.__scroll();
-      await sleep(60);
-      window.__hoverCard(3);
-      window.__scroll();
-      await sleep(90);
-      const beforeExpiry = [...window.__calls];
-      await sleep(90);
-      const after150 = [...window.__calls];
-      await sleep(80);
-      const afterSettle = [...window.__calls];
-      await sleep(150);
-      const afterSettleIdle = [...window.__calls];
-      window.__calls.length = 0;
-      window.__scroll();
-      window.__hoverCard(4);
-      window.__leaveCard(4);
-      await sleep(250);
-      const afterLeavePending = [...window.__calls];
-      return { duringScroll, beforeExpiry, after150, afterSettle, afterSettleIdle, afterLeavePending };
-    });
-    assert.deepEqual(result.duringScroll, []);
-    assert.deepEqual(result.beforeExpiry, [], "150ms is still inside the 220ms cooldown");
-    assert.deepEqual(result.after150, []);
-    assert.deepEqual(result.afterSettle, ["A4"]);
-    assert.deepEqual(result.afterSettleIdle, ["A4"]);
-    assert.deepEqual(result.afterLeavePending, [], "leaving the pending card cancels the commit");
-  });
+  await withHoverPreviewBundle(
+    pinnedHoverFixture,
+    async (page) => {
+      const duringScroll = await page.evaluate(() => {
+        window.__mount(8, "A", { throttle: true });
+        window.__calls.length = 0;
+        window.__scroll();
+        window.__hoverCard(0);
+        window.__leaveCard(0);
+        window.__hoverCard(1);
+        window.__scroll();
+        window.__hoverCard(2);
+        const snapshot = window.__calls.slice();
+        window.__scroll();
+        return snapshot;
+      });
+      await page.clock.runFor(60);
+      await page.evaluate(() => {
+        window.__hoverCard(3);
+        window.__scroll();
+      });
+      await page.clock.runFor(90);
+      const beforeExpiry = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(90);
+      const after150 = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(80);
+      const afterSettle = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(150);
+      const afterSettleIdle = await page.evaluate(() => window.__calls.slice());
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__scroll();
+        window.__hoverCard(4);
+        window.__leaveCard(4);
+      });
+      await page.clock.runFor(250);
+      const afterLeavePending = await page.evaluate(() => window.__calls.slice());
+      assert.deepEqual(duringScroll, []);
+      assert.deepEqual(beforeExpiry, [], "150ms is still inside the 220ms cooldown");
+      assert.deepEqual(after150, []);
+      assert.deepEqual(afterSettle, ["A4"]);
+      assert.deepEqual(afterSettleIdle, ["A4"]);
+      assert.deepEqual(afterLeavePending, [], "leaving the pending card cancels the commit");
+    },
+    { deterministicClock: true }
+  );
 });
 
 test("macOS container leave clears everything immediately with no ghost preview", async () => {
-  await withHoverPreviewBundle(pinnedHoverFixture, async (page) => {
-    const result = await page.evaluate(async () => {
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      window.__mount(8, "A", { throttle: true });
-      window.__calls.length = 0;
-      window.__scroll();
-      window.__hoverCard(0);
-      const armed = [...window.__calls];
-      window.__exitListFromCard(0);
-      const afterExit = [...window.__calls];
-      await sleep(260);
-      const afterExitWait = [...window.__calls];
-      window.__calls.length = 0;
-      window.__scroll();
-      window.__hoverCard(1);
-      window.__leaveList();
-      const afterListLeave = [...window.__calls];
-      await sleep(260);
-      const afterListLeaveWait = [...window.__calls];
+  await withHoverPreviewBundle(
+    pinnedHoverFixture,
+    async (page) => {
+      const armed = await page.evaluate(() => {
+        window.__mount(8, "A", { throttle: true });
+        window.__calls.length = 0;
+        window.__scroll();
+        window.__hoverCard(0);
+        return window.__calls.slice();
+      });
+      const afterExit = await page.evaluate(() => {
+        window.__exitListFromCard(0);
+        return window.__calls.slice();
+      });
+      await page.clock.runFor(260);
+      const afterExitWait = await page.evaluate(() => window.__calls.slice());
+      const afterListLeave = await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__scroll();
+        window.__hoverCard(1);
+        window.__leaveList();
+        return window.__calls.slice();
+      });
+      await page.clock.runFor(260);
+      const afterListLeaveWait = await page.evaluate(() => window.__calls.slice());
       // Leaving the list while a non-scroll intent timer is pending cancels it.
-      window.__calls.length = 0;
-      window.__hoverCard(2);
-      await sleep(30);
-      window.__exitListFromCard(2);
-      const afterIntentExit = [...window.__calls];
-      await sleep(120);
-      const afterIntentExitWait = [...window.__calls];
-      return { armed, afterExit, afterExitWait, afterListLeave, afterListLeaveWait, afterIntentExit, afterIntentExitWait };
-    });
-    assert.deepEqual(result.armed, []);
-    assert.deepEqual(result.afterExit, [null]);
-    assert.deepEqual(result.afterExitWait, [null]);
-    assert.deepEqual(result.afterListLeave, [null]);
-    assert.deepEqual(result.afterListLeaveWait, [null]);
-    assert.deepEqual(result.afterIntentExit, [null]);
-    assert.deepEqual(result.afterIntentExitWait, [null], "no ghost commit after leaving with pending intent");
-  });
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__hoverCard(2);
+      });
+      await page.clock.runFor(30);
+      const afterIntentExit = await page.evaluate(() => {
+        window.__exitListFromCard(2);
+        return window.__calls.slice();
+      });
+      await page.clock.runFor(120);
+      const afterIntentExitWait = await page.evaluate(() => window.__calls.slice());
+      assert.deepEqual(armed, []);
+      assert.deepEqual(afterExit, [null]);
+      assert.deepEqual(afterExitWait, [null]);
+      assert.deepEqual(afterListLeave, [null]);
+      assert.deepEqual(afterListLeaveWait, [null]);
+      assert.deepEqual(afterIntentExit, [null]);
+      assert.deepEqual(afterIntentExitWait, [null], "no ghost commit after leaving with pending intent");
+    },
+    { deterministicClock: true }
+  );
 });
 
 test("macOS clears timers on unmount, pool switch and throttle toggle without leaking callbacks", async () => {
-  await withHoverPreviewBundle(pinnedHoverFixture, async (page) => {
-    const result = await page.evaluate(async () => {
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      window.__mount(8, "A", { throttle: true });
-      window.__calls.length = 0;
-      window.__scroll();
-      window.__hoverCard(0);
-      window.__unmount();
-      await sleep(260);
-      const afterUnmountWait = [...window.__calls];
-      window.__mount(8, "B", { throttle: true });
-      window.__calls.length = 0;
-      window.__hoverCard(0);
-      const immediateAfterRemount = [...window.__calls];
-      await sleep(95);
-      const settledAfterRemount = [...window.__calls];
-      window.__calls.length = 0;
-      window.__hoverCard(1);
-      await sleep(30);
-      window.__unmount();
-      await sleep(120);
-      const afterIntentUnmount = [...window.__calls];
-      window.__mount(8, "B", { throttle: true });
-      window.__calls.length = 0;
-      window.__scroll();
-      window.__hoverCard(0);
-      window.__scroll();
-      window.__update({ prefix: "C" });
-      window.__calls.length = 0;
-      window.__hoverCard(1);
-      await sleep(95);
-      const afterPoolSwitchHover = [...window.__calls];
-      await sleep(240);
-      const afterPoolSwitchWait = [...window.__calls];
+  await withHoverPreviewBundle(
+    pinnedHoverFixture,
+    async (page) => {
+      await page.evaluate(() => {
+        window.__mount(8, "A", { throttle: true });
+        window.__calls.length = 0;
+        window.__scroll();
+        window.__hoverCard(0);
+        window.__unmount();
+      });
+      await page.clock.runFor(260);
+      const afterUnmountWait = await page.evaluate(() => window.__calls.slice());
+      const immediateAfterRemount = await page.evaluate(() => {
+        window.__mount(8, "B", { throttle: true });
+        window.__calls.length = 0;
+        window.__hoverCard(0);
+        return window.__calls.slice();
+      });
+      await page.clock.runFor(95);
+      const settledAfterRemount = await page.evaluate(() => window.__calls.slice());
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__hoverCard(1);
+      });
+      await page.clock.runFor(30);
+      await page.evaluate(() => window.__unmount());
+      await page.clock.runFor(120);
+      const afterIntentUnmount = await page.evaluate(() => window.__calls.slice());
+      await page.evaluate(() => {
+        window.__mount(8, "B", { throttle: true });
+        window.__calls.length = 0;
+        window.__scroll();
+        window.__hoverCard(0);
+        window.__scroll();
+        window.__update({ prefix: "C" });
+        window.__calls.length = 0;
+        window.__hoverCard(1);
+      });
+      await page.clock.runFor(95);
+      const afterPoolSwitchHover = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(240);
+      const afterPoolSwitchWait = await page.evaluate(() => window.__calls.slice());
       // Switching throttle true -> false cancels pending intent timers.
-      window.__calls.length = 0;
-      window.__update({ prefix: "A", throttle: true });
-      window.__hoverCard(0);
-      await sleep(30);
-      window.__update({ throttle: false });
-      await sleep(120);
-      const afterThrottleOff = [...window.__calls];
-      window.__hoverCard(2);
-      const immediateAfterThrottleOff = [...window.__calls];
-      return {
-        afterUnmountWait, immediateAfterRemount, settledAfterRemount, afterIntentUnmount,
-        afterPoolSwitchHover, afterPoolSwitchWait, afterThrottleOff, immediateAfterThrottleOff,
-      };
-    });
-    assert.deepEqual(result.afterUnmountWait, []);
-    assert.deepEqual(result.immediateAfterRemount, [], "macOS hover waits for the 80ms intent");
-    assert.deepEqual(result.settledAfterRemount, ["B1"]);
-    assert.deepEqual(result.afterIntentUnmount, [], "pending intent timer is cleared on unmount");
-    assert.deepEqual(result.afterPoolSwitchHover, ["C2"]);
-    assert.deepEqual(result.afterPoolSwitchWait, ["C2"], "no stale callback from the old pool");
-    assert.deepEqual(result.afterThrottleOff, [], "turning throttling off clears pending timers");
-    assert.deepEqual(result.immediateAfterThrottleOff, ["A3"]);
-  });
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__update({ prefix: "A", throttle: true });
+        window.__hoverCard(0);
+      });
+      await page.clock.runFor(30);
+      await page.evaluate(() => window.__update({ throttle: false }));
+      await page.clock.runFor(120);
+      const afterThrottleOff = await page.evaluate(() => window.__calls.slice());
+      const immediateAfterThrottleOff = await page.evaluate(() => {
+        window.__hoverCard(2);
+        return window.__calls.slice();
+      });
+      assert.deepEqual(afterUnmountWait, []);
+      assert.deepEqual(immediateAfterRemount, [], "macOS hover waits for the 80ms intent");
+      assert.deepEqual(settledAfterRemount, ["B1"]);
+      assert.deepEqual(afterIntentUnmount, [], "pending intent timer is cleared on unmount");
+      assert.deepEqual(afterPoolSwitchHover, ["C2"]);
+      assert.deepEqual(afterPoolSwitchWait, ["C2"], "no stale callback from the old pool");
+      assert.deepEqual(afterThrottleOff, [], "turning throttling off clears pending timers");
+      assert.deepEqual(immediateAfterThrottleOff, ["A3"]);
+    },
+    { deterministicClock: true }
+  );
 });
 
 test("macOS suppresses the first cross-card events after a real wheel or scrollTop change and commits after 220ms", async () => {
-  await withHoverPreviewBundle(pinnedHoverFixture, async (page) => {
-    await page.addStyleTag({
-      content:
-        ".fixed { position: fixed; } .flex { display: flex; }" +
-        ".items-start { align-items: flex-start; } .gap-2 { gap: 8px; }" +
-        ".w-52 { width: 208px; }" +
-        ".overflow-y-auto { overflow-y: auto; max-height: 96px; width: 272px; }" +
-        ".grid { display: grid; grid-template-columns: 1fr 1fr; }" +
-        ".grid > div { height: 24px; box-sizing: border-box; }",
-    });
-    const point = await page.evaluate(() => {
-      window.__mount(30, "W", { throttle: true });
-      const rect = window.__cards()[2].getBoundingClientRect();
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    });
-    await page.evaluate(() => {
-      window.__calls.length = 0;
-      window.__callLog.length = 0;
-      window.__scrollLog.length = 0;
-      window.__t0 = performance.now();
-    });
-    await page.mouse.move(point.x, point.y);
-    await page.waitForTimeout(150);
-    const settledHover = await page.evaluate(
-      ({ x, y }) => ({
-        calls: window.__calls.slice(),
-        log: window.__callLog.slice(),
-        under: window.__cardIdAt(x, y),
-        t0: window.__t0,
-      }),
-      point
-    );
-    assert.deepEqual(settledHover.calls, [settledHover.under]);
-    assert.ok(
-      settledHover.log[0].t - settledHover.t0 >= 70,
-      "macOS stationary hover waits for the 80ms intent before committing"
-    );
-
-    await page.evaluate(() => {
-      window.__calls.length = 0;
-      window.__callLog.length = 0;
-      window.__scrollLog.length = 0;
-    });
-    await page.mouse.wheel(0, 48);
-    await page.waitForTimeout(40);
-    const early = await page.evaluate(() => ({ calls: window.__calls.slice(), scrollTop: window.__list().scrollTop }));
-    await page.waitForTimeout(260);
-    const late = await page.evaluate(
-      ({ x, y }) => ({
-        calls: window.__calls.slice(),
-        log: window.__callLog.slice(),
-        scrollLog: window.__scrollLog.slice(),
-        under: window.__cardIdAt(x, y),
-        scrollTop: window.__list().scrollTop,
-      }),
-      point
-    );
-    assert.deepEqual(early.calls, [], "wheel first step must not trigger an immediate null or swap");
-    assert.ok(late.scrollTop > 0, "real wheel must scroll the pinned list");
-    assert.ok(late.calls.length <= 1, "only the card under the pointer may commit");
-    if (late.calls.length === 1) {
-      assert.deepEqual(late.calls, [late.under]);
-      assert.ok(late.log[0].value !== null);
-      assert.ok(late.scrollLog.length >= 1, "wheel emits a scroll event");
-      assert.ok(
-        late.log[0].t - Math.min(...late.scrollLog) >= 200,
-        "commit waits for the 220ms cooldown instead of firing on the pre-scroll boundary event"
-      );
-    }
-
-    const direct = await page.evaluate(async () => {
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      window.__unmount();
-      window.__mount(30, "W", { throttle: true });
-      window.__calls.length = 0;
-      window.__callLog.length = 0;
-      window.__scrollLog.length = 0;
-      window.__hoverCard(2);
-      await sleep(95);
-      const preHover = window.__calls.slice();
-      window.__calls.length = 0;
-      const list = window.__list();
-      const cards = window.__cards();
-      const rect = cards[2].getBoundingClientRect();
-      const x = rect.left + rect.width / 2;
-      const y = rect.top + rect.height / 2;
-      list.scrollTop += 48;
-      const targetIndex = window.__cards().findIndex((card) => {
-        const box = card.getBoundingClientRect();
-        return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+  await withHoverPreviewBundle(
+    pinnedHoverFixture,
+    async (page) => {
+      await page.addStyleTag({
+        content:
+          ".fixed { position: fixed; } .flex { display: flex; }" +
+          ".items-start { align-items: flex-start; } .gap-2 { gap: 8px; }" +
+          ".w-52 { width: 208px; }" +
+          ".overflow-y-auto { overflow-y: auto; max-height: 96px; width: 272px; }" +
+          ".grid { display: grid; grid-template-columns: 1fr 1fr; }" +
+          ".grid > div { height: 24px; box-sizing: border-box; }",
       });
-      const targetId = "W" + (targetIndex + 1);
-      window.__cards()[2].dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: window.__grid() }));
-      window.__cards()[targetIndex].dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null }));
-      const firstStep = window.__calls.slice();
-      window.__scroll();
-      const afterScrollEvent = window.__calls.slice();
-      await sleep(150);
-      const after150 = window.__calls.slice();
-      await sleep(110);
-      const settled = window.__calls.slice();
-      return { preHover, targetId, firstStep, afterScrollEvent, after150, settled, scrollTop: list.scrollTop };
-    });
-    assert.deepEqual(direct.preHover, ["W3"]);
-    assert.ok(direct.scrollTop > 0);
-    assert.deepEqual(direct.firstStep, [], "scrollTop change suppresses the pre-scroll mouseout/mouseover");
-    assert.deepEqual(direct.afterScrollEvent, []);
-    assert.deepEqual(direct.after150, [], "150ms is still inside the 220ms cooldown");
-    assert.deepEqual(direct.settled, [direct.targetId]);
-  });
+      const point = await page.evaluate(() => {
+        window.__mount(30, "W", { throttle: true });
+        const rect = window.__cards()[2].getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__callLog.length = 0;
+        window.__scrollLog.length = 0;
+        window.__t0 = performance.now();
+      });
+      await page.mouse.move(point.x, point.y);
+      await page.clock.runFor(150);
+      const settledHover = await page.evaluate(
+        ({ x, y }) => ({
+          calls: window.__calls.slice(),
+          log: window.__callLog.slice(),
+          under: window.__cardIdAt(x, y),
+          t0: window.__t0,
+        }),
+        point
+      );
+      assert.deepEqual(settledHover.calls, [settledHover.under]);
+      assert.ok(
+        settledHover.log[0].t - settledHover.t0 >= 70,
+        "macOS stationary hover waits for the 80ms intent before committing"
+      );
+
+      await page.evaluate(() => {
+        window.__calls.length = 0;
+        window.__callLog.length = 0;
+        window.__scrollLog.length = 0;
+      });
+      await page.mouse.wheel(0, 48);
+      // The real wheel input scrolls in a real browser frame; wait for its
+      // native scroll event while fake timers stay frozen, then advance the
+      // cooldown deterministically from that exact moment.
+      await waitForPageCondition(page, () => window.__scrollLog.length >= 1);
+      await page.clock.runFor(40);
+      const early = await page.evaluate(() => ({
+        calls: window.__calls.slice(),
+        scrollTop: window.__list().scrollTop,
+      }));
+      await page.clock.runFor(260);
+      const late = await page.evaluate(
+        ({ x, y }) => ({
+          calls: window.__calls.slice(),
+          log: window.__callLog.slice(),
+          scrollLog: window.__scrollLog.slice(),
+          under: window.__cardIdAt(x, y),
+          scrollTop: window.__list().scrollTop,
+        }),
+        point
+      );
+      assert.deepEqual(early.calls, [], "wheel first step must not trigger an immediate null or swap");
+      assert.ok(late.scrollTop > 0, "real wheel must scroll the pinned list");
+      assert.ok(late.scrollLog.length >= 1, "wheel emits a scroll event");
+      assert.ok(late.calls.length <= 1, "only the card under the pointer may commit");
+      if (late.calls.length === 1) {
+        assert.deepEqual(late.calls, [late.under]);
+        assert.ok(late.log[0].value !== null);
+        assert.ok(
+          late.log[0].t - Math.min(...late.scrollLog) >= 200,
+          "commit waits for the 220ms cooldown instead of firing on the pre-scroll boundary event"
+        );
+      }
+
+      await page.evaluate(() => {
+        window.__unmount();
+        window.__mount(30, "W", { throttle: true });
+        window.__calls.length = 0;
+        window.__callLog.length = 0;
+        window.__scrollLog.length = 0;
+        window.__hoverCard(2);
+      });
+      await page.clock.runFor(95);
+      const preHover = await page.evaluate(() => window.__calls.slice());
+      const direct = await page.evaluate(() => {
+        window.__calls.length = 0;
+        const list = window.__list();
+        const cards = window.__cards();
+        const rect = cards[2].getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        window.__nativeScrollSeen = false;
+        window.__nativeScrollHandler = (event) => {
+          if (event.isTrusted) {
+            window.__nativeScrollSeen = true;
+            list.removeEventListener("scroll", window.__nativeScrollHandler);
+          }
+        };
+        list.addEventListener("scroll", window.__nativeScrollHandler);
+        list.scrollTop += 48;
+        const targetIndex = window.__cards().findIndex((card) => {
+          const box = card.getBoundingClientRect();
+          return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+        });
+        const targetId = "W" + (targetIndex + 1);
+        window.__cards()[2].dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: window.__grid() }));
+        window.__cards()[targetIndex].dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null }));
+        const firstStep = window.__calls.slice();
+        window.__scroll();
+        const afterScrollEvent = window.__calls.slice();
+        return { targetId, firstStep, afterScrollEvent };
+      });
+      // Flush the asynchronous native scroll event from scrollTop before
+      // advancing the fake clock so it cannot reschedule the cooldown later.
+      await waitForPageCondition(page, () => window.__nativeScrollSeen === true);
+      await page.clock.runFor(150);
+      const after150 = await page.evaluate(() => window.__calls.slice());
+      await page.clock.runFor(110);
+      const settled = await page.evaluate(() => ({
+        calls: window.__calls.slice(),
+        scrollTop: window.__list().scrollTop,
+      }));
+      assert.deepEqual(preHover, ["W3"]);
+      assert.ok(settled.scrollTop > 0);
+      assert.deepEqual(direct.firstStep, [], "scrollTop change suppresses the pre-scroll mouseout/mouseover");
+      assert.deepEqual(direct.afterScrollEvent, []);
+      assert.deepEqual(after150, [], "150ms is still inside the 220ms cooldown");
+      assert.deepEqual(settled.calls, [direct.targetId]);
+    },
+    { deterministicClock: true }
+  );
 });
 
 test("pinned discover pool body renders once and only toggled rows update when hovering candidates", async () => {

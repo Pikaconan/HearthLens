@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  AppUpdateProgress,
   BnetAccount,
   BnetPathDetectResult,
   BnetStatusSnapshot,
@@ -334,6 +335,13 @@ export const api = {
   openPluginUrl: (url: string) => invoke<void>("open_plugin_url_cmd", { url }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   checkAppUpdate: () => invoke<UpdateCheckResult>("check_app_update"),
+  startAppUpdateDownload: () =>
+    invoke<AppUpdateProgress>("start_app_update_download"),
+  cancelAppUpdateDownload: () =>
+    invoke<AppUpdateProgress>("cancel_app_update_download"),
+  getAppUpdateState: () => invoke<AppUpdateProgress>("get_app_update_state"),
+  applyAppUpdateAndRestart: () =>
+    invoke<void>("apply_app_update_and_restart"),
 
   getStreamOverlayState: () =>
     invoke<StreamOverlayState>("get_stream_overlay_state"),
@@ -407,6 +415,8 @@ export const events = {
     listen<HearthPilotState>("hearthpilot-state-updated", (e) => cb(e.payload)),
   onStreamOverlayState: (cb: (state: StreamOverlayState) => void): Promise<UnlistenFn> =>
     listen<StreamOverlayState>("stream-overlay-state-updated", (e) => cb(e.payload)),
+  onAppUpdateProgress: (cb: (progress: AppUpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<AppUpdateProgress>("app-update-progress", (e) => cb(e.payload), { target: "main" }),
 };
 
 export function recordingStreamUrl(recordingId: string): string {

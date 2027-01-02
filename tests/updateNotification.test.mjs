@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  autoUpdateProgressLabel,
+  canApplyAutoUpdate,
+  canStartAutoUpdate,
+  computeUpdatePercent,
   createUpdateCheckScheduler,
   formatUpdatePublishedAt,
   formatUpdateSize,
   friendlyUpdateError,
   isUpdateVersionIgnored,
+  mergeAppUpdateProgress,
+  normalizeAppUpdateProgress,
   shouldAutoCheckUpdates,
   shouldShowUpdateBanner,
   shouldShowUpdateDot,
@@ -400,8 +406,9 @@ test("UpdateModal renders plain-text notes, browser actions, ignore state and ma
   assert.match(modal, /info\.platform === "macos"/);
   assert.match(modal, /api\.openExternalUrl/);
   assert.match(modal, /role="alert"/);
-  assert.match(modal, /info\.downloadFilename/);
-  assert.match(modal, /formatUpdateSize\(info\.downloadSize\)/);
+  assert.match(modal, /info\.autoUpdateFilename/);
+  assert.match(modal, /info\.autoUpdateSize/);
+  assert.match(modal, /formatUpdateSize\(packageSize\)/);
 });
 
 test("Settings exposes automatic update check switch and Tauri registers check_app_update", () => {
@@ -421,5 +428,180 @@ test("update UI never touches overlay sources", () => {
     const src = readFileSync(file, "utf8");
     assert.equal(src.includes("UpdateModal"), false, `${file} must not reference UpdateModal`);
     assert.equal(src.includes("checkAppUpdate"), false, `${file} must not call update checks`);
+  }
+});
+
+test("frontend auto-update state machine normalizes progress and gates actions", () => {
+  assert.equal(computeUpdatePercent(50, 100), 50);
+  assert.equal(computeUpdatePercent(200, 100), 100);
+  assert.equal(computeUpdatePercent(10, 0), 0);
+
+  const normalized = normalizeAppUpdateProgress({
+    phase: "downloading",
+    downloadedBytes: 123,
+    totalBytes: 456,
+    percent: 150,
+    version: "0.9.2",
+    error: "",
+  });
+  assert.equal(normalized.phase, "downloading");
+  assert.equal(normalized.downloadedBytes, 123);
+  assert.equal(normalized.totalBytes, 456);
+  assert.equal(normalized.percent, 100);
+  assert.equal(normalized.version, "0.9.2");
+  assert.equal(normalized.error, null);
+  assert.equal(normalized.seq, 0);
+  assert.equal(normalized.transactionId, 0);
+
+  const sequenced = normalizeAppUpdateProgress({
+    phase: "cancelled",
+    downloadedBytes: 10,
+    totalBytes: 100,
+    percent: 10,
+    seq: 5,
+    transactionId: 2,
+  });
+  assert.equal(sequenced.seq, 5);
+  assert.equal(sequenced.transactionId, 2);
+
+  const fallback = normalizeAppUpdateProgress(null);
+  assert.equal(fallback.phase, "idle");
+  assert.equal(fallback.percent, 0);
+  assert.equal(fallback.downloadedBytes, 0);
+  assert.equal(fallback.seq, 0);
+
+  // Late/out-of-order downloading snapshot (seq=4) must never roll back cancelled (seq=5).
+  const merged = mergeAppUpdateProgress(sequenced, {
+    phase: "downloading",
+    downloadedBytes: 80,
+    totalBytes: 100,
+    percent: 80,
+    seq: 4,
+    transactionId: 2,
+  });
+  assert.equal(merged.phase, "cancelled");
+  assert.equal(merged.seq, 5);
+  assert.equal(merged.downloadedBytes, 10);
+  // Same/newer seq is accepted.
+  const advanced = mergeAppUpdateProgress(sequenced, {
+    phase: "downloading",
+    downloadedBytes: 80,
+    totalBytes: 100,
+    percent: 80,
+    seq: 6,
+    transactionId: 3,
+  });
+  assert.equal(advanced.phase, "downloading");
+  assert.equal(advanced.seq, 6);
+  assert.equal(advanced.transactionId, 3);
+
+  assert.equal(canStartAutoUpdate({ phase: "idle" }), true);
+  assert.equal(canStartAutoUpdate({ phase: "cancelled" }), true);
+  assert.equal(canStartAutoUpdate({ phase: "error" }), true);
+  assert.equal(canStartAutoUpdate({ phase: "downloading" }), false);
+  assert.equal(canStartAutoUpdate({ phase: "verifying" }), false);
+  assert.equal(canStartAutoUpdate({ phase: "applying" }), false);
+
+  assert.equal(canApplyAutoUpdate({ phase: "ready" }, false, false), true);
+  assert.equal(canApplyAutoUpdate({ phase: "ready" }, true, false), false);
+  assert.equal(canApplyAutoUpdate({ phase: "ready" }, false, true), false);
+  assert.equal(canApplyAutoUpdate({ phase: "downloading" }, false, false), false);
+
+  assert.equal(autoUpdateProgressLabel({ phase: "downloading", percent: 42.6 }), "43%");
+  assert.equal(autoUpdateProgressLabel({ phase: "verifying", percent: 100 }), "正在校验数字签名…");
+  assert.equal(autoUpdateProgressLabel({ phase: "ready", percent: 100 }), "已就绪");
+  assert.equal(autoUpdateProgressLabel({ phase: "applying", percent: 100 }), "正在准备重启…");
+  assert.equal(autoUpdateProgressLabel({ phase: "idle", percent: 0 }), "");
+});
+
+test("App and UpdateModal wire in-app auto-update progress, actions and busy protection", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.match(app, /api\s*\.getAppUpdateState\(\)/);
+  assert.match(app, /events\s*\n?\s*\.onAppUpdateProgress/);
+  assert.match(app, /mergeAppUpdateProgress/);
+  // Mount effect must subscribe before fetching the initial authoritative state.
+  const effectStart = app.lastIndexOf("useEffect(() => {", app.indexOf("onAppUpdateProgress"));
+  const effectEnd = app.indexOf("}, []);", effectStart);
+  const mountEffect = app.slice(effectStart, effectEnd);
+  const subscribeIdx = mountEffect.indexOf("onAppUpdateProgress");
+  const stateIdx = mountEffect.indexOf("getAppUpdateState");
+  assert.ok(
+    subscribeIdx >= 0 && stateIdx > subscribeIdx,
+    "mount effect must subscribe before getAppUpdateState"
+  );
+  assert.match(app, /api\.startAppUpdateDownload\(\)/);
+  assert.match(app, /api\.cancelAppUpdateDownload\(\)/);
+  assert.match(app, /api\.applyAppUpdateAndRestart\(\)/);
+  assert.match(app, /<UpdateModal[\s\S]{0,520}progress=\{updateProgress\}/);
+  assert.match(app, /isInGame=\{Boolean\(gameState\?\.inGame\)\}/);
+  assert.match(app, /isRecording=\{Boolean\(recorderStatus\?\.recording\)\}/);
+  assert.match(app, /onStartAutoUpdate=\{startAutoUpdate\}/);
+  assert.match(app, /onCancelAutoUpdate=\{cancelAutoUpdate\}/);
+  assert.match(app, /onApplyUpdateAndRestart=\{applyUpdateAndRestart\}/);
+
+  const modal = readFileSync("src/components/UpdateModal.tsx", "utf8");
+  assert.match(modal, /const canAutoUpdate = info\.canAutoUpdate === true/);
+  assert.match(modal, /phase === "downloading"/);
+  assert.match(modal, /style=\{\{ width: `\$\{percent\}%` \}\}/);
+  assert.match(modal, /formatBytes\(progress\.downloadedBytes\)/);
+  assert.match(modal, /onCancelAutoUpdate/);
+  assert.match(modal, /正在校验数字签名…/);
+  assert.match(modal, /phase === "ready"/);
+  assert.match(modal, /重启并完成更新/);
+  assert.match(modal, /当前正在对局或录屏，本局结束后可一键重启更新/);
+  assert.match(modal, /const isBusy = isInGame \|\| isRecording/);
+  assert.match(modal, /\{isBusy && \(/);
+  assert.match(modal, /更新重启后如辅助功能权限失效，在「系统设置 → 隐私与安全性」重新勾选一次即可/);
+  assert.match(modal, /phase === "applying"/);
+  assert.match(modal, /正在准备重启并完成更新…/);
+  assert.match(modal, /立即更新/);
+  assert.match(modal, /浏览器下载/);
+  assert.match(modal, /info\.autoUpdateUnavailableReason/);
+  assert.match(modal, /disabled=\{!applyAllowed \|\| autoAction !== null\}/);
+  assert.match(modal, /const active = \["downloading", "verifying", "ready", "applying"\]\.includes\(phase\)/);
+  assert.match(modal, /active \|\| canAutoUpdate \? \(/);
+  assert.match(modal, /更新版本 v\{progress.version\}/);
+  assert.match(modal, /const readyVersion = progress\.version \|\| info\.latestVersion/);
+  assert.match(modal, /const readyMatchesLatest = readyVersion === info\.latestVersion/);
+  assert.match(modal, /已就绪的是 v\{readyVersion\}，当前最新版本为 v\{info\.latestVersion\}/);
+  assert.match(modal, /下载最新 v\{info\.latestVersion\}/);
+  assert.match(modal, /重启并安装 v\$\{readyVersion\}/);
+  const tauri = readFileSync("src/lib/tauri.ts", "utf8");
+  for (const cmd of [
+    "start_app_update_download",
+    "cancel_app_update_download",
+    "get_app_update_state",
+    "apply_app_update_and_restart",
+  ]) {
+    assert.ok(tauri.includes(`"${cmd}"`), `missing tauri command ${cmd}`);
+  }
+  assert.match(tauri, /onAppUpdateProgress[\s\S]{0,120}app-update-progress/);
+});
+
+test("modal keeps A controls when recheck B has no automatic update", async () => {
+  const ts = await import("typescript");
+  const React = await import("react");
+  const {renderToStaticMarkup} = await import("react-dom/server");
+  const {createRequire} = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const source = readFileSync("src/components/UpdateModal.tsx", "utf8");
+  const {outputText} = ts.transpileModule(source, {compilerOptions: {
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+  }});
+  const dependencies = {
+    "lucide-react": new Proxy({}, {get: () => () => null}),
+    "../lib/tauri": {api: {}},
+    "../lib/update": await import("../src/lib/update.ts"),
+    "./ReplayVideoModal": {formatBytes: String},
+  };
+  const exports = {};
+  new Function("require", "exports", outputText)(id => dependencies[id] ?? require(id), exports);
+  for (const [phase, label] of [["downloading", "取消"], ["ready", "重启并安装"], ["verifying", "正在校验"], ["applying", "正在准备"]]) {
+    const html = renderToStaticMarkup(React.createElement(exports.UpdateModal, {
+      info: {currentVersion:"0.9.1", latestVersion:"0.9.3", canAutoUpdate:false},
+      progress: {phase, version:"0.9.2", downloadedBytes:1, totalBytes:2, percent:50},
+    }));
+    assert.ok(html.includes("v0.9.2") && html.includes(label), phase);
+    assert.ok(!html.includes("立即更新"));
   }
 });

@@ -187,8 +187,8 @@ test("hearthpilot page documents V7.1 checkpoints and platform-aware MPS/device/
 
 test("release workflow and README document macOS Gatekeeper first-open guidance", () => {
   const workflow = readFileSync(".github/workflows/release.yml", "utf8");
-  const windowsEnd = workflow.indexOf("release-macos:");
-  assert.ok(windowsEnd > 0, "release-macos job must exist");
+  const windowsEnd = workflow.indexOf("build-macos:");
+  assert.ok(windowsEnd > 0, "build-macos job must exist");
   const windowsJob = workflow.slice(0, windowsEnd);
   assert.match(windowsJob, /HearthLens-\$\{tag\}-universal\.dmg/);
   assert.match(windowsJob, /xattr -cr \/Applications\/HearthLens\.app/);

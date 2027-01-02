@@ -1,4 +1,4 @@
-import type { AppSettings, UpdateCheckResult } from "../types/tracker.ts";
+import type { AppSettings, AppUpdateProgress, UpdateCheckResult } from "../types/tracker.ts";
 
 /** Exact match between a release version (no leading v) and the ignored version. */
 export function isUpdateVersionIgnored(
@@ -221,4 +221,105 @@ export function createUpdateCheckScheduler(
       return timerId !== null;
     },
   };
+}
+
+export const IDLE_APP_UPDATE_PROGRESS: AppUpdateProgress = {
+  phase: "idle",
+  downloadedBytes: 0,
+  totalBytes: 0,
+  percent: 0,
+  version: null,
+  error: null,
+  seq: 0,
+  transactionId: 0,
+};
+
+export function normalizeAppUpdateProgress(raw: unknown): AppUpdateProgress {
+  const value = (raw ?? {}) as Partial<AppUpdateProgress>;
+  const phase =
+    typeof value.phase === "string" && value.phase.trim()
+      ? value.phase
+      : "idle";
+  const downloadedBytes =
+    typeof value.downloadedBytes === "number" && Number.isFinite(value.downloadedBytes)
+      ? Math.max(0, value.downloadedBytes)
+      : 0;
+  const totalBytes =
+    typeof value.totalBytes === "number" && Number.isFinite(value.totalBytes)
+      ? Math.max(0, value.totalBytes)
+      : 0;
+  const rawPercent =
+    typeof value.percent === "number" && Number.isFinite(value.percent)
+      ? value.percent
+      : computeUpdatePercent(downloadedBytes, totalBytes);
+  const seq =
+    typeof value.seq === "number" && Number.isFinite(value.seq) && value.seq >= 0
+      ? Math.floor(value.seq)
+      : 0;
+  const transactionId =
+    typeof value.transactionId === "number" &&
+    Number.isFinite(value.transactionId) &&
+    value.transactionId >= 0
+      ? Math.floor(value.transactionId)
+      : 0;
+  return {
+    phase,
+    downloadedBytes,
+    totalBytes,
+    percent: Math.min(100, Math.max(0, rawPercent)),
+    version: typeof value.version === "string" ? value.version : null,
+    error: typeof value.error === "string" && value.error.trim() ? value.error : null,
+    seq,
+    transactionId,
+  };
+}
+
+/**
+ * Monotonic progress merge: reject out-of-order/older snapshots and events so
+ * a lagging downloading snapshot can never revert an authoritative cancelled
+ * or ready state.
+ */
+export function mergeAppUpdateProgress(
+  current: AppUpdateProgress | null | undefined,
+  incoming: unknown
+): AppUpdateProgress {
+  const next = normalizeAppUpdateProgress(incoming);
+  const currentNormalized = current
+    ? normalizeAppUpdateProgress(current)
+    : { ...IDLE_APP_UPDATE_PROGRESS };
+  if (next.seq < currentNormalized.seq) {
+    return currentNormalized;
+  }
+  return next;
+}
+
+export function computeUpdatePercent(downloadedBytes: number, totalBytes: number): number {
+  if (!Number.isFinite(downloadedBytes) || !Number.isFinite(totalBytes) || totalBytes <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.max(0, (downloadedBytes / totalBytes) * 100));
+}
+
+export function canStartAutoUpdate(progress: Pick<AppUpdateProgress, "phase"> | null | undefined): boolean {
+  const phase = progress?.phase ?? "idle";
+  return phase !== "downloading" && phase !== "verifying" && phase !== "applying";
+}
+
+export function canApplyAutoUpdate(
+  progress: Pick<AppUpdateProgress, "phase"> | null | undefined,
+  isInGame: boolean,
+  isRecording: boolean
+): boolean {
+  return (progress?.phase ?? "idle") === "ready" && !isInGame && !isRecording;
+}
+
+export function autoUpdateProgressLabel(
+  progress: Pick<AppUpdateProgress, "percent" | "phase"> | null | undefined
+): string {
+  const phase = progress?.phase ?? "idle";
+  if (phase === "downloading") return `${Math.round(progress?.percent ?? 0)}%`;
+  if (phase === "verifying") return "正在校验数字签名…";
+  if (phase === "ready") return "已就绪";
+  if (phase === "applying") return "正在准备重启…";
+  return "";
 }

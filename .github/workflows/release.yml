@@ -12,10 +12,10 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release-windows:
+  build-windows:
     runs-on: windows-latest
     steps:
       - name: Resolve release tag
@@ -135,40 +135,36 @@ jobs:
             "  2. **系统设置**：双击拦截弹窗点「完成」→ 打开 **系统设置 → 隐私与安全性** → 底部点 **「仍要打开」**。"
           ) -join "`n"
 
-          ($notes + "`n" + $footer) | Set-Content -Encoding UTF8 -LiteralPath "release-notes.md"
-          Get-Content -LiteralPath "release-notes.md"
+          $notePath = "release-assets/release-notes.md"
+          ($notes + "`n" + $footer) | Set-Content -Encoding UTF8 -LiteralPath $notePath
+          Get-Content -LiteralPath $notePath
 
-      - name: Verify tag and versions before publishing
+      - name: Sign Windows release asset
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          HEARTHLENS_SIGNING_PRIVATE_KEY: ${{ secrets.HEARTHLENS_SIGNING_PRIVATE_KEY }}
         run: |
-          $tag = $env:RELEASE_TAG
-          $head = git rev-parse --verify HEAD
-          $target = git rev-parse --verify "refs/tags/$tag^{commit}"
-          if (!$head -or !$target -or $head -cne $target) { throw "Unexpected release commit" }
-          $remote = git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}"
-          if ($LASTEXITCODE -ne 0 -or !(($remote -split '\s+') -contains $head)) { throw "Remote tag moved" }
-          $version = $tag.Substring(1)
-          foreach ($file in 'package.json','src-tauri/tauri.conf.json') {
-            if ((Get-Content -Raw $file | ConvertFrom-Json).version -cne $version) { throw "$file version mismatch" }
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:HEARTHLENS_SIGNING_PRIVATE_KEY)) {
+            throw "HEARTHLENS_SIGNING_PRIVATE_KEY secret is required for release signing"
           }
-          $cargo = cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --locked --format-version 1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or ($cargo.packages | Where-Object name -eq 'hearthlens').version -cne $version) { throw "Cargo version mismatch" }
+          $tag = $env:RELEASE_TAG
+          $asset = "release-assets/HearthLens-$tag.exe"
+          $sig = "release-assets/HearthLens-$tag.exe.sig.json"
+          & node scripts/sign-release-asset.mjs --file $asset --tag $tag --platform windows-x86_64 --out $sig
+          if ($LASTEXITCODE -ne 0) { throw "Windows release asset signing failed" }
+          & node scripts/sign-release-asset.mjs --verify --sig $sig --file $asset
+          if ($LASTEXITCODE -ne 0) { throw "Windows release asset signature verification failed" }
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: HearthLens ${{ steps.meta.outputs.tag }}
-          body_path: release-notes.md
-          draft: false
-          prerelease: false
-          files: |
-            release-assets/HearthLens-*.exe
+          name: windows-release-assets
+          if-no-files-found: error
+          path: release-assets/
 
-  release-macos:
-    needs: release-windows
+  build-macos:
     runs-on: macos-latest
     steps:
       - name: Resolve release tag
@@ -247,10 +243,10 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-      - name: Build universal macOS DMG
-        run: npm run tauri build -- --config src-tauri/tauri.macos.conf.json --target universal-apple-darwin --bundles dmg
+      - name: Build universal macOS app and DMG
+        run: npm run tauri build -- --config src-tauri/tauri.macos.conf.json --target universal-apple-darwin --bundles dmg,app
 
-      - name: Prepare macOS DMG artifact
+      - name: Prepare macOS DMG and auto-update app archive
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
@@ -261,9 +257,103 @@ jobs:
             echo "Built DMG not found under src-tauri/target/universal-apple-darwin/release/bundle/dmg" >&2
             exit 1
           fi
+          app_src="$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name 'HearthLens.app' -type d | head -n 1)"
+          if [ -z "$app_src" ]; then
+            echo "Built HearthLens.app not found under src-tauri/target/universal-apple-darwin/release/bundle/macos" >&2
+            exit 1
+          fi
           mkdir -p release-assets
           cp "$dmg_src" "release-assets/HearthLens-${tag}-universal.dmg"
+          COPYFILE_DISABLE=1 tar -czf "release-assets/HearthLens-${tag}-universal.app.tar.gz" -C "$(dirname "$app_src")" "HearthLens.app"
           ls -lh release-assets
+
+      - name: Sign macOS auto-update archive
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          HEARTHLENS_SIGNING_PRIVATE_KEY: ${{ secrets.HEARTHLENS_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HEARTHLENS_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "HEARTHLENS_SIGNING_PRIVATE_KEY secret is required for release signing" >&2
+            exit 1
+          fi
+          tag="$RELEASE_TAG"
+          asset="release-assets/HearthLens-${tag}-universal.app.tar.gz"
+          sig="release-assets/HearthLens-${tag}-universal.app.tar.gz.sig.json"
+          node scripts/sign-release-asset.mjs --file "$asset" --tag "$tag" --platform macos-universal --out "$sig"
+          node scripts/sign-release-asset.mjs --verify --sig "$sig" --file "$asset"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          if-no-files-found: error
+          path: release-assets/
+
+  publish-release:
+    permissions:
+      contents: write
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: Download macOS release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release-assets
+
+      - name: Validate all five assets and verify signatures
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          exe="release-assets/HearthLens-${tag}.exe"
+          exe_sig="release-assets/HearthLens-${tag}.exe.sig.json"
+          dmg="release-assets/HearthLens-${tag}-universal.dmg"
+          app_tar="release-assets/HearthLens-${tag}-universal.app.tar.gz"
+          app_tar_sig="release-assets/HearthLens-${tag}-universal.app.tar.gz.sig.json"
+          notes="release-assets/release-notes.md"
+          for asset in "$exe" "$exe_sig" "$dmg" "$app_tar" "$app_tar_sig" "$notes"; do
+            if [ ! -f "$asset" ]; then
+              echo "Missing release asset: $asset" >&2
+              exit 1
+            fi
+          done
+          node scripts/sign-release-asset.mjs --verify --sig "$exe_sig" --file "$exe"
+          node scripts/sign-release-asset.mjs --verify --sig "$app_tar_sig" --file "$app_tar"
 
       - name: Verify tag and versions before publishing
         env:
@@ -280,7 +370,6 @@ jobs:
           remote="$(git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}")"
           printf '%s\n' "$remote" | grep -q "$head" || { echo "Remote tag moved" >&2; exit 1; }
           version="${tag#v}"
-          cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --locked --format-version 1 > /tmp/cargo-meta.json
           node -e '
             const fs = require("fs");
             const version = process.argv[1];
@@ -290,19 +379,25 @@ jobs:
                 process.exit(1);
               }
             }
-            const meta = JSON.parse(fs.readFileSync("/tmp/cargo-meta.json", "utf8"));
-            const pkg = meta.packages.find((p) => p.name === "hearthlens");
-            if (!pkg || pkg.version !== version) {
+            const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const match = cargo.match(/^version\s*=\s*"([^"]+)"/m);
+            if (!match || match[1] !== version) {
               console.error("Cargo version mismatch");
               process.exit(1);
             }
           ' "$version"
 
-      - name: Attach macOS DMG to GitHub Release
+      - name: Publish GitHub Release (single atomic release)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          name: HearthLens ${{ steps.meta.outputs.tag }}
+          body_path: release-assets/release-notes.md
           draft: false
           prerelease: false
           files: |
-            release-assets/HearthLens-*-universal.dmg
+            release-assets/HearthLens-${{ steps.meta.outputs.tag }}.exe
+            release-assets/HearthLens-${{ steps.meta.outputs.tag }}.exe.sig.json
+            release-assets/HearthLens-${{ steps.meta.outputs.tag }}-universal.dmg
+            release-assets/HearthLens-${{ steps.meta.outputs.tag }}-universal.app.tar.gz
+            release-assets/HearthLens-${{ steps.meta.outputs.tag }}-universal.app.tar.gz.sig.json

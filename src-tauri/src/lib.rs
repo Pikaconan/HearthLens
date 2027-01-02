@@ -68,6 +68,7 @@ pub struct AppState {
     pub meta_decks: Arc<Mutex<MetaDecksSnapshot>>,
     pub hearthpilot: Arc<Mutex<HearthPilotManager>>,
     pub stream_overlay: Arc<crate::stream_overlay::StreamOverlayManager>,
+    pub updater: Arc<updater::UpdaterManager>,
     /// Non-persisted runtime state: overlay temporarily hidden by global hotkey.
     pub overlay_temp_hidden: AtomicBool,
     /// Whether the overlay was visible right before the hotkey hid it.
@@ -436,6 +437,7 @@ pub fn run() {
             stream_overlay_config,
             storage,
         )),
+        updater: Arc::new(updater::UpdaterManager::new(root.join("updates"))),
         overlay_temp_hidden: AtomicBool::new(false),
         overlay_temp_hidden_prev_visible: AtomicBool::new(false),
         overlay_dragging: AtomicBool::new(false),
@@ -634,6 +636,10 @@ pub fn run() {
             commands::recordings::open_recording_folder,
             commands::recordings::open_recordings_root,
             updater::check_app_update,
+            updater::start_app_update_download,
+            updater::cancel_app_update_download,
+            updater::get_app_update_state,
+            updater::apply_app_update_and_restart,
             commands::diagnostics::write_frontend_log,
             commands::diagnostics::get_app_log_path,
             commands::diagnostics::open_logs_folder,

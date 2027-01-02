@@ -770,6 +770,30 @@ export interface UpdateCheckResult {
   releaseUrl: string;
   platform: "windows" | "macos" | string;
   checkedAt: number;
+  canAutoUpdate?: boolean;
+  autoUpdateUnavailableReason?: string | null;
+  autoUpdateFilename?: string | null;
+  autoUpdateSize?: number | null;
+}
+
+export type AppUpdatePhase =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "ready"
+  | "applying"
+  | "cancelled"
+  | "error";
+
+export interface AppUpdateProgress {
+  phase: AppUpdatePhase | string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  version?: string | null;
+  error?: string | null;
+  seq: number;
+  transactionId: number;
 }
 
 export interface OverlayHotkeyStatus {

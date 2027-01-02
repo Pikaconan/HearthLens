@@ -37,15 +37,18 @@ import {
   subscribeSystemTheme,
 } from "./lib/theme";
 import {
+  IDLE_APP_UPDATE_PROGRESS,
   createUpdateCheckScheduler,
   friendlyUpdateError,
   isUpdateVersionIgnored,
+  mergeAppUpdateProgress,
   shouldShowUpdateBanner,
   shouldShowUpdateDot,
   type UpdateCheckScheduler,
 } from "./lib/update";
 import type {
   AppSettings,
+  AppUpdateProgress,
   CardDbStatus,
   Deck,
   DecodedDeckPreview,
@@ -160,11 +163,22 @@ export const App: React.FC = () => {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [updateActionError, setUpdateActionError] = useState<string | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress>(() => ({
+    ...IDLE_APP_UPDATE_PROGRESS,
+  }));
   const updateSchedulerRef = useRef<UpdateCheckScheduler | null>(null);
   if (!updateSchedulerRef.current) {
     updateSchedulerRef.current = createUpdateCheckScheduler({
       check: () => api.checkAppUpdate(),
-      onResult: (info) => setUpdateInfo(info),
+      onResult: (info) => {
+        setUpdateInfo(info);
+        void api
+          .getAppUpdateState()
+          .then((progress) =>
+            setUpdateProgress((current) => mergeAppUpdateProgress(current, progress))
+          )
+          .catch(() => {});
+      },
     });
   }
   const updateCheckInFlight = useRef(false);
@@ -226,6 +240,56 @@ export const App: React.FC = () => {
 
   const openUpdateDownload = useCallback(async (url: string) => {
     await api.openExternalUrl(url);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    // Subscribe first, then fetch the authoritative snapshot so no progress
+    // event can be missed in the gap.
+    void events
+      .onAppUpdateProgress((progress) => {
+        if (active) {
+          setUpdateProgress((current) => mergeAppUpdateProgress(current, progress));
+        }
+      })
+      .then((fn) => {
+        if (!active) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        return api
+          .getAppUpdateState()
+          .then((progress) => {
+            if (active) {
+              setUpdateProgress((current) => mergeAppUpdateProgress(current, progress));
+            }
+          })
+          .catch(() => {
+            // Initial state probe is best-effort; progress events still work.
+          });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const startAutoUpdate = useCallback(async () => {
+    setUpdateActionError(null);
+    const progress = await api.startAppUpdateDownload();
+    setUpdateProgress((current) => mergeAppUpdateProgress(current, progress));
+  }, []);
+
+  const cancelAutoUpdate = useCallback(async () => {
+    const progress = await api.cancelAppUpdateDownload();
+    setUpdateProgress((current) => mergeAppUpdateProgress(current, progress));
+  }, []);
+
+  const applyUpdateAndRestart = useCallback(async () => {
+    await api.applyAppUpdateAndRestart();
   }, []);
 
   const handleBannerDownload = useCallback(async () => {
@@ -912,8 +976,14 @@ export const App: React.FC = () => {
         <UpdateModal
           info={updateInfo}
           ignored={updateIgnored}
+          progress={updateProgress}
+          isInGame={Boolean(gameState?.inGame)}
+          isRecording={Boolean(recorderStatus?.recording)}
           onClose={() => setShowUpdateModal(false)}
           onIgnore={ignoreUpdateVersion}
+          onStartAutoUpdate={startAutoUpdate}
+          onCancelAutoUpdate={cancelAutoUpdate}
+          onApplyUpdateAndRestart={applyUpdateAndRestart}
         />
       )}
 
